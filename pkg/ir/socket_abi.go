@@ -205,6 +205,7 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 			aliases[name] = names
 		}
 	}
+	tlsLoader, tlsCandidates := tlsLibraryUnits(osName, arch)
 	for name, f := range lib.Functions {
 		// Direct TCP and POSIX signing can already have linked these exact
 		// owners. Never reuse a different source unit or ABI.
@@ -214,10 +215,28 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 			shared = runtimeEntry{name, "<std/mem/byte_view.joss>", TypeI64, []Type{TypeI64}}
 		case linux && name == "__joss_linux_tcp_close":
 			shared = runtimeEntry{name, f.SourceFile, TypeI64, []Type{TypeI64}}
+		case osName != "windows" && name == "__joss_ssl_library_name":
+			shared = runtimeEntry{name, tlsCandidates, TypeString, []Type{TypeI64}}
+		case osName != "windows" && name == "__joss_crypto_library_name":
+			shared = runtimeEntry{name, tlsCandidates, TypeString, []Type{TypeI64}}
+		case osName != "windows" && name == "__joss_ssl_open":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
+		case osName != "windows" && name == "__joss_crypto_open":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
 		case osName != "windows" && name == "__joss_ssl_address":
-			shared = runtimeEntry{name, "<std/sys/tls_library.posix.joss>", TypeI64, []Type{TypeI64, TypeString}}
+			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64, TypeString}}
 		case osName != "windows" && name == "__joss_ssl_unload":
-			shared = runtimeEntry{name, "<std/sys/tls_library.posix.joss>", TypeVoid, []Type{TypeI64}}
+			shared = runtimeEntry{name, tlsLoader, TypeVoid, []Type{TypeI64}}
+		case osName != "windows" && name == "__joss_system_cert_store_open":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
+		case osName != "windows" && name == "__joss_system_cert_store_next":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64, TypeI64}}
+		case osName != "windows" && name == "__joss_system_cert_store_close":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64}}
+		case osName != "windows" && name == "__joss_system_cert_scratch_alloc":
+			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
+		case osName != "windows" && name == "__joss_system_cert_scratch_free":
+			shared = runtimeEntry{name, tlsLoader, TypeVoid, []Type{TypeI64}}
 		}
 		if prog.Functions["fn_"+name] != nil || prog.Functions[name] != nil &&
 			(shared.name == "" || !shared.matches(f) || !shared.matches(prog.Functions[name])) {
