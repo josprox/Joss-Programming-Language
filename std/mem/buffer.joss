@@ -105,6 +105,23 @@ public class JossBuffer {
         __joss_mem_write_word($this->handle + 8, $length + $extra)
     }
 
+    public func appendSlice(string $value, int $offset, int $extra): void {
+        int $total = __joss_view_size($value)
+        guard ($offset >= 0 && $extra >= 0 && $offset <= $total && $extra <= $total - $offset) : {
+            throw "JOSS-MEM-007: byte slice out of bounds"
+        }
+        ($extra == 0) ? {
+            return
+        }
+        guard ($this->ensure($extra)) : {
+            throw "JOSS-MEM-007: unable to append byte slice"
+        }
+        int $length = $this->len()
+        int $data = __joss_mem_read_word($this->handle)
+        JossOS::copyRaw($data + $length, __joss_view_base($value) + $offset, $extra)
+        __joss_mem_write_word($this->handle + 8, $length + $extra)
+    }
+
     public func append(string $value): void {
         $this->appendString($value)
     }

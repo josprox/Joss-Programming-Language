@@ -60,30 +60,44 @@ export function setupDiagnostics() {
 
 function runCompilerLint(jossBin: string, filePath: string): Promise<CompilerLintIssue[]> {
     return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result: CompilerLintIssue[]) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+        };
+        const timer = setTimeout(() => {
+            try { proc.kill(); } catch { /* ignore */ }
+            finish([]);
+        }, 15000);
+        let proc: ReturnType<typeof spawn>;
         try {
-            const proc = spawn(jossBin, ['lint', '--json', filePath], {
+            proc = spawn(jossBin, ['lint', '--json', filePath], {
                 windowsHide: true
             });
             let stdout = '';
-            proc.stdout.on('data', (chunk: Buffer) => {
-                stdout += chunk.toString('utf-8');
+            proc.stdout?.on('data', (chunk: Buffer) => {
+                if (stdout.length < 4 * 1024 * 1024) {
+                    stdout += chunk.toString('utf-8');
+                }
             });
             proc.on('close', () => {
                 const trimmed = stdout.trim();
                 if (!trimmed || !trimmed.startsWith('[')) {
-                    resolve([]);
+                    finish([]);
                     return;
                 }
                 try {
                     const parsed = JSON.parse(trimmed) as CompilerLintIssue[];
-                    resolve(Array.isArray(parsed) ? parsed : []);
+                    finish(Array.isArray(parsed) ? parsed : []);
                 } catch {
-                    resolve([]);
+                    finish([]);
                 }
             });
-            proc.on('error', () => resolve([]));
+            proc.on('error', () => finish([]));
         } catch {
-            resolve([]);
+            finish([]);
         }
     });
 }
@@ -107,11 +121,24 @@ async function validateTextDocument(textDocument: TextDocument, runCompiler: boo
     const text = textDocument.getText();
     const diagnostics: Diagnostic[] = [];
 
-    // 1. Validate obsolete syntax (use, import, @import)
+    // 1. Validate obsolete syntax (use, import, @import) outside comments
     const lines = text.split('\n');
+    let inBlockComment = false;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const match = line.match(/^\s*(use|import|@import)\b/);
+        let code = line;
+        if (inBlockComment) {
+            const endIdx = code.indexOf('*/');
+            if (endIdx < 0) continue;
+            inBlockComment = false;
+            code = code.substring(endIdx + 2);
+        }
+        const blockStart = code.indexOf('/*');
+        if (blockStart >= 0 && code.indexOf('*/', blockStart + 2) < 0) {
+            inBlockComment = true;
+            code = code.substring(0, blockStart);
+        }
+        const match = code.match(/^\s*(use|import|@import)\b/);
         if (match) {
             const keyword = match[1];
             const startCol = line.indexOf(keyword);
@@ -185,10 +212,23 @@ async function validateTextDocument(textDocument: TextDocument, runCompiler: boo
             const normalizedTarget = path.resolve(fsPath).toLowerCase();
             for (const issue of issues) {
                 if (issue.file) {
-                    const normalizedIssueFile = path.resolve(issue.file).toLowerCase();
+                    const rawIssueFile = issue.file.trim();
+                    // Skip virtual embedded stdlib filenames like <std/auth/der_reader.joss>
+                    if (rawIssueFile.startsWith('<') && rawIssueFile.endsWith('>')) {
+                        continue;
+                    }
+                    let normalizedIssueFile = '';
+                    try {
+                        normalizedIssueFile = path.resolve(rawIssueFile).toLowerCase();
+                    } catch {
+                        continue;
+                    }
                     if (normalizedIssueFile !== normalizedTarget) {
                         continue;
                     }
+                }
+                if ((issue.line ?? 0) <= 0) {
+                    continue;
                 }
                 const lineIdx = Math.max(0, (issue.line ?? 1) - 1);
                 const colIdx = Math.max(0, (issue.column ?? 1) - 1);

@@ -33,11 +33,11 @@
       "patterns": [
         {
           "name": "keyword.control.joss",
-          "match": "\\b(while|do|foreach|as|return|break|continue|defer|new|this|try|catch|throw|extends|implements|guard|match|case|default|select|yield|async|await)\\b"
+          "match": "\\b(while|do|foreach|as|return|break|continue|defer|new|this|try|catch|throw|extends|implements|guard|match|case|default|select|yield|async|await|region|move|unsafe)\\b"
         },
         {
           "name": "keyword.other.joss",
-          "match": "\\b(class|record|enum|interface|abstract|extern|Init|public|private|protected|static|func|let|const|ref)\\b"
+          "match": "\\b(class|record|struct|enum|interface|abstract|extern|explicit|Init|public|private|protected|static|func|let|const|ref|sizeof|alignof)\\b"
         },
         {
           "name": "keyword.operator.word.joss",
@@ -157,31 +157,31 @@
         },
         {
           "name": "keyword.operator.range.joss",
-          "match": "(\\.\\.)"
-        },
-        {
-          "name": "keyword.operator.ternary.joss",
-          "match": "(\\?|:)"
+          "match": "(\\.\\.\\.|\\.\\.)"
         },
         {
           "name": "keyword.operator.null-coalescing.joss",
-          "match": "(\\?\\?)"
+          "match": "(\\?\\?=|\\?\\?)"
         },
         {
           "name": "keyword.operator.elvis.joss",
           "match": "(\\?:)"
         },
         {
+          "name": "keyword.operator.ternary.joss",
+          "match": "(\\?|:)"
+        },
+        {
           "name": "keyword.operator.logical.joss",
           "match": "(&&|\\|\\||!)"
         },
         {
-          "name": "keyword.operator.bitwise.joss",
-          "match": "(<<|>>)"
-        },
-        {
           "name": "keyword.operator.pipe.joss",
           "match": "(\\|>)"
+        },
+        {
+          "name": "keyword.operator.bitwise.joss",
+          "match": "(<<|>>|&|\\|)"
         },
         {
           "name": "keyword.operator.member.joss",
@@ -213,7 +213,7 @@
       "patterns": [
         {
           "name": "entity.name.type.class.joss",
-          "match": "\\b(Model|GranDB|Window|DateTime|DateInterval|FileStream|StreamReader|StreamWriter|Zip|Auth|MFA|TwoFactor|Stack|Queue|Main|Security|Server|Http|Log|Task|Router|SmtpClient|Mail|View|Request|Response|Cookie|Cache|Cron|Session|Redirect|RedirectResponse|WebResponse|WebSocket|Schema|Blueprint|Redis|Migration|Math|JSON|System|UserStorage|Markdown|Console|AI|Notify|Plugin|Process|UUID|Lang|Sitemap|IndexNow|ByteBuffer|StringBuilder|Mutex|RWMutex|WaitGroup|Exception)\\b"
+          "match": "\\b(Model|GranDB|Window|DateTime|DateInterval|FileStream|Stream|StreamReader|StreamWriter|Zip|Auth|AuthLoginResult|MFA|TwoFactor|Stack|Queue|Main|Security|Server|Http|Log|Task|Router|Middleware|Socket|SQLite|Memory|SEO|SmtpClient|Mail|View|Request|Response|Cookie|Cache|Cron|Session|Redirect|RedirectResponse|WebResponse|WebSocket|Schema|Blueprint|Redis|Migration|Math|JSON|System|UserStorage|Markdown|Console|AI|Notify|Plugin|Process|UUID|Lang|Sitemap|IndexNow|ByteBuffer|StringBuilder|Mutex|RWMutex|WaitGroup|Exception)\\b"
         },
         {
           "name": "support.class.joss",

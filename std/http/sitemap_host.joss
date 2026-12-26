@@ -35,8 +35,7 @@ public class __JossSitemapState {
     }
 }
 
-private func __joss_sitemap_excluded(string $loc) : bool {
-    __JossSitemapState $state = __JossSitemapState::current()
+private func __joss_sitemap_excluded_in(__JossSitemapState $state, string $loc) : bool {
     int $n = count($state->excludes)
     int $i = 0
     while ($i < $n) {
@@ -65,7 +64,7 @@ private func __joss_sitemap_xml_escape(string $value) : string {
     return $value
 }
 
-private func __joss_sitemap_format_entry(string $baseUrl, mixed $raw) : string {
+private func __joss_sitemap_format_entry_in(__JossSitemapState $state, string $baseUrl, mixed $raw) : string {
     string $loc = ""
     string $changefreq = "weekly"
     string $priority = "0.8"
@@ -76,8 +75,7 @@ private func __joss_sitemap_format_entry(string $baseUrl, mixed $raw) : string {
     } : {
         $loc = strval($raw)
     }
-    ($loc == "" || __joss_sitemap_excluded($loc)) ? {
-        __JossSitemapState $state = __JossSitemapState::current()
+    ($loc == "" || __joss_sitemap_excluded_in($state, $loc)) ? {
         return ""
     }
     string $absolute = $loc
@@ -138,7 +136,7 @@ public func __joss_host_Sitemap_generate(mixed $baseUrl = null) : string {
     ]
 
     foreach ($state->entries as $entry) {
-        string $row = __joss_sitemap_format_entry($base, $entry)
+        string $row = __joss_sitemap_format_entry_in($state, $base, $entry)
         ($row != "") ? {
             $chunks[] = $row
         }
@@ -147,7 +145,7 @@ public func __joss_host_Sitemap_generate(mixed $baseUrl = null) : string {
         mixed $provided = $provider()
         (is_array($provided)) ? {
             foreach ($provided as $item) {
-                string $row = __joss_sitemap_format_entry($base, $item)
+                string $row = __joss_sitemap_format_entry_in($state, $base, $item)
                 ($row != "") ? {
                     $chunks[] = $row
                 }
@@ -157,7 +155,7 @@ public func __joss_host_Sitemap_generate(mixed $baseUrl = null) : string {
     (count($state->entries) == 0 && count($state->providers) == 0) ? {
         array<string> $defaults = ["/", "/lenguaje", "/docs", "/blog", "/creador", "/catalogs", "/pub"]
         foreach ($defaults as $path) {
-            string $row = __joss_sitemap_format_entry($base, $path)
+            string $row = __joss_sitemap_format_entry_in($state, $base, $path)
             ($row != "") ? {
                 $chunks[] = $row
             }

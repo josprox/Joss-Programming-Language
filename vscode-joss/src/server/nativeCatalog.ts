@@ -281,7 +281,36 @@ export const nativeCallables: NativeCallable[] = [
     callable('Console', 'gray', ['string $text'], 'string', 'Colorea el texto en gris.'),
     callable('Console', 'bold', ['string $text'], 'string', 'Aplica estilo negrita al texto.'),
     callable('Console', 'clear', [], 'nil', 'Limpia la pantalla de la terminal.'),
-    callable('Console', 'log', ['$value'], 'nil', 'Imprime un valor en la terminal.')
+    callable('Console', 'log', ['$value'], 'nil', 'Imprime un valor en la terminal.'),
+
+    callable('Memory', 'rss', [], 'int', 'Devuelve la memoria física residente (RSS) del proceso en bytes.'),
+    callable('Memory', 'arenaUsed', [], 'int', 'Devuelve los bytes actualmente ocupados en la arena activa.'),
+    callable('Memory', 'gcStats', [], 'map<string, int>', 'Devuelve estadísticas detalladas del GC (objetos vivos, bytes, pausas y ciclos).'),
+    callable('Memory', 'gcCollect', [], 'int', 'Ejecuta un ciclo de recolección de basura y devuelve los bytes reclamados.'),
+    callable('Memory', 'trim', [], 'bool', 'Intenta recolectar y liberar memoria no usada; devuelve true si ejecutó un ciclo GC.'),
+    callable('Memory', 'sizeOf', ['$value'], 'int', 'Estima el tamaño en bytes de un valor en memoria.'),
+    callable('Memory', 'snapshot', [], 'map<string, int>', 'Captura una instantánea de RSS, arena y estadísticas vivas del GC.'),
+    callable('Memory', 'diff', ['map<string, int> $before'], 'map<string, int>', 'Calcula el delta de memoria respecto a una instantánea previa.'),
+    callable('Memory', 'report', [], 'string', 'Devuelve un resumen legible del uso actual de memoria.'),
+    callable('Memory', 'checkGrowth', ['map<string, int> $before', 'int $maxDeltaBytes', 'string $label = "memory_check"'], 'bool', 'Verifica que el crecimiento de memoria no supere el umbral indicado.'),
+
+    callable('Socket', 'tcp', ['string $host', 'string $port'], 'Socket|null', 'Abre una conexión cliente TCP.'),
+    callable('Socket', 'tls', ['string $host', 'string $port'], 'Socket|null', 'Abre una conexión cliente TLS/HTTPS.'),
+    callable('Socket', 'listen', ['string $host', 'string $port'], 'Socket|null', 'Crea un socket servidor escuchando en host:puerto.'),
+    callable('Socket', 'connect', ['string $host', 'string $port'], 'Socket|null', 'Conecta a un servidor remoto.'),
+    callable('Socket', 'accept', [], 'Socket|null', 'Acepta una conexión entrante.', false),
+    callable('Socket', 'send', ['string $data'], 'int', 'Envía datos por el socket.', false),
+    callable('Socket', 'receive', ['int $maxBytes = 4096'], 'string', 'Recibe hasta maxBytes desde el socket.', false),
+    callable('Socket', 'port', [], 'int', 'Devuelve el puerto asociado al socket.', false),
+    callable('Socket', 'close', [], 'void', 'Cierra el socket y libera el descriptor.', false),
+
+    callable('SEO', 'title', ['string $value'], 'void', 'Define el título SEO de la página.'),
+    callable('SEO', 'description', ['string $value'], 'void', 'Define la meta descripción SEO.'),
+    callable('SEO', 'keywords', ['string $value'], 'void', 'Define las palabras clave SEO.'),
+    callable('SEO', 'canonical', ['string $url'], 'void', 'Define la URL canónica.'),
+    callable('SEO', 'meta', ['string $name', 'string $content'], 'void', 'Agrega una etiqueta meta personalizada.'),
+    callable('SEO', 'og', ['string $property', 'string $content'], 'void', 'Agrega una etiqueta OpenGraph.'),
+    callable('SEO', 'render', [], 'string', 'Renderiza las etiquetas HTML SEO generadas.')
 ];
 
 // Signatures enrich the editor, but symbol existence is governed exclusively
