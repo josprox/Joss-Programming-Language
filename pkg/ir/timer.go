@@ -133,6 +133,7 @@ func LinkWorkerTimer(prog *Program, osName, arch string) (*Program, error) {
 	}
 	entries := []runtimeEntry{
 		{"__joss_timer_service", workerTimerSource, TypeI64, []Type{TypeI64}},
+		{"__joss_timer_loop", workerTimerSource, TypeVoid, []Type{TypeI64}},
 		{"__joss_timer_add", workerTimerSource, TypeI64, []Type{TypeI64, TypeI64, TypeI64, TypeI64}},
 		{"__joss_timer_withdraw", workerTimerSource, TypeVoid, []Type{TypeI64, TypeI64}},
 		{"__joss_timer_stop", workerTimerSource, TypeBool, []Type{TypeI64}},
@@ -140,6 +141,7 @@ func LinkWorkerTimer(prog *Program, osName, arch string) (*Program, error) {
 		{"__joss_worker_timeout", event, TypeBool, []Type{TypeI64, TypeI64}},
 		{"__joss_worker_launch", platform, TypeI64, []Type{TypeI64, TypeI64}},
 		{"__joss_worker_join", platform, TypeBool, []Type{TypeI64}},
+		{"__joss_worker_context_set", platform, TypeBool, []Type{TypeI64, TypeI64}},
 	}
 	if osName != "windows" {
 		entries = append(entries, runtimeEntry{"__joss_posix_monotonic", posixClockSource, TypeI64, []Type{TypeI64, TypeI64}})

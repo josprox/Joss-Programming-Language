@@ -21,9 +21,16 @@ public func __joss_sched_submit(int $queue, int $task, int $capacity, int $semap
         int $action = __joss_sched_worker_action(* $idle, $workers, $capacity)
         // A failed extra launch may still use the existing pool. A failed
         // first launch must leave the queue untouched for the next caller.
-        ($action == 2 && __joss_sched_start_worker() != 0) ? {
-            $workers++
-            (* $live) = $workers
+        ($action == 2) ? {
+            int $started = __joss_sched_start_worker()
+            $workers = * $live
+            ($started != 0) ? {
+                $workers++
+                (* $live) = $workers
+            }
+            (* $idle > 0) ? {
+                $action = 1
+            }
         }
         $published = __joss_sched_queue_push($queue, $queue + 8, $task, $workers)
         ($published != 0 && $action == 1) ? {

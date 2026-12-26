@@ -757,6 +757,7 @@
       "std/system/worker_tasks.joss:__joss_task_run": 1,
       "std/system/worker_tasks.joss:__joss_task_submit": 1,
       "std/system/worker_timer.joss:__joss_timer_add": 1,
+      "std/system/worker_timer.joss:__joss_timer_loop": 1,
       "std/system/worker_timer.joss:__joss_timer_service": 1,
       "std/system/worker_timer.joss:__joss_timer_stop": 1,
       "std/system/worker_timer.joss:__joss_timer_withdraw": 1
@@ -2809,7 +2810,8 @@
         "std/sys/timer.posix.joss:__joss_posix_timer_wait",
         "std/sys/worker_capacity.linux.joss:__joss_worker_query",
         "std/system/worker_pool.joss:__joss_pool_start",
-        "std/system/worker_tasks.joss:__joss_task_submit"
+        "std/system/worker_tasks.joss:__joss_task_submit",
+        "std/system/worker_timer.joss:__joss_timer_service"
       ],
       "variants": [
         {
@@ -2839,7 +2841,8 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_tasks.joss:__joss_task_run",
-        "std/system/worker_tasks.joss:__joss_task_submit"
+        "std/system/worker_tasks.joss:__joss_task_submit",
+        "std/system/worker_timer.joss:__joss_timer_service"
       ],
       "variants": [
         {
@@ -4843,7 +4846,7 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop"
       ],
       "variants": [
@@ -4871,7 +4874,7 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service"
+        "std/system/worker_timer.joss:__joss_timer_loop"
       ],
       "variants": [
         {
@@ -4918,7 +4921,7 @@
         "std/system/worker_pool.joss:__joss_pool_bind",
         "std/system/worker_pool.joss:__joss_pool_signal",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop"
       ],
       "variants": [
@@ -6575,13 +6578,14 @@
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
+        "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_pool.joss:__joss_pool_wake",
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw"
       ],
@@ -6604,13 +6608,14 @@
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
+        "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_pool.joss:__joss_pool_wake",
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw"
       ],
@@ -10974,7 +10979,7 @@
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw",
         "symbol:joss_channel_event_destroy",
@@ -12190,7 +12195,7 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "symbol:joss_channel_event_destroy",
         "symbol:joss_channel_event_new",
@@ -13299,6 +13304,7 @@
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_tasks.joss:__joss_task_submit",
+        "std/system/worker_timer.joss:__joss_timer_service",
         "symbol:__joss_managed_alloc",
         "symbol:__joss_os_alloc",
         "symbol:__joss_os_alloc_pages",
@@ -21502,7 +21508,7 @@
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw",
         "symbol:joss_channel_event_destroy",
@@ -32929,6 +32935,7 @@
         "std/sys/worker_capacity.linux.joss:__joss_worker_query",
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_tasks.joss:__joss_task_submit",
+        "std/system/worker_timer.joss:__joss_timer_service",
         "symbol:__joss_managed_arena_allocate",
         "symbol:__joss_managed_arena_scope_begin",
         "symbol:__joss_managed_heap_allocate",
@@ -33012,6 +33019,7 @@
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_tasks.joss:__joss_task_submit",
+        "std/system/worker_timer.joss:__joss_timer_service",
         "symbol:__joss_managed_arena_reset",
         "symbol:__joss_managed_arena_scope_destroy",
         "symbol:__joss_managed_heap_release",
@@ -36241,7 +36249,7 @@
       "callers": [
         "native:Builder.emitARM64MonotonicClockAndTimers",
         "native:Builder.emitX64MonotonicClockAndTimers",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_withdraw"
       ],
       "joss_owners": [
@@ -36264,7 +36272,7 @@
       "callers": [
         "native:Builder.emitARM64MonotonicClockAndTimers",
         "native:Builder.emitX64MonotonicClockAndTimers",
-        "std/system/worker_timer.joss:__joss_timer_service"
+        "std/system/worker_timer.joss:__joss_timer_loop"
       ],
       "joss_owners": [
         "std/date/timer_queue.joss:__joss_timer_take_due"
@@ -38805,7 +38813,7 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop"
       ],
       "variants": [
@@ -38868,7 +38876,7 @@
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service"
+        "std/system/worker_timer.joss:__joss_timer_loop"
       ],
       "variants": [
         {
@@ -38965,7 +38973,7 @@
         "std/system/worker_pool.joss:__joss_pool_bind",
         "std/system/worker_pool.joss:__joss_pool_signal",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop"
       ],
       "variants": [
@@ -41990,13 +41998,14 @@
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
+        "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_pool.joss:__joss_pool_wake",
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw",
         "symbol:__joss_sched_event_pool"
@@ -42033,13 +42042,14 @@
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
+        "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
         "std/system/worker_pool.joss:__joss_pool_wake",
         "std/system/worker_tasks.joss:__joss_task_park",
         "std/system/worker_tasks.joss:__joss_task_run",
         "std/system/worker_timer.joss:__joss_timer_add",
-        "std/system/worker_timer.joss:__joss_timer_service",
+        "std/system/worker_timer.joss:__joss_timer_loop",
         "std/system/worker_timer.joss:__joss_timer_stop",
         "std/system/worker_timer.joss:__joss_timer_withdraw",
         "symbol:__joss_sched_event_pool"

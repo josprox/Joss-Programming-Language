@@ -88,7 +88,7 @@ private func __joss_task_park(int $key, int $head, int $count, int $frame) : voi
         ($frame != 0) ? {
             (* $available) = * $available - 1
             (* $available == 0 && * $pending != 0 && __joss_sched_start_worker() != 0) ? {
-                (* $available) = 1
+                (* $available) = * $available + 1
             }
         } : {
             (* $available) = * $available + 1

@@ -11,13 +11,23 @@ public func __joss_pool_start(int $queue, int $entry, int $key): int {
         (* $stop != 0) ? {
             return 0
         }
+        joss_sched_event_unlock()
         int $started = joss_channel_event_new()
+        joss_sched_event_lock()
         guard ($started != 0) : {
+            return 0
+        }
+        (* $stop != 0) ? {
+            joss_sched_event_unlock()
+            joss_channel_event_destroy($started)
+            joss_sched_event_lock()
             return 0
         }
         int $ctx = __joss_os_alloc_pages(4096)
         guard ($ctx != 0) : {
+            joss_sched_event_unlock()
             joss_channel_event_destroy($started)
+            joss_sched_event_lock()
             return 0
         }
         // The active Future occupies offset zero.
@@ -35,7 +45,9 @@ public func __joss_pool_start(int $queue, int $entry, int $key): int {
         ($thread != 0) ? {
             joss_channel_event_wait($started)
         }
+        joss_sched_event_unlock()
         joss_channel_event_destroy($started)
+        joss_sched_event_lock()
         guard ($thread != 0 && * $status == 1) : {
             ($thread != 0 && !__joss_worker_join($thread)) ? {
                 throw "NativeWorkerError: could not join rejected worker"

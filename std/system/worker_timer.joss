@@ -5,8 +5,11 @@ extern "C" library "" {
 private func joss_timer_entry(): int
 }
 
-// State words: queue head, thread handle, wake event, stop, clock scratch.
-private func __joss_timer_service(int $state): int {
+// State words: queue head, thread handle, wake event, stop, clock scratch, tls key.
+// The loop runs in a separate function so the compiler's cached per-function
+// errorAddressSlot resolves to the timer thread's private TLS page, not the
+// global __rt_exc_active shared with the main thread.
+private func __joss_timer_loop(int $state): void {
     unsafe {
         explicit * int $head = $state
         explicit * int $wake = $state + 16
@@ -51,6 +54,26 @@ private func __joss_timer_service(int $state): int {
             joss_channel_event_destroy($change)
         }
     }
+}
+
+private func __joss_timer_service(int $state) : int {
+    int $ctx = 0
+    int $key = 0
+    unsafe {
+        explicit * int $keySlot = $state + 48
+        $key = * $keySlot
+        ($key > 0) ? {
+            $ctx = __joss_os_alloc_pages(4096)
+            ($ctx != 0) ? {
+                __joss_worker_context_set($key, $ctx)
+            }
+        }
+        __joss_timer_loop($state)
+        ($ctx != 0) ? {
+            __joss_worker_context_set($key, 0)
+            __joss_os_free_pages($ctx, 4096)
+        }
+    }
     return 0
 }
 
@@ -74,18 +97,46 @@ private func __joss_timer_add(int $state, int $record, int $event, int $nanos) :
         }
         bool $start = * $thread == 0
         ($start) ? {
-            (* $wake) = joss_channel_event_new()
-            (* $wake != 0) ? {
-                (* $thread) = __joss_worker_launch(joss_timer_entry(), $state)
-            }
-            (* $thread == 0) ? {
-                int $unused = * $wake
-                (* $wake) = 0
+            joss_sched_event_unlock()
+            int $ev = joss_channel_event_new()
+            joss_sched_event_lock()
+            (* $stop != 0) ? {
                 joss_sched_event_unlock()
-                ($unused != 0) ? {
-                    joss_channel_event_destroy($unused)
+                ($ev != 0) ? {
+                    joss_channel_event_destroy($ev)
                 }
                 return 0
+            }
+            (* $thread != 0) ? {
+                joss_sched_event_unlock()
+                ($ev != 0) ? {
+                    joss_channel_event_destroy($ev)
+                }
+                joss_sched_event_lock()
+                $start = false
+            } : {
+                (* $wake) = $ev
+                (* $wake != 0) ? {
+                    // __rt_worker_queue is 128 bytes before __rt_timer_state; its
+                    // workers head is at +32 and each worker holds the TLS key at +16.
+                    explicit * int $workers = $state - 96
+                    int $worker = * $workers
+                    ($worker != 0) ? {
+                        explicit * int $workerKey = $worker + 16
+                        explicit * int $keySlot = $state + 48
+                        (* $keySlot) = * $workerKey
+                    }
+                    (* $thread) = __joss_worker_launch(joss_timer_entry(), $state)
+                }
+                (* $thread == 0) ? {
+                    int $unused = * $wake
+                    (* $wake) = 0
+                    joss_sched_event_unlock()
+                    ($unused != 0) ? {
+                        joss_channel_event_destroy($unused)
+                    }
+                    return 0
+                }
             }
         }
         (* $notify) = $event
