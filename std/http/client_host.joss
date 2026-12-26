@@ -181,8 +181,8 @@ return {"status" : $status, "success" : ($status >= 200 && $status < 300), "body
 // Consume each header and payload once and reject incomplete responses.
 public func __joss_http_decode_chunks(string $body) : string {
     int $size = __joss_view_size($body)
-    ($size == 0) ? {
-        return ""
+    guard ($size > 0) : {
+        throw "Missing final HTTP chunk"
     }
     slice<u8> $data = new JossByteView($body, 0, $size)
     own<JossBuffer> $output = new JossBuffer($size)

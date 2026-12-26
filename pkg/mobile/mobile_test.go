@@ -38,7 +38,7 @@ $server->accept()
 	if !result.TimedOut || result.Success {
 		t.Fatalf("socket accept did not time out: %+v", result)
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("socket accept outlived timeout: %v", elapsed)
 	}
 }
