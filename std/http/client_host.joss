@@ -251,7 +251,7 @@ public func __joss_http_decode_chunks(string $body) : string {
     throw "Missing final HTTP chunk"
 }
 
-public func __joss_host_Http_get(string $url, mixed $headers = null) : string {
+public func __joss_host_Http_get(string $url, mixed $headers = null): string {
     mixed $res = Http::request("GET", $url, "", $headers)
     (is_map($res) && isset($res["body"])) ? {
         return strval($res["body"])
