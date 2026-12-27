@@ -229,7 +229,11 @@ public class JossHttpPeer {
         }
         $this->received = $this->received + $got
         ($this->expected < 0) ? {
-            $this->raw = $this->raw . $chunk
+            ($this->raw == "") ? {
+                $this->raw = $chunk
+            } : {
+                $this->raw = $this->raw . $chunk
+            }
             $this->expected = HttpServer::expectedRequestBytes($this->raw)
             ($this->expected == - 2 || ($this->expected < 0 && $this->received > 65536)) ? {
                 $this->dispose()
@@ -427,6 +431,9 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
         }
         guard ($events >= 0 && $events <= $active + 1) : {
             throw "HTTP poll failed"
+        }
+        ($events == 0) ? {
+            __joss_memory_collect_if_due()
         }
         bool $accepting = __joss_ready_event($base, $stride, 0)
         ($accepting) ? {

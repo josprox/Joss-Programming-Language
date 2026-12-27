@@ -172,6 +172,11 @@ public class JossRequestMetrics {
     private int $encodeCPU = 0
 
     private int $gcAttempts = 0
+    private int $jossHeapBefore = 0
+
+    public func Init() : void {
+        $this->jossHeapBefore = JossMemDiagnostics::reservedBytes() + JossMemDiagnostics::arenaBytes()
+    }
 
     public func recordProcess(int $wall, int $cpu, string $cpuPct, int $rssBefore, int $rssAfter) : void {
         $this->wallUs = $wall
@@ -327,8 +332,9 @@ public class JossRequestMetrics {
         int $jossHeapBytes = $reservedBytes + $arenaBytes
         int $externalBytes = $this->rssAfter > $jossHeapBytes ? ($this->rssAfter - $jossHeapBytes) : 0
         int $prevRss = $this->rssAfter - $this->rssDelta
+        int $prevJossHeap = $this->jossHeapBefore > 0 ? $this->jossHeapBefore : $jossHeapBytes
         string $route = $method . " " . $path
-        string $memoryOrigin = JossMemDiagnostics::classifyOrigin($this->rssAfter, $prevRss, $liveBytes, $reservedBytes, $arenaBytes, $jossHeapBytes, $this->gcRuns, $this->gcAttempts)
+        string $memoryOrigin = JossMemDiagnostics::classifyOrigin($this->rssAfter, $prevRss, $liveBytes, $reservedBytes, $arenaBytes, $prevJossHeap, $this->gcRuns, $this->gcAttempts)
         string $memoryHint = JossMemDiagnostics::originHint($memoryOrigin, $this->httpCount, $this->sqlCount, $route)
         map $payload = {
         "code" : $code,

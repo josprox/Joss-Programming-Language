@@ -231,8 +231,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | Fase | Subfase | Estado | Evidencia / Commit | Siguiente paso |
 | --- | --- | --- | --- | --- |
 | 1 | 1A, 1B, 1C | Completada | `tests/architecture` (incl. `TestArchitecture_MutexAndArenaPauseUseDefer` y `nativeinventory`) + `tests/native` (`TestUnsafeAudit\|TestNativeHTTP\|TestNativeWebSocket`, 101.499s) en verde | Avanzar a Fase 2 |
-| 2 | 2A, 2B, 2C | En curso | — | Lanzar subagentes 2A, 2B, 2C |
-| 3 | 3A, 3B, 3C | Pendiente | — | Espera cierre de Fase 2 |
+| 2 | 2A, 2B, 2C | Completada | `tests/architecture` (44.389s) + `tests/native` (`HTTP` + `Soak`, incl. `TestNativeHTTPSoakMultiWaveMemoryStats`, 71.358s) en verde | Avanzar a Fase 3 |
+| 3 | 3A, 3B, 3C | En curso | — | Ejecutar 3A (`pkg/analyzer/ownership.go`) |
 | 4 | 4A, 4B, 4C, 4D, 4E | Pendiente | — | Espera cierre de Fase 3 |
 | 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
 

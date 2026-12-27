@@ -238,3 +238,111 @@ print(__joss_memory_check_integrity())
 `
 	assertManagedOutput(t, []byte(source), "true\ntrue\n1\n1\ntrue\n1\n0\n0\n1\n-1\ntrue\n")
 }
+
+func TestNativeHTTPSoakMultiWaveMemoryStats(t *testing.T) {
+	cli := wbBuildJossCLI(t)
+	dir := t.TempDir()
+
+	src := `
+public func runHTTPWave(int $wave, int $requests): int {
+    int $total = 0
+    int $i = 0
+    while ($i < $requests) {
+        __joss_http_request_begin()
+        var $payload = {
+            "wave": $wave,
+            "req": $i,
+            "path": "/api/soak/" . strval($wave) . "/" . strval($i),
+            "body": str_repeat("x", 256)
+        }
+        string $encoded = json_encode($payload)
+        var $decoded = json_decode($encoded)
+        string $key = "http:soak:" . strval($i)
+        JossSessionRuntimeState::saveMemory($key, $encoded, 60)
+        map $loaded = JossSessionRuntimeState::loadMemory($key)
+        JossSessionRuntimeState::forgetMemory($key)
+        $total = $total + strlen(strval($loaded["body"])) + intval($decoded["req"])
+        __joss_http_request_end()
+        $i = $i + 1
+    }
+    return $total
+}
+
+int $warm = runHTTPWave(0, 20)
+guard ($warm > 0) : { throw "warmup wave failed" }
+int $rssBefore = Memory::rss()
+
+int $wave = 1
+while ($wave <= 4) {
+    int $sum = runHTTPWave($wave, 80)
+    guard ($sum > 0) : { throw "soak wave failed" }
+    $wave = $wave + 1
+}
+
+int $rssAfter = Memory::rss()
+int $delta = __joss_memory_rss_delta($rssBefore, $rssAfter)
+map $stats = Memory::gcStats()
+
+bool $hasReserved = isset($stats["bytes_reserved"])
+bool $hasReusable = isset($stats["bytes_reusable"])
+bool $hasSlabsReleased = isset($stats["slabs_released"])
+
+int $bytesReserved = intval($stats["bytes_reserved"])
+int $bytesReusable = intval($stats["bytes_reusable"])
+int $slabsReleased = intval($stats["slabs_released"])
+bool $ok = __joss_memory_check_integrity()
+
+print($ok)
+print($hasReserved)
+print($hasReusable)
+print($hasSlabsReleased)
+print($bytesReserved)
+print($bytesReusable)
+print($slabsReleased)
+print($delta)
+`
+	file := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(file, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "run", file)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("multi-wave HTTP soak failed: %v\n%s", err, out)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) < 8 {
+		t.Fatalf("unexpected multi-wave HTTP soak output: %q", string(out))
+	}
+	if lines[0] != "true" {
+		t.Fatalf("Memory::checkIntegrity() = %q, want true\nfull output:\n%s", lines[0], out)
+	}
+	if lines[1] != "true" || lines[2] != "true" || lines[3] != "true" {
+		t.Fatalf("Memory::gcStats() missing required keys (bytes_reserved=%s bytes_reusable=%s slabs_released=%s)\nfull output:\n%s", lines[1], lines[2], lines[3], out)
+	}
+	bytesReserved, err := strconv.ParseInt(lines[4], 10, 64)
+	if err != nil || bytesReserved < 0 {
+		t.Fatalf("invalid bytes_reserved %q: err=%v", lines[4], err)
+	}
+	bytesReusable, err := strconv.ParseInt(lines[5], 10, 64)
+	if err != nil || bytesReusable < 0 {
+		t.Fatalf("invalid bytes_reusable %q: err=%v", lines[5], err)
+	}
+	slabsReleased, err := strconv.ParseInt(lines[6], 10, 64)
+	if err != nil || slabsReleased < 0 {
+		t.Fatalf("invalid slabs_released %q: err=%v", lines[6], err)
+	}
+	delta, err := strconv.ParseInt(lines[7], 10, 64)
+	if err != nil {
+		t.Fatalf("invalid RSS delta %q: %v", lines[7], err)
+	}
+	const maxDelta = 16 * 1024 * 1024
+	if delta > maxDelta {
+		t.Fatalf("multi-wave HTTP soak RSS delta %d bytes exceeded limit %d bytes", delta, maxDelta)
+	}
+	t.Logf("multi-wave HTTP soak passed: integrity=true bytes_reserved=%d bytes_reusable=%d slabs_released=%d rss_delta=%d bytes (limit=%d)",
+		bytesReserved, bytesReusable, slabsReleased, delta, maxDelta)
+}
