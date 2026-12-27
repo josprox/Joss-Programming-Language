@@ -9,7 +9,7 @@ public class __JossRedisState {
 }
 
 // Frame arguments in bytes, including embedded NUL, CRLF and UTF-8.
-private func __joss_redis_header(mixed $fd, array<string> $args): string {
+private func __joss_redis_header(mixed $fd, JossTCPBufferedReader $reader, array<string> $args): string {
     var $out = new ByteBuffer(128)
     defer {
         $out->free()
@@ -23,20 +23,17 @@ private func __joss_redis_header(mixed $fd, array<string> $args): string {
     (__joss_tcp_write($fd, $out->toString()) < 0) ? {
         return ""
     }
-    // Only +OK, integer and bulk length headers are supported. Do not
-    // consume any payload bytes when Redis coalesces the whole reply.
-    string $line = ""
-    int $count = 0
-    while ($count < 22) {
-        $count++
-        string $c = __joss_tcp_read($fd, 1)
-        ($c === "" || $c == "\n" || ($line == "" && $c == "-")) ? {
+    // Keep prefetched body bytes on this connection. Never log server errors.
+    own<JossBuffer> $line = new JossBuffer(32)
+    while ($line->len() < 22) {
+        int $c = $reader->readByte()
+        ($c < 0 || $c == 10 || ($line->len() == 0 && $c == 45)) ? {
             return ""
         }
-        ($c == "\r") ? {
-            return __joss_tcp_read($fd, 1) == "\n" ? $line : ""
+        ($c == 13) ? {
+            return $reader->readByte() == 10 ? $line->toString() : ""
         }
-        $line = $line . $c
+        $line->appendByte($c)
     }
     return ""
 }
@@ -65,7 +62,7 @@ private func __joss_redis_unsigned(string $line, int $limit) : int {
     return $value
 }
 
-private func __joss_redis_bulk(mixed $fd, string $line) : string|null {
+private func __joss_redis_bulk(JossTCPBufferedReader $reader, string $line) : string|null {
     (!str_starts_with($line, "$")) ? {
         return null
     }
@@ -73,25 +70,11 @@ private func __joss_redis_bulk(mixed $fd, string $line) : string|null {
     ($left < 0) ? {
         return null
     }
-    // Grow only with received bytes, never reserve a peer-supplied size.
-    var $out = new ByteBuffer(256)
-    defer {
-        $out->free()
-    }
-    while ($left > 0) {
-        int $chunk = $left > 65536 ? 65536 : $left
-        string $part = __joss_tcp_read($fd, $chunk)
-        int $received = __joss_view_size($part)
-        ($received <= 0 || $received > $chunk) ? {
-            return null
-        }
-        $out->appendString($part)
-        $left = $left - $received
-    }
-    (__joss_tcp_read($fd, 1) != "\r" || __joss_tcp_read($fd, 1) != "\n") ? {
+    string|null $body = $reader->readStringExact($left)
+    ($body === null || $reader->readByte() != 13 || $reader->readByte() != 10) ? {
         return null
     }
-    return $out->toString()
+    return $body
 }
 
 private func __joss_redis_request(array<string> $args, bool $session) : string|null {
@@ -120,25 +103,27 @@ private func __joss_redis_request(array<string> $args, bool $session) : string|n
     defer {
         __joss_tcp_close($fd)
     }
+    Socket $socket = $fd
+    var $reader = new JossTCPBufferedReader($socket, 4096)
     ($pass != "") ? {
         array<string> $auth = ["AUTH"]
         ($user != "") ? {
             $auth[] = $user
         }
         $auth[] = $pass
-        (__joss_redis_header($fd, $auth) != "+OK") ? {
+        (__joss_redis_header($fd, $reader, $auth) != "+OK") ? {
             return null
         }
     }
-    ($db > 0 && __joss_redis_header($fd, ["SELECT", strval($db)]) != "+OK") ? {
+    ($db > 0 && __joss_redis_header($fd, $reader, ["SELECT", strval($db)]) != "+OK") ? {
         return null
     }
-    string $line = __joss_redis_header($fd, $args)
+    string $line = __joss_redis_header($fd, $reader, $args)
     ($args[0] == "GET") ? {
         ($session && $line == "$-1") ? {
             return ""
         }
-        return __joss_redis_bulk($fd, $line)
+        return __joss_redis_bulk($reader, $line)
     }
     return $line
 }

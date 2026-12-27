@@ -126,7 +126,11 @@ public func __joss_tcp_read_byte_array(mixed $socket, int $n) : array<int> {
         return $out
     }
     while (count($out) < $n) {
-        array<int> $chunk = __joss_socket_recv_bytes($socket, $n - count($out))
+        int $left = $n - count($out)
+        array<int> $chunk = __joss_socket_recv_bytes($socket, $left > 65536 ? 65536 : $left)
+        (count($chunk) == $n) ? {
+            return $chunk
+        }
         int $got = count($chunk)
         ($got <= 0) ? {
             break
@@ -144,23 +148,73 @@ public func __joss_tcp_read_byte_array(mixed $socket, int $n) : array<int> {
 // frame or several pipelined frames. A short read never implies end of frame.
 public class JossTCPBufferedReader {
     private Socket $socket
-    private array<int> $pending
+    private string $pending
+    private int $available = 0
     private int $offset
     private int $chunkSize
 
     public func Init(Socket $socket, int $chunkSize = 1024) : void {
         $this->socket = $socket
-        $this->pending = []
+        $this->available = 0
+        $this->pending = ""
         $this->offset = 0
         $this->chunkSize = $chunkSize
     }
 
     private func fill() : bool {
-        ($this->offset == count($this->pending)) ? {
-            $this->pending = __joss_socket_recv_bytes($this->socket, $this->chunkSize)
+        ($this->offset == $this->available) ? {
+            $this->pending = $this->socket->receive($this->chunkSize)
+            $this->available = __joss_view_size($this->pending)
             $this->offset = 0
         }
-        return count($this->pending) > 0
+        return $this->available > 0
+    }
+
+    public func remaining() : int {
+        return $this->available - $this->offset
+    }
+
+    public func readByte() : int {
+        (!$this->fill()) ? {
+            return - 1
+        }
+        int $byte = joss_raw_byte(__joss_view_base($this->pending) + $this->offset)
+        $this->offset++
+        return $byte
+    }
+
+    // Do not reserve a peer-supplied length. Grow only as bytes arrive.
+    public func readStringExact(int $length) : string|null {
+        ($length < 0) ? {
+            return null
+        }
+        own<JossBuffer> $out = new JossBuffer(256)
+        while ($length > 0) {
+            (!$this->fill()) ? {
+                return null
+            }
+            int $take = $this->remaining()
+            ($take > $length) ? {
+                $take = $length
+            }
+            $out->appendSlice($this->pending, $this->offset, $take)
+            $this->offset = $this->offset + $take
+            $length = $length - $take
+        }
+        return $out->toString()
+    }
+
+    public func readToEnd(int $limit) : string {
+        own<JossBuffer> $out = new JossBuffer(4096)
+        while ($this->fill()) {
+            int $take = $this->remaining()
+            guard ($take <= $limit - $out->len()) : {
+                throw "TCP response exceeds byte limit"
+            }
+            $out->appendSlice($this->pending, $this->offset, $take)
+            $this->offset = $this->available
+        }
+        return $out->toString()
     }
 
     // Match the line builtin's byte limit and CR removal. A protocol that
@@ -169,11 +223,11 @@ public class JossTCPBufferedReader {
         own<JossBuffer> $line = new JossBuffer(64)
         int $left = $limit
         while ($left > 0 && $this->fill()) {
-            array<int> $chunk = $this->pending
+            int $base = __joss_view_base($this->pending)
             int $cursor = $this->offset
-            int $end = count($chunk)
+            int $end = $this->available
             while ($cursor < $end && $left > 0) {
-                int $byte = $chunk[$cursor]
+                int $byte = joss_raw_byte($base + $cursor)
                 $cursor++
                 $left--
                 ($byte == 10) ? {
@@ -193,13 +247,11 @@ public class JossTCPBufferedReader {
         array<int> $result = []
         while (count($result) < $length && $this->fill()) {
             int $cursor = $this->offset
-            array<int> $chunk = $this->pending
-            int $end = $cursor + ($length - count($result))
-            ($end > count($chunk)) ? {
-                $end = count($chunk)
-            }
+            int $base = __joss_view_base($this->pending)
+            int $take = $length - count($result)
+            int $end = $take < $this->remaining() ? $cursor + $take : $this->available
             while ($cursor < $end) {
-                $result[] = $chunk[$cursor]
+                $result[] = joss_raw_byte($base + $cursor)
                 $cursor++
             }
             $this->offset = $cursor

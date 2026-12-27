@@ -83,6 +83,7 @@ On both CPUs, `arithmetic.joss` defines integer, bitwise and floating-point oper
 
 - `std/sys/os.joss`, `std/mem/arena.joss`, `std/mem/gc.joss`: per-request Arena allocator, Mini-GC, and OS primitives.
 - `std/net/socket_native.joss`, `std/http/server.joss`, `std/http/runtime_helpers.joss`, `std/http/client_host.joss` · HTTP/TCP server, sessions, rate limiting and HTTP client.
+- `std/net/socket_native.joss` · The HTTP client stops after receiving the bytes specified by `Content-Length` and rejects truncated bodies. Redis uses RESP2 over TCP. With a password configured, it sends `AUTH` with `REDIS_USER` when set and stops on failure. SQL limits read-ahead to request-scoped TCP connections and requires an empty buffer before starting TLS.
 - `std/websocket/runtime.joss` · Each WebSocket connection owns a `JossTCPBufferedReader`. It retains bytes belonging to the next frame and assembles headers or messages split across TCP reads.
 - `std/auth/crypto_host.joss`: SHA-256, PBKDF2, HMAC, MD5, JWT, and TOTP in pure Joss, with direct OS CSPRNG (`BCryptGenRandom` / `getrandom`).
 - `std/database/db_native.joss`, `std/database/sqlite_ffi.joss`, `std/database/blueprint.joss`, `std/database/model_native.joss`, `std/database/grandb.joss`: connection dispatch, the SQLite FFI adapter, Schema DDL, and Model ORM.

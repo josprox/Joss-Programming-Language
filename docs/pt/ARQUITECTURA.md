@@ -83,6 +83,7 @@ Nas duas CPUs, `arithmetic.joss` define as operações inteiras, de bits e de po
 
 - `std/sys/os.joss`, `std/mem/arena.joss`, `std/mem/gc.joss`: alocador Arena per-request, Mini-GC e primitivas do sistema operacional.
 - `std/net/socket_native.joss`, `std/http/server.joss`, `std/http/runtime_helpers.joss`, `std/http/client_host.joss` · Servidor HTTP/TCP, sessões, limites de requisições e cliente HTTP.
+- `std/net/socket_native.joss` · O cliente HTTP termina ao receber os bytes indicados por `Content-Length` e rejeita corpos truncados. O Redis usa RESP2 sobre TCP. Se houver senha, envia `AUTH` com `REDIS_USER` quando definido e interrompe a operação em caso de falha. O SQL limita a leitura antecipada às conexões TCP da requisição e exige um buffer vazio antes de iniciar TLS.
 - `std/websocket/runtime.joss` · Cada conexão WebSocket usa seu próprio `JossTCPBufferedReader`. Ele preserva os bytes do próximo quadro e reúne cabeçalhos ou mensagens divididos entre leituras TCP.
 - `std/auth/crypto_host.joss`: SHA-256, PBKDF2, HMAC, MD5, JWT e TOTP em Joss puro, com CSPRNG direto do SO (`BCryptGenRandom` / `getrandom`).
 - `std/database/db_native.joss`, `std/database/sqlite_ffi.joss`, `std/database/blueprint.joss`, `std/database/model_native.joss`, `std/database/grandb.joss`: despacho de conexões, adaptador FFI do SQLite, Schema DDL e Model ORM.

@@ -123,7 +123,6 @@
 <std/date/datetime.joss>.__joss_host_DateTime_parse substr 1
 <std/date/format.joss>.DateFormatter.formatEpoch __joss_string_byte_at 1
 <std/date/format.joss>.DateFormatter.formatEpoch strlen 1
-<std/http/client_host.joss>.__joss_host_Http_request_impl __joss_view_size 1
 <std/http/client_host.joss>.__joss_host_Http_request_impl strlen 1
 <std/http/client_host.joss>.__joss_host_Http_request_impl substr 2
 <std/http/request.joss>.HttpRequestParser.parse substr 8
@@ -209,7 +208,6 @@
 <std/system/cron_host.joss>.CronExpr.validField substr 4
 <std/system/environment.joss>.JossEnvironment.load substr 3
 <std/system/environment.joss>.JossEnvironment.loadLocal substr 1
-<std/system/redis_host.joss>.__joss_redis_bulk __joss_view_size 1
 <std/system/redis_host.joss>.__joss_redis_header __joss_view_size 1
 <std/system/smtp.joss>.SmtpWire.readCode strlen 1
 <std/system/smtp.joss>.SmtpWire.readCode substr 1

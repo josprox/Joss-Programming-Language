@@ -5725,6 +5725,99 @@ echo $db->warning
 	}
 }
 
+func TestDifferential_BufferedWire(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	defer func() { ln.Close(); <-done }()
+	t.Setenv("REDIS_HOST", "127.0.0.1")
+	t.Setenv("REDIS_PORT", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port))
+	t.Setenv("REDIS_USER", "fixture")
+	t.Setenv("REDIS_PASSWORD", "prueba ñ")
+	t.Setenv("REDIS_DB", "2")
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(4 * time.Second))
+				r := bufio.NewReader(c)
+				switch i % 5 {
+				case 0, 1:
+					auth, err := readRESPCommand(r)
+					if err != nil || fmt.Sprint(auth) != "[AUTH fixture prueba ñ]" || len(auth) != 3 {
+						t.Error("incorrect AUTH frame")
+						return
+					}
+					if i%5 == 1 {
+						fmt.Fprint(c, "-WRONGPASS rejected\r\n")
+						if _, err := r.ReadByte(); err == nil {
+							t.Error("command after rejected AUTH")
+						}
+						return
+					}
+					for _, want := range []string{"[SELECT 2]", "[GET fixture]"} {
+						fmt.Fprint(c, "+OK\r\n")
+						args, err := readRESPCommand(r)
+						if err != nil || fmt.Sprint(args) != want {
+							t.Errorf("expected %s: %v", want, err)
+							return
+						}
+					}
+					fmt.Fprint(c, "$2\r\nOK\r\n")
+				case 2:
+					c.Write([]byte{1, 0, 0, 0, 255, 2, 0, 0, 0, 0, 128})
+				case 3, 4:
+					for {
+						line, err := r.ReadString('\n')
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if line == "\r\n" {
+							break
+						}
+					}
+					fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r")
+					time.Sleep(5 * time.Millisecond)
+					if i%5 == 4 {
+						fmt.Fprint(c, "\nx")
+						return
+					}
+					fmt.Fprint(c, "\nñ\x00x")
+					if _, err := r.ReadByte(); err == nil || os.IsTimeout(err) {
+						t.Error("client waited for EOF after complete response")
+					}
+				}
+			}()
+		}
+	}()
+	src := fmt.Sprintf(`print(Redis::get("fixture"))
+print(strval(Redis::get("fixture") === null))
+JossDbState::$scope = new JossDatabaseScope()
+var $db = new JossDatabaseTransport(Socket::tcp("127.0.0.1", "%d"))
+print(strval($db->read(4)[0]))
+print(strval($db->read(1)[0]))
+print(strval($db->read(4)[0]))
+print(strval($db->read(2)[1]))
+$db->close()
+JossDbState::$scope = null
+print(base64_encode(Http::get("http://%s/")))
+try {
+    print(Http::get("http://%s/short"))
+} catch ($e) {
+    print("short")
+}
+`, ln.Addr().(*net.TCPAddr).Port, ln.Addr(), ln.Addr())
+	assertManagedOutput(t, []byte(src), "OK\ntrue\n1\n255\n2\n128\nw7EAeA==\nshort\n")
+}
+
 func TestDifferential_RedisFrames(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

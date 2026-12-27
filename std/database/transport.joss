@@ -42,6 +42,7 @@ public func __joss_database_endpoint(string $engine, string $address, string $de
 // Database wire programs select clear TCP or authenticated TLS on one socket.
 public class JossDatabaseTransport {
     private mixed $raw
+    private JossTCPBufferedReader|null $reader = null
     private JossTLS13Connection|null $secure
     private JossTLS12Connection|null $tls12
 
@@ -54,10 +55,21 @@ public class JossDatabaseTransport {
         $this->tls12 = null
     }
 
+    private func finishPlaintext(): void {
+        JossTCPBufferedReader|null $reader = $this->reader
+        ($reader !== null) ? {
+            guard ($reader->remaining() == 0) : {
+                throw "Unexpected buffered data before database TLS upgrade"
+            }
+        }
+        $this->reader = null
+    }
+
     public func enableTLS(string $host, JossX509RSA $anchor): void {
         guard ($this->raw !== null && $this->secure === null) : {
             throw "Database transport cannot upgrade this socket"
         }
+        $this->finishPlaintext()
         mixed $raw = $this->raw
         $this->raw = null
         $this->secure = new JossTLS13Connection($raw, $host, $anchor)
@@ -67,6 +79,7 @@ public class JossDatabaseTransport {
         guard ($this->raw !== null && $this->secure === null && $this->tls12 === null) : {
             throw "Database transport cannot upgrade this socket"
         }
+        $this->finishPlaintext()
         mixed $raw = $this->raw
         $this->raw = null
         $this->tls12 = new JossTLS12Connection($raw, $host, $anchor, true)
@@ -81,7 +94,18 @@ public class JossDatabaseTransport {
         ($secure !== null) ? {
             return $secure->read($length)
         }
-        return __joss_tcp_read_byte_array($this->raw, $length)
+        // Only prefetch within a request. Persistent sockets must never retain request memory.
+        JossTCPBufferedReader|null $reader = $this->reader
+        ($reader !== null) ? {
+            return $reader->readExact($length)
+        }
+        (JossDbState::$scope === null || $length <= 1) ? {
+            return __joss_tcp_read_byte_array($this->raw, $length)
+        }
+        Socket $socket = $this->raw
+        var $fresh = new JossTCPBufferedReader($socket, 4096)
+        $this->reader = $fresh
+        return $fresh->readExact($length)
     }
 
     public func write(array<int> $value) : int {
@@ -99,6 +123,7 @@ public class JossDatabaseTransport {
     }
 
     public func close() : void {
+        $this->reader = null
         JossTLS12Connection|null $tls12 = $this->tls12
         ($tls12 !== null) ? {
             $tls12->close()

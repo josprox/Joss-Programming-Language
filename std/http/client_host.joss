@@ -97,6 +97,9 @@ guard ($sock != null) : {
     }, "error": $isHttps ? ("TLS connection failed for " . $host . ":" . strval($port) . " (check OpenSSL library, system CA store, or certificate)") : ("connect failed for " . $host . ":" . strval($port))
 }
 }
+defer {
+    $sock->close()
+}
 string $authority = $hostPort
 array<string> $headerParts = []
 (is_map($hdrs)) ? {
@@ -116,30 +119,25 @@ string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nCo
 }
 $req = $req . "\r\n" . $body
 (__joss_tcp_write($sock, $req) < 0) ? {
-    $sock->close()
     return {"status" : 0, "body" : "", "headers" : {
     }, "error": "HTTP request write failed"
 }
 }
-own<JossBuffer> $received = new JossBuffer(16384)
-while (true) {
-    string $chunk = strval($sock->receive(32768))
-    int $bytes = __joss_view_size($chunk)
-    ($bytes == 0) ? {
-        break
+Socket $socket = $sock
+var $reader = new JossTCPBufferedReader($socket, 32768)
+own<JossBuffer> $head = new JossBuffer(512)
+int $matched = 0
+while ($matched < 4) {
+    int $byte = $reader->readByte()
+    guard ($byte >= 0 && $head->len() < 8388608) : {
+        throw "Incomplete or oversized HTTP response headers"
     }
-    ($bytes > 8388608 - $received->len()) ? {
-        $sock->close()
-        throw "HTTP response exceeds 8 MiB"
-    }
-    $received->appendString($chunk)
+    $head->appendByte($byte)
+    int $expected = ($matched % 2 == 0) ? 13 : 10
+    $matched = $byte == $expected ? $matched + 1 : ($byte == 13 ? 1 : 0)
 }
-$sock->close()
-string $raw = $received->toString()
-var $sepPos = strpos($raw, "\r\n\r\n")
-int $sep = ($sepPos === false) ? - 1 : intval($sepPos)
-string $hdrBlock = ($sep >= 0) ? substr($raw, 0, $sep) : $raw
-string $respBody = ($sep >= 0) ? substr($raw, $sep + 4) : ""
+string $hdrBlock = $head->toString()
+int $limit = 8388608 - $head->len()
 int $status = 0
 var $nlPos = strpos($hdrBlock, "\n")
 int $firstNl = ($nlPos === false) ? - 1 : intval($nlPos)
@@ -162,6 +160,9 @@ bool $isChunked = false
                 int $ci = intval($cPos)
                 string $hKey = strtolower(trim(substr($cleanLine, 0, $ci)))
                 string $hVal = trim(substr($cleanLine, $ci + 1))
+                ($hKey == "content-length" && isset($respHeaders[$hKey])) ? {
+                    throw "Duplicate HTTP Content-Length"
+                }
                 $respHeaders[$hKey] = $hVal
                 ($hKey == "transfer-encoding" && strpos(strtolower($hVal), "chunked") !== false) ? {
                     $isChunked = true
@@ -170,8 +171,36 @@ bool $isChunked = false
         }
     }
 }
-($isChunked) ? {
-    $respBody = __joss_http_decode_chunks($respBody)
+string $respBody = ""
+($verb != "HEAD" && $status != 204 && $status != 304) ? {
+    (isset($respHeaders["content-length"]) && !isset($respHeaders["transfer-encoding"])) ? {
+        string $text = strval($respHeaders["content-length"])
+        int $size = __joss_view_size($text)
+        guard ($size > 0) : {
+            throw "Empty HTTP Content-Length"
+        }
+        var $digits = new JossByteView($text, 0, $size)
+        int $length = 0
+        int $index = 0
+        while ($index < $size) {
+            int $digit = $digits->get($index) - 48
+            $length = $length * 10 + $digit
+            guard ($digit >= 0 && $digit <= 9 && $length <= $limit) : {
+                throw "Invalid or oversized HTTP Content-Length"
+            }
+            $index++
+        }
+        string|null $payload = $reader->readStringExact($length)
+        guard ($payload !== null) : {
+            throw "Incomplete HTTP response body"
+        }
+        $respBody = $payload
+    } : {
+        $respBody = $reader->readToEnd($limit)
+        ($isChunked) ? {
+            $respBody = __joss_http_decode_chunks($respBody)
+        }
+    }
 }
 return {"status" : $status, "success" : ($status >= 200 && $status < 300), "body" : $respBody, "headers" : $respHeaders
 }
