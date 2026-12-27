@@ -120,7 +120,8 @@ guard ($warm > 0) : { throw "warmup failed" }
 Memory::trim()
 int $rssBefore = Memory::rss()
 
-int $work = parseHeadersLoop(4000)
+// 4,000 iterations stayed below 8 MiB even with permanent header copies.
+int $work = parseHeadersLoop(12000)
 guard ($work > 0) : { throw "work failed" }
 Memory::trim()
 int $rssAfter = Memory::rss()

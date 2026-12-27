@@ -50,7 +50,12 @@ public class JossMemDiagnostics {
         return $crossed
     }
 
-    public static func liveBytes() : int {
+    public static func droppedAfterPeak(int $rss, int $peak) : bool {
+        // Below 75% of the peak. Divide the peak only, without overflowing.
+        return $rss > 0 && $peak > 8388608 && $rss < $peak - ($peak >> 2)
+    }
+
+    public static func liveBytes(): int {
         return joss_memory_gc_stat_raw(1)
     }
 
@@ -312,7 +317,7 @@ public func __joss_memory_watchdog_tick() : void {
     int $trimMb = JossMemDiagnostics::$cachedTrimMb
     int $warnMb = JossMemDiagnostics::$cachedWarnMb
     bool $trendTrim = (JossMemDiagnostics::$consecutiveRssGrowth >= 5)
-    bool $postSpikeDrop = ((JossMemDiagnostics::$peakRss > 8388608) && (intval($rss / 4) < intval(JossMemDiagnostics::$peakRss / 4) * 3))
+    bool $postSpikeDrop = JossMemDiagnostics::droppedAfterPeak($rss, JossMemDiagnostics::$peakRss)
     bool $explicitTrim = JossMemDiagnostics::watchTrimLimit($rss, $trimMb)
     int $liveObjects = joss_memory_gc_stat_raw(0)
     int $liveBytes = joss_memory_gc_stat_raw(1)

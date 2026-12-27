@@ -380,6 +380,44 @@ print($after)
 	}
 }
 
+func TestNative_CacheReclaimsExpiredScopesOnUnrelatedRead(t *testing.T) {
+	const source = `
+Cache::put("permanent", "keep")
+Cache::put("renewed", "old", 1)
+Cache::put("renewed", "new", 60)
+string $body = str_repeat("x", 65536)
+int $i = 0
+while ($i < 128) {
+    guard (Cache::put("short-" . strval($i), $body, 1)) : { throw "cache put failed" }
+    $i++
+}
+sleep(2)
+int $before = Memory::rss()
+__joss_http_request_begin()
+bool $ok = Cache::get("permanent") == "keep"
+__joss_http_request_end()
+int $after = Memory::rss()
+print($ok && Cache::get("renewed") == "new" && !Cache::has("short-0") && !Cache::has("short-127"))
+print($before)
+print($after)
+`
+	stdout, stderr := compileAndRunNativeMemoryProbe(t, "cache_expired_owners", source)
+	fields := strings.Fields(stdout)
+	if len(fields) != 3 || fields[0] != "true" || stderr != "" {
+		t.Fatalf("cache expiry: stdout=%q stderr=%q", stdout, stderr)
+	}
+	before, err1 := strconv.ParseInt(fields[1], 10, 64)
+	after, err2 := strconv.ParseInt(fields[2], 10, 64)
+	if err1 != nil || err2 != nil || before <= 0 || after <= 0 {
+		t.Fatalf("invalid RSS samples: %q", stdout)
+	}
+	// Linux unmaps the 8 MiB of private snapshots synchronously.
+	if runtime.GOOS == "linux" && before-after < 4<<20 {
+		t.Fatalf("expired scopes retained: RSS %d -> %d", before, after)
+	}
+	t.Logf("RSS before and after unrelated read: %d -> %d", before, after)
+}
+
 func TestNative_MemoryWatchdogRearmsAfterRecovery(t *testing.T) {
 	source := `
 print(JossMemDiagnostics::watchRssLimit(1048575, 1));
@@ -394,9 +432,14 @@ print(JossMemDiagnostics::watchTrimLimit(1048576, 1));
 print(JossMemDiagnostics::watchTrimLimit(2097152, 1));
 print(JossMemDiagnostics::watchTrimLimit(1048575, 1));
 print(JossMemDiagnostics::watchTrimLimit(1048576, 1));
+print(JossMemDiagnostics::droppedAfterPeak(16777216, 16777216));
+print(JossMemDiagnostics::droppedAfterPeak(12582912, 16777216));
+print(JossMemDiagnostics::droppedAfterPeak(12582911, 16777216));
+print(JossMemDiagnostics::droppedAfterPeak(0, 16777216));
+print(JossMemDiagnostics::droppedAfterPeak(1048576, 8388608));
 `
 	stdout, stderr := compileAndRunNativeMemoryProbe(t, "memory_watchdog_recovery", source)
-	want := "false\ntrue\nfalse\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue"
+	want := "false\ntrue\nfalse\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse\nfalse"
 	if got := strings.TrimSpace(strings.ReplaceAll(stdout, "\r\n", "\n")); got != want || stderr != "" {
 		t.Fatalf("watchdog: stdout %q, stderr %q, want %q", got, stderr, want)
 	}
@@ -926,6 +969,34 @@ print($after["bytes_released"] > $before["bytes_released"])
 	stdout, stderr := compileAndRunNativeMemoryProbe(t, "gc_platform_memory", source)
 	if got := strings.Fields(stdout); strings.Join(got, " ") != "true true true true true" {
 		t.Fatalf("unexpected GC memory counters: stdout=%q stderr=%q", stdout, stderr)
+	}
+}
+
+func TestNative_RuntimeGCReleasesEmptySlabsAndPreservesLiveStrings(t *testing.T) {
+	const source = `
+public func fillSlabs(): string {
+    array<string> $values = []
+    int $i = 0
+    while ($i < 1536) {
+        $values[] = str_repeat("x", 1024) . strval($i)
+        $i++
+    }
+    return $values[700]
+}
+string $kept = fillSlabs()
+map<string, int> $before = Memory::gcStats()
+Memory::gcCollect()
+map<string, int> $after = Memory::gcStats()
+print($before["bytes_reserved"] - $after["bytes_reserved"] >= 262144)
+print($after["bytes_released"] - $before["bytes_released"] >= 262144)
+print($after["bytes_reusable"] >= 0 && $after["bytes_reusable"] <= $after["bytes_reserved"])
+string $second = fillSlabs()
+Memory::gcCollect()
+print($kept == str_repeat("x", 1024) . "700" && $kept == $second)
+`
+	stdout, stderr := compileAndRunNativeMemoryProbe(t, "gc_empty_slabs", source)
+	if strings.Join(strings.Fields(stdout), " ") != "true true true true" || stderr != "" {
+		t.Fatalf("slab release and reuse: stdout=%q stderr=%q", stdout, stderr)
 	}
 }
 

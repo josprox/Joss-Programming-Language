@@ -198,6 +198,24 @@ public static func handleClient(Socket $client, string $request = "") : void {
     }
 }
 
+private static func memoryTelemetry(int $rss, int $heapBefore, int $runs) : string {
+    int $liveBytesNow = joss_memory_gc_stat_raw(1)
+    int $reservedBytesNow = joss_memory_gc_stat_raw(7)
+    int $arenaBytesNow = joss_memory_arena_used_raw()
+    int $jossHeapNow = $reservedBytesNow + $arenaBytesNow
+    int $rssNow = Memory::rss()
+    int $externalNow = $rssNow - $jossHeapNow
+    ($externalNow < 0) ? {
+        $externalNow = 0
+    }
+    string $memOrigin = JossMemDiagnostics::classifyOrigin($rssNow, $rss, $liveBytesNow, $reservedBytesNow, $arenaBytesNow, $heapBefore, $runs, 0)
+    string $memHint = JossMemDiagnostics::originHint($memOrigin, 0, 0, "HTTP")
+    int $jossHeapKb = intval($jossHeapNow / 1024)
+    int $jossLiveKb = intval($liveBytesNow / 1024)
+    int $externalFfiKb = intval($externalNow / 1024)
+    return "{\"memory_origin\":\"" . $memOrigin . "\",\"memory_hint\":\"" . $memHint . "\",\"joss_heap_kb\":" . strval($jossHeapKb) . ",\"joss_live_kb\":" . strval($jossLiveKb) . ",\"external_ffi_kb\":" . strval($externalFfiKb) . "}"
+}
+
 private static func readHttpRequest(Socket $client, string $request) : string {
     mixed $raw = $request == "" ? __joss_http_read_request($client) : $request
     string $rawCheck = strval($raw)
@@ -212,6 +230,7 @@ private static func readHttpRequest(Socket $client, string $request) : string {
     int $gcRuns = joss_memory_gc_stat_raw(4)
     int $gcPause = joss_memory_gc_stat_raw(14)
     int $gcAllocs = joss_memory_gc_stat_raw(2)
+    int $heapBefore = joss_memory_gc_stat_raw(7) + joss_memory_arena_used_raw()
     int $rss = Memory::rss()
     float $start = microtime(true)
     int $cpu = CPUWatch::micros()
@@ -225,27 +244,14 @@ private static func readHttpRequest(Socket $client, string $request) : string {
     int $runs = joss_memory_gc_stat_raw(4) - $gcRuns
     int $pause = joss_memory_gc_stat_raw(14) - $gcPause
     int $allocs = joss_memory_gc_stat_raw(2) - $gcAllocs
-    int $liveBytesNow = joss_memory_gc_stat_raw(1)
-    int $reservedBytesNow = joss_memory_gc_stat_raw(7)
-    int $arenaBytesNow = joss_memory_arena_used_raw()
-    int $jossHeapNow = $reservedBytesNow + $arenaBytesNow
-    int $rssNow = Memory::rss()
-    int $externalNow = $rssNow - $jossHeapNow
-    ($externalNow < 0) ? {
-        $externalNow = 0
-    }
-    string $memOrigin = JossMemDiagnostics::classifyOrigin($rssNow, $rss, $liveBytesNow, $reservedBytesNow, $arenaBytesNow, JossMemDiagnostics::$prevJossHeapBytes, $runs, 0)
-    string $memRoute = ($rawCheck != "") ? $rawCheck : ""
-    string $memHint = JossMemDiagnostics::originHint($memOrigin, 0, 0, $memRoute)
-    JossMemDiagnostics::$lastOrigin = $memOrigin
-    JossMemDiagnostics::$lastHint = $memHint
-    JossMemDiagnostics::$lastRoute = $memRoute
-    int $jossHeapKb = intval($jossHeapNow / 1024)
-    int $jossLiveKb = intval($liveBytesNow / 1024)
-    int $externalFfiKb = intval($externalNow / 1024)
-    string $memTelemetryJson = "{\"memory_origin\":\"" . $memOrigin . "\",\"memory_hint\":\"" . $memHint . "\",\"joss_heap_kb\":" . strval($jossHeapKb) . ",\"joss_live_kb\":" . strval($jossLiveKb) . ",\"external_ffi_kb\":" . strval($externalFfiKb) . "}"
     string $metrics = CPUWatch::requestMetrics($start, $cpu, $rss, $pause)
-    $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs) . " " . $memTelemetryJson . "]"
+    $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs)
+    // writeLog already emits the method and path. Never retain raw requests
+    // or their headers and bodies in process-wide diagnostics.
+    (env("JOSS_VERBOSE_METRICS") == "1") ? {
+        $metrics = $metrics . " " . HttpServer::memoryTelemetry($rss, $heapBefore, $runs)
+    }
+    $metrics = $metrics . "]"
     JossRequestMetrics? $trace = JossRequestMetrics::$active
     ($trace != null) ? {
         $trace->setGC($runs, $pause, $allocs)

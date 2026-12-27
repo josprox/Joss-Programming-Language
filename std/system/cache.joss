@@ -17,6 +17,7 @@ private static map<string, int> $expiry = {
 private static map<string, int> $owners = {
 }
 private static int $lock = 0
+private static int $nextExpiry = 0
 
 private static func lockHandle(): int {
     (JossCache::$lock == 0) ? {
@@ -76,21 +77,34 @@ private static func removeLocked(string $key) : void {
     }
 }
 
-private static func hasLocked(string $key) : bool {
-    (!isset(JossCache::$store[$key])) ? {
-        return false
+// A forgotten or replaced key can leave an early deadline. Recompute it
+// on the next due sweep, without scanning the maps on every cache hit.
+private static func expireLocked(int $now) : void {
+    (JossCache::$nextExpiry == 0 || $now <= JossCache::$nextExpiry) ? {
+        return
     }
-    int $expiresAt = JossCache::$expiry[$key] ?? 0
-    (($expiresAt > 0) && (time() > $expiresAt)) ? {
-        JossCache::removeLocked($key)
-        return false
+    int $next = 0
+    array<string> $expired = []
+    foreach (JossCache::$expiry as $key => $deadline) {
+        int $at = intval($deadline)
+        ($at > 0 && $now > $at) ? {
+            $expired[] = strval($key)
+        }
+        : ($at > 0 && ($next == 0 || $at < $next)) ? {
+            $next = $at
+        }
     }
-    return true
+    // Deletion moves map entries and destroys the scope owning each key.
+    foreach ($expired as $oldKey) {
+        JossCache::removeLocked($oldKey)
+    }
+    JossCache::$nextExpiry = $next
 }
 
 public static func put(string $key, mixed $value, int $ttlSeconds = 0) : bool {
     int $lock = JossCache::lockHandle()
     fn_Mutex_lock($lock)
+    JossCache::expireLocked(time())
     int $scope = joss_owned_scope_begin()
     ($scope == 0) ? {
         fn_Mutex_unlock($lock)
@@ -102,7 +116,11 @@ public static func put(string $key, mixed $value, int $ttlSeconds = 0) : bool {
     bool $previous = joss_req_arena_pause()
     JossCache::removeLocked($key)
     JossCache::$store[$ownedKey] = $snapshot
-    JossCache::$expiry[$ownedKey] = ($ttlSeconds > 0) ? time() + $ttlSeconds : 0
+    int $deadline = ($ttlSeconds > 0) ? time() + $ttlSeconds : 0
+    JossCache::$expiry[$ownedKey] = $deadline
+    ($deadline > 0 && (JossCache::$nextExpiry == 0 || $deadline < JossCache::$nextExpiry)) ? {
+        JossCache::$nextExpiry = $deadline
+    }
     JossCache::$owners[$ownedKey] = $scope
     joss_req_arena_resume($previous)
     fn_Mutex_unlock($lock)
@@ -112,7 +130,8 @@ public static func put(string $key, mixed $value, int $ttlSeconds = 0) : bool {
 public static func get(string $key, mixed $defaultValue = null) : mixed {
     int $lock = JossCache::lockHandle()
     fn_Mutex_lock($lock)
-    mixed $result = JossCache::hasLocked($key) ? JossCache::cloneValue(JossCache::$store[$key]) : $defaultValue
+    JossCache::expireLocked(time())
+    mixed $result = isset(JossCache::$store[$key]) ? JossCache::cloneValue(JossCache::$store[$key]) : $defaultValue
     fn_Mutex_unlock($lock)
     return $result
 }
@@ -120,7 +139,8 @@ public static func get(string $key, mixed $defaultValue = null) : mixed {
 public static func has(string $key) : bool {
     int $lock = JossCache::lockHandle()
     fn_Mutex_lock($lock)
-    bool $result = JossCache::hasLocked($key)
+    JossCache::expireLocked(time())
+    bool $result = isset(JossCache::$store[$key])
     fn_Mutex_unlock($lock)
     return $result
 }
@@ -139,6 +159,7 @@ public static func flush() : void {
     int $lock = JossCache::lockHandle()
     fn_Mutex_lock($lock)
     bool $previous = joss_req_arena_pause()
+    JossCache::$nextExpiry = 0
     foreach (JossCache::$owners as $owner) {
         int $scope = $owner
         ($scope != 0) ? {

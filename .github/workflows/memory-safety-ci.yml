@@ -205,7 +205,7 @@ jobs:
 
       - name: Run Native Memory::* Diagnostics & Leak Growth Guard
         if: "!cancelled()"
-        run: go test -v ./tests/native -run 'TestNative_(Memory|RuntimeGC|GCReleases|AsyncRetainsRequestCapture|AsyncAfterClosedRequest|ConcurrentAwait)|TestDifferential_Native(Channel|Future|GCPauseMetrics)|TestWhiteBoxAudit_07_WebSocketsCronSitemapIndexNowSMTP/websocket|TestSocketTLS(LifecycleTrace|SharedContextAndHandleCache)|TestNativeTLSRepeatedHandshakeBoundedRSS|TestUnsafeAudit|TestNativeMixedWorkloadSoakBoundedRSS'
+        run: go test -v ./tests/native -run 'TestNative_(Memory|RuntimeGC|GCReleases|AsyncRetainsRequestCapture|AsyncAfterClosedRequest|ConcurrentAwait)|TestDifferential_Native(Channel|Future|GCPauseMetrics)|TestWhiteBoxAudit_07_WebSocketsCronSitemapIndexNowSMTP/websocket|TestSocketTLS(LifecycleTrace|SharedContextAndHandleCache)|TestNativeTLSRepeatedHandshakeBoundedRSS|TestUnsafeAudit|TestNativeMixedWorkloadSoakBoundedRSS|TestNativeNonArenaStringParsingBoundedRSS|TestNative_CacheReclaimsExpiredScopesOnUnrelatedRead|TestFileReaderShortReadAndCleanup'
 
       - name: Diagnose async worker startup on macOS
         if: failure() && runner.os == 'macOS'

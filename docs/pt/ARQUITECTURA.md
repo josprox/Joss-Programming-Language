@@ -288,6 +288,19 @@ Sobrescrever, expirar, esquecer ou esvaziar uma entrada destrói seu scope;
 `Cache::get` clona o valor para a arena ativa ou para o Mini-GC do caller. As
 antigas funções `fn_Cache_*` e suas tabelas globais foram removidas de C.
 
+Após o próximo vencimento, a primeira operação `Cache::get`, `Cache::has`
+ou `Cache::put` libera todas as entradas vencidas, mesmo ao acessar outra
+chave. As entradas sem TTL permanecem válidas. O monitor de memória detecta
+uma queda após um pico superior a 8 MiB quando o RSS fica abaixo de 75% do
+pico. Uma leitura estável por si só não aciona essa limpeza.
+A telemetria de memória HTTP mantém o método e a rota no registro da
+requisição. O monitor não guarda a requisição completa entre conexões.
+
+O Mini-GC procura espaço em até 256 blocos livres. Quando há pelo menos
+256 KiB reutilizáveis, a varredura pode devolver ao sistema regiões de
+256 KiB totalmente livres. A região de alocação ativa e as que contêm objetos
+vivos são preservadas. Se a liberação falhar, os blocos continuam disponíveis.
+
 `joss build` → `PreparedProgram` → Joss Native IR → `ir.VerifyProgram` → `pkg/backend/native`. Emite instruções x86-64 e AArch64 e produz executáveis PE, ELF e Mach-O.
 - **Decimal exato**. O IR preserva o coeficiente inteiro e a escala em base dez. JIT e AOT compartilham a aritmética de `std/math/decimal.joss` e transportam o valor como uma referência etiquetada. A conversão para `float` é explícita.
 - O tamanho depende das funções alcançáveis e do formato de destino.

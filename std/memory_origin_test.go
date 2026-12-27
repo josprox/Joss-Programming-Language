@@ -74,6 +74,11 @@ func TestMemoryOriginServerTelemetryContract(t *testing.T) {
 	}
 	src := string(data)
 
+	for _, field := range []string{"lastRoute", "lastHint"} {
+		if strings.Contains(src, "JossMemDiagnostics::$"+field+" =") {
+			t.Errorf("HTTP workers must not publish request data in process-wide %s", field)
+		}
+	}
 	requiredTelemetry := []string{
 		"JossMemDiagnostics::classifyOrigin(",
 		"JossMemDiagnostics::originHint(",

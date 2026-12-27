@@ -257,7 +257,7 @@ private func __joss_managed_heap_allocate(int $size, int $state, int $metrics, i
             $flags = 2
         } : {
             int $link = $state + 64
-            int $steps = 64
+            int $steps = 256
             while ($steps > 0) {
                 explicit * int $slot = $link
                 int $candidate = * $slot
@@ -417,6 +417,79 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
         (* $released) = (* $released) + $returned
         (* $reusable) = (* $reusable) + $recycled
         (* $cycles) = (* $cycles) + 1
+        ((* $reusable) >= 262144) ? {
+            explicit * int $currentPtr = $state + 72
+            int $cur = * $currentPtr
+            int $limitSlot = $state + 80
+            explicit * int $limitHead = $state + 80
+            int $slabEnd = * $limitHead
+            while ($slabEnd != 0) {
+                explicit * int $slabNextPtr = $slabEnd
+                int $prevSlabEnd = * $slabNextPtr
+                int $slabBase = $slabEnd + 8 - 262144
+                ($cur >= $slabBase && $cur <= $slabEnd) ? {
+                    $limitSlot = $slabEnd
+                    $slabEnd = $prevSlabEnd
+                    continue
+                }
+                bool $hasLive = false
+                int $liveBlock = * $head
+                while ($liveBlock != 0) {
+                    ($liveBlock >= $slabBase && $liveBlock < $slabEnd) ? {
+                        $hasLive = true
+                        break
+                    }
+                    explicit * int $liveNext = $liveBlock
+                    $liveBlock = * $liveNext
+                }
+                ($hasLive) ? {
+                    $limitSlot = $slabEnd
+                    $slabEnd = $prevSlabEnd
+                    continue
+                }
+                int $pSlot = $state + 64
+                explicit * int $pHead = $state + 64
+                int $pBlock = * $pHead
+                int $droppedReusable = 0
+                // Temporarily detach this slab's free list. If the platform
+                // cannot unmap it, all blocks must remain available for reuse.
+                int $detached = 0
+                int $tail = 0
+                while ($pBlock != 0) {
+                    explicit * int $pNextPtr = $pBlock
+                    int $pNext = * $pNextPtr
+                    ($pBlock >= $slabBase && $pBlock < $slabEnd) ? {
+                        explicit * int $pSizePtr = $pBlock + 8
+                        $droppedReusable = $droppedReusable + (* $pSizePtr)
+                        explicit * int $pPrevPtr = $pSlot
+                        (* $pPrevPtr) = $pNext
+                        ($tail == 0) ? {
+                            $tail = $pBlock
+                        }
+                        (* $pNextPtr) = $detached
+                        $detached = $pBlock
+                    } : {
+                        $pSlot = $pBlock
+                    }
+                    $pBlock = $pNext
+                }
+                (__joss_os_free_pages($slabBase, 262144) == 0) ? {
+                    (* $reusable) = (* $reusable) - $droppedReusable
+                    explicit * int $limitPrev = $limitSlot
+                    (* $limitPrev) = $prevSlabEnd
+                    (* $reserved) = (* $reserved) - 262144
+                    (* $released) = (* $released) + 262144
+                } : {
+                    ($tail != 0) ? {
+                        explicit * int $lastFree = $tail
+                        (* $lastFree) = * $pHead
+                        (* $pHead) = $detached
+                    }
+                    $limitSlot = $slabEnd
+                }
+                $slabEnd = $prevSlabEnd
+            }
+        }
     }
     return $removed
 }

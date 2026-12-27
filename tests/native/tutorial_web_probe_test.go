@@ -25,7 +25,7 @@ func httpGetLocal(addr, path string) (string, error) {
 		return "", err
 	}
 	defer conn.Close()
-	_, err = conn.Write([]byte("GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+	_, err = conn.Write([]byte("GET " + path + " HTTP/1.1\r\nHost: localhost\r\nX-Private-Probe: header-must-stay-local\r\nConnection: close\r\n\r\n"))
 	if err != nil {
 		return "", err
 	}
@@ -213,6 +213,12 @@ func TestNativeWebApp_TutorialWeb_LiveHTTP(t *testing.T) {
 	_ = cmd.Process.Kill()
 	<-exited
 	log := outBuf.String()
+	if strings.Contains(log, "header-must-stay-local") || strings.Contains(log, "X-Private-Probe") {
+		t.Fatal("verbose diagnostics retained HTTP request headers")
+	}
+	if !strings.Contains(log, `"memory_origin":`) || !strings.Contains(log, `"memory_hint":`) {
+		t.Error("verbose HTTP diagnostics lost memory telemetry")
+	}
 	for _, part := range []string{"process_us_at_listen=", "[Metodo: GET] [CPU: ", "%] [RAM: ", " MiB] / [process wall_us=", "cpu_us=", "cpu_pct=", "rss_before=", "rss_after=", "rss_delta=", "cpu_focus=", "wall_focus=", "gc_attempts=", "gc_runs=", "gc_pause_ns=", "sql_count=", "http_count=", "json_decode_cpu_us=", "json_encode_cpu_us="} {
 		if !strings.Contains(log, part) {
 			t.Errorf("missing %q in request metrics: %s", part, log)

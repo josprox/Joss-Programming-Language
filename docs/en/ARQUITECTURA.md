@@ -289,6 +289,19 @@ Overwriting, expiring, forgetting, or flushing an entry destroys its scope;
 `Cache::get` clones the value into the caller's active arena or Mini-GC. The
 former `fn_Cache_*` functions and their global tables were removed from C.
 
+After the next expiry deadline, the first `Cache::get`, `Cache::has` or
+`Cache::put` frees all expired entries, even when accessing a different key.
+Entries without a TTL remain valid. The memory watchdog detects a drop after
+a peak above 8 MiB when RSS falls below 75% of that peak. A stable reading
+alone does not trigger this cleanup.
+HTTP memory telemetry keeps the method and path in the request log.
+The watchdog does not retain the full request across connections.
+
+The Mini-GC searches up to 256 free blocks. When at least 256 KiB is reusable,
+the sweep can return empty 256 KiB slabs to the OS. It retains the active slab
+and any slab containing live objects. If release fails, the blocks remain
+available for reuse.
+
 `joss build` → `PreparedProgram` → Joss Native IR → `ir.VerifyProgram` → `pkg/backend/native`. Emits x86-64 and AArch64 instructions and produces PE, ELF and Mach-O executables.
 - **Exact decimal**. The IR preserves the integer coefficient and base-ten scale. JIT and AOT share the arithmetic in `std/math/decimal.joss` and pass the value as a tagged reference. Conversion to `float` is explicit.
 - Size depends on the reachable functions and the target format.
