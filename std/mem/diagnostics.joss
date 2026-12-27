@@ -50,7 +50,19 @@ public class JossMemDiagnostics {
         return $crossed
     }
 
-    public static func classifyOrigin(int $rss, int $prevRss, int $liveBytes, int $reservedBytes, int $arenaBytes, int $prevJossHeap, int $gcRuns, int $gcAttempts) : string {
+    public static func liveBytes() : int {
+        return joss_memory_gc_stat_raw(1)
+    }
+
+    public static func reservedBytes(): int {
+        return joss_memory_gc_stat_raw(7)
+    }
+
+    public static func arenaBytes(): int {
+        return joss_memory_arena_used_raw()
+    }
+
+    public static func classifyOrigin(int $rss, int $prevRss, int $liveBytes, int $reservedBytes, int $arenaBytes, int $prevJossHeap, int $gcRuns, int $gcAttempts): string {
         int $jossHeap = $reservedBytes + $arenaBytes
         int $jossDelta = $jossHeap - $prevJossHeap
         int $extNow = $rss - $jossHeap

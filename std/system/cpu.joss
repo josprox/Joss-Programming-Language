@@ -321,6 +321,15 @@ public class JossRequestMetrics {
         int $wallMs = $this->wallUs >= 0 ? intval($this->wallUs / 1000) : 0
         int $cpuMs = $this->cpuUs >= 0 ? intval($this->cpuUs / 1000) : 0
         int $pauseMs = $this->gcPauseNs >= 0 ? intval($this->gcPauseNs / 1000000) : 0
+        int $liveBytes = JossMemDiagnostics::liveBytes()
+        int $reservedBytes = JossMemDiagnostics::reservedBytes()
+        int $arenaBytes = JossMemDiagnostics::arenaBytes()
+        int $jossHeapBytes = $reservedBytes + $arenaBytes
+        int $externalBytes = $this->rssAfter > $jossHeapBytes ? ($this->rssAfter - $jossHeapBytes) : 0
+        int $prevRss = $this->rssAfter - $this->rssDelta
+        string $route = $method . " " . $path
+        string $memoryOrigin = JossMemDiagnostics::classifyOrigin($this->rssAfter, $prevRss, $liveBytes, $reservedBytes, $arenaBytes, $jossHeapBytes, $this->gcRuns, $this->gcAttempts)
+        string $memoryHint = JossMemDiagnostics::originHint($memoryOrigin, $this->httpCount, $this->sqlCount, $route)
         map $payload = {
         "code" : $code,
         "status" : $statusCode,
@@ -335,9 +344,14 @@ public class JossRequestMetrics {
         "wall_focus" : $this->wallFocus,
         "rss_mib" : $rssMib,
         "rss_delta_kb" : $rssDeltaKb,
+        "joss_heap_kb" : intval($jossHeapBytes / 1024),
+        "joss_live_kb" : intval($liveBytes / 1024),
+        "external_ffi_kb" : intval($externalBytes / 1024),
+        "memory_origin": $memoryOrigin,
+        "memory_hint": $memoryHint,
         "gc" : {
-        "runs" : $this->gcRuns,
-        "attempts" : $this->gcAttempts,
+        "runs": $this->gcRuns,
+        "attempts": $this->gcAttempts,
         "pause_ms": $pauseMs,
         "allocs": $this->gcAllocs
     },

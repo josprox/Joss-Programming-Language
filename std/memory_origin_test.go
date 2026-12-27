@@ -88,4 +88,15 @@ func TestMemoryOriginServerTelemetryContract(t *testing.T) {
 			t.Errorf("std/http/server.joss missing telemetry marker %q", marker)
 		}
 	}
+
+	cpuData, err := os.ReadFile(filepath.Join("system", "cpu.joss"))
+	if err != nil {
+		t.Fatalf("read std/system/cpu.joss: %v", err)
+	}
+	cpuSrc := string(cpuData)
+	for _, marker := range requiredTelemetry {
+		if !strings.Contains(cpuSrc, marker) {
+			t.Errorf("std/system/cpu.joss anomalyJSON missing telemetry marker %q", marker)
+		}
+	}
 }

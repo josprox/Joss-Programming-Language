@@ -5885,6 +5885,7 @@
       "status": "pending",
       "callers": [
         "std/http/server.joss:HttpServer_readHttpRequest",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_arenaBytes",
         "std/mem/diagnostics.joss:__joss_host_Memory_arenaUsed",
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
         "std/mem/diagnostics.joss:__joss_memory_watchdog_tick"
@@ -5930,6 +5931,8 @@
         "std/compiler/autodp.joss:__joss_autodp_begin",
         "std/compiler/autodp.joss:__joss_autodp_store",
         "std/http/server.joss:HttpServer_readHttpRequest",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_liveBytes",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_reservedBytes",
         "std/mem/diagnostics.joss:__joss_host_Memory_gcStats",
         "std/mem/diagnostics.joss:__joss_host_Memory_trim",
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
