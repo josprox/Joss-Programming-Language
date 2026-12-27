@@ -430,8 +430,16 @@ private func __joss_mysql_prepared_error(JossBytes $packet): string {
         throw "MySQL error packet was incomplete"
     }
     string $error = "MySQL error " . strval($packet->readU16LE(1))
+    int $msgOffset = 3
     ($packet->len() >= 9 && $packet->readU8(3) == 35) ? {
         $error = $error . " (" . __joss_mysql_bytes_slice_str($packet->data, 4, 5) . ")"
+        $msgOffset = 9
+    }
+    ($packet->len() > $msgOffset) ? {
+        string $msg = trim(__joss_mysql_bytes_slice_str($packet->data, $msgOffset, $packet->len() - $msgOffset))
+        (strlen($msg) > 0) ? {
+            $error = $error . ": " . $msg
+        }
     }
     return $error
 }
