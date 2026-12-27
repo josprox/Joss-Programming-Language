@@ -233,8 +233,15 @@ public func __joss_mysql_connect(string $hostPort, string $user, string $pass, s
         JossMySQLState::setError("MySQL: DB_SSLMODE must be disable or verify-full")
         return false
     }
-    bool $previousArena = joss_req_arena_pause()
-    defer joss_req_arena_resume($previousArena)
+    bool $previousArena = false
+    ($dbScope == null) ? {
+        $previousArena = joss_req_arena_pause()
+    }
+    defer {
+        ($dbScope == null) ? {
+            joss_req_arena_resume($previousArena)
+        }
+    }
     JossX509RSA|null $anchor = null
     try {
         ($tls == "verify-full") ? {
@@ -419,7 +426,7 @@ private func __joss_mysql_read_prepared_packet_seq(JossDatabaseTransport $fd, in
     return $packet
 }
 
-private func __joss_mysql_send_prepared_packet(JossDatabaseTransport $fd, JossBytes $payload): void {
+private func __joss_mysql_send_prepared_packet(JossDatabaseTransport $fd, JossBytes $payload) : void {
     guard (__joss_mysql_write_pkt($fd, 0, $payload->data)) : {
         throw "MySQL prepared statement packet could not be sent"
     }

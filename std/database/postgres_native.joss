@@ -11,16 +11,26 @@ public class JossPostgresState {
 private func __joss_pg_remember_parameter(JossBytes $message): void {
     JossDatabaseScope? $dbScope = JossDbState::$scope
     // The reported value lasts for the connection, even when read during HTTP.
-    bool $previousArena = joss_req_arena_pause()
-    defer joss_req_arena_resume($previousArena)
+    bool $previousArena = false
+    ($dbScope == null) ? {
+        $previousArena = joss_req_arena_pause()
+    }
+    defer {
+        ($dbScope == null) ? {
+            joss_req_arena_resume($previousArena)
+        }
+    }
     map $parameter = JossPostgresWire::decodeParameterStatus($message)
     map<string, string> $parameters = ($dbScope != null ? $dbScope->pgParameters : JossPostgresState::$parameters)
     $parameters[$parameter["name"]] = $parameter["value"]
 }
 
-private func __joss_pg_clear_parameters(): void {
+private func __joss_pg_clear_parameters() : void {
     JossDatabaseScope? $dbScope = JossDbState::$scope
-    bool $previousArena = joss_req_arena_pause()
+    bool $previousArena = false
+    ($dbScope == null) ? {
+        $previousArena = joss_req_arena_pause()
+    }
     ($dbScope != null) ? {
         $dbScope->pgParameters = {
     }
@@ -28,16 +38,18 @@ private func __joss_pg_clear_parameters(): void {
     JossPostgresState::$parameters = {
 }
 }
-joss_req_arena_resume($previousArena)
+($dbScope == null) ? {
+    joss_req_arena_resume($previousArena)
+}
 }
 
-private func __joss_pg_send(JossDatabaseTransport $socket, JossBytes $message): void {
+private func __joss_pg_send(JossDatabaseTransport $socket, JossBytes $message) : void {
     guard ($socket->write($message->data) == $message->len()) : {
         throw "PostgreSQL: incomplete socket write"
     }
 }
 
-private func __joss_pg_read(JossDatabaseTransport $socket): JossBytes {
+private func __joss_pg_read(JossDatabaseTransport $socket) : JossBytes {
     array<int> $header = $socket->read(5)
     guard (count($header) == 5) : {
         throw "PostgreSQL: incomplete message header"
@@ -194,8 +206,15 @@ public func __joss_postgres_connect(string $address, string $user, string $passw
     guard ($tls == "disable" || $tls == "verify-full") : {
         throw "PostgreSQL: DB_SSLMODE must be disable or verify-full"
     }
-    bool $previousArena = joss_req_arena_pause()
-    defer joss_req_arena_resume($previousArena)
+    bool $previousArena = false
+    ($dbScope == null) ? {
+        $previousArena = joss_req_arena_pause()
+    }
+    defer {
+        ($dbScope == null) ? {
+            joss_req_arena_resume($previousArena)
+        }
+    }
     JossX509RSA|null $anchor = null
     ($tls == "verify-full") ? {
         $anchor = JossX509Anchor::load(env("DB_SSLROOTCERT", ""))
@@ -236,7 +255,7 @@ public func __joss_postgres_connect(string $address, string $user, string $passw
     return true
 }
 
-private func __joss_pg_exchange(JossDatabaseTransport $socket, JossBytes $request): JossPostgresResponse {
+private func __joss_pg_exchange(JossDatabaseTransport $socket, JossBytes $request) : JossPostgresResponse {
     __joss_pg_send($socket, $request)
     array<JossPgColumn> $columns = []
     array $rows = []

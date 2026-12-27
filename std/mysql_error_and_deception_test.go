@@ -61,3 +61,20 @@ func TestRequestAllExcludesInternalMetadataFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMySQLConnectDoesNotPauseArenaForRequestScope(t *testing.T) {
+	raw, err := os.ReadFile("database/mysql_native.joss")
+	if err != nil {
+		t.Fatalf("read database/mysql_native.joss: %v", err)
+	}
+	src := string(raw)
+	for _, want := range []string{
+		"($dbScope == null) ? {",
+		"$previousArena = joss_req_arena_pause()",
+		"joss_req_arena_resume($previousArena)",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("database/mysql_native.joss missing $dbScope == null arena guard: %q", want)
+		}
+	}
+}
