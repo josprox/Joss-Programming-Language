@@ -84,12 +84,27 @@ jobs:
         include:
           - label: Linux amd64
             os: ubuntu-latest
+            arch: amd64
             run_race: true
+          - label: Linux arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+            run_race: false
           - label: Windows amd64
             os: windows-latest
+            arch: amd64
+            run_race: false
+          - label: Windows arm64
+            os: windows-11-arm
+            arch: arm64
+            run_race: false
+          - label: macOS amd64
+            os: macos-15-intel
+            arch: amd64
             run_race: false
           - label: macOS arm64
             os: macos-15
+            arch: arm64
             run_race: false
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +113,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Verify native test architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          go env GOHOSTOS GOHOSTARCH GOOS GOARCH
+          test "$(go env GOHOSTARCH | tr -d '\r')" = "$EXPECTED_ARCH"
+          test "$(go env GOARCH | tr -d '\r')" = "$EXPECTED_ARCH"
 
       - name: Architectural Contract Gate
         run: go test -v -count=1 ./tests/architecture
