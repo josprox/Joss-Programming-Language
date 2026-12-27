@@ -6053,7 +6053,7 @@
       "callers": [
         "std/compiler/native/host/bridge.joss:__joss_backend_mailbox_run",
         "std/database/mysql_native.joss:__joss_mysql_send_full_password",
-        "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_buildOwnedSnapshot",
         "std/system/cache.joss:JossCache_put"
       ],
       "variants": [
@@ -6095,7 +6095,7 @@
       "status": "pending",
       "callers": [
         "std/database/mysql_native.joss:__joss_mysql_send_full_password",
-        "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_buildOwnedSnapshot",
         "std/system/cache.joss:JossCache_put"
       ],
       "variants": [
@@ -6544,8 +6544,8 @@
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
         "std/database/postgres_native.joss:__joss_postgres_connect",
         "std/database/sqlserver_native.joss:__joss_sqlserver_connect",
-        "std/http/runtime_helpers.joss:JossSessionRuntimeState_loadMemory",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_touchSnapshotPaused",
         "std/http/runtime_helpers.joss:__joss_rate_limit_check",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_webSocketPath",
@@ -6599,8 +6599,8 @@
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
         "std/database/postgres_native.joss:__joss_postgres_connect",
         "std/database/sqlserver_native.joss:__joss_sqlserver_connect",
-        "std/http/runtime_helpers.joss:JossSessionRuntimeState_loadMemory",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_touchSnapshotPaused",
         "std/http/runtime_helpers.joss:__joss_rate_limit_check",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_webSocketPath",

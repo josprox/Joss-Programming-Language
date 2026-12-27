@@ -30,8 +30,8 @@ public class JossCronScheduler {
     private static func isRunning() : bool {
         int $lock = JossCronScheduler::lockHandle()
         fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
         bool $running = !JossCronScheduler::$stopping
-        fn_Mutex_unlock($lock)
         return $running
     }
 
@@ -40,6 +40,12 @@ public class JossCronScheduler {
         array $due = []
         int $lock = JossCronScheduler::lockHandle()
         fn_Mutex_lock($lock)
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($lock)
+            }
+        }
         int $index = 0
         int $total = count(JossCronScheduler::$jobs)
         while ($index < $total) {
@@ -56,6 +62,7 @@ public class JossCronScheduler {
             $index++
         }
         fn_Mutex_unlock($lock)
+        $locked = false
         foreach ($due as $callback) {
             __joss_cron_run_scoped($callback)
         }
@@ -74,9 +81,9 @@ public class JossCronScheduler {
     public static func clear(): void {
         int $lock = JossCronScheduler::lockHandle()
         fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
         JossCronScheduler::$exprs = []
         JossCronScheduler::$jobs = []
-        fn_Mutex_unlock($lock)
     }
 
     public static func schedule(string $expr, mixed $callback): bool {
@@ -85,8 +92,13 @@ public class JossCronScheduler {
         }
         int $lock = JossCronScheduler::lockHandle()
         fn_Mutex_lock($lock)
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($lock)
+            }
+        }
         (JossCronScheduler::$stopping) ? {
-            fn_Mutex_unlock($lock)
             return false
         }
         JossCronScheduler::$jobs[] = {"expr" : $expr, "callback" : $callback, "last_minute": ""
@@ -97,6 +109,7 @@ public class JossCronScheduler {
         JossCronScheduler::$tickerStarted = true
     }
     fn_Mutex_unlock($lock)
+    $locked = false
     ($startTicker) ? {
         JossCronScheduler::$ticker = async {
             while (JossCronScheduler::isRunning()) {
@@ -118,18 +131,25 @@ public static func runDue() : int {
 public static func shutdown() : void {
     int $lock = JossCronScheduler::lockHandle()
     fn_Mutex_lock($lock)
+    bool $locked = true
+    defer {
+        ($locked) ? {
+            fn_Mutex_unlock($lock)
+        }
+    }
     JossCronScheduler::$stopping = true
     mixed $ticker = JossCronScheduler::$ticker
     fn_Mutex_unlock($lock)
+    $locked = false
     ($ticker != null) ? {
         await($ticker)
     }
     fn_Mutex_lock($lock)
+    $locked = true
     JossCronScheduler::$jobs = []
     JossCronScheduler::$exprs = []
     JossCronScheduler::$ticker = null
     JossCronScheduler::$tickerStarted = false
-    fn_Mutex_unlock($lock)
 }
 }
 
@@ -144,21 +164,25 @@ public func __joss_host_Cron_runDue() : int {
 public func __joss_cron_run_scoped(mixed $callback): void {
     bool $ownsArena = !__joss_arena_is_active()
     bool $previousArena = false
+    bool $arenaPaused = false
     ($ownsArena) ? {
         __joss_http_request_begin()
         // Captured scheduler state outlives the job scope. Keep values written
         // through a closure in persistent storage while diagnostics still
         // observe the managed job scope as active.
         $previousArena = joss_req_arena_pause()
+        $arenaPaused = true
+    }
+    defer {
+        ($arenaPaused) ? {
+            joss_req_arena_resume($previousArena)
+            __joss_http_request_end()
+        }
     }
     try {
         $callback()
     }  catch ($cronError) {
         // A failed job must release its arena and allow the next job to run.
-    }
-    ($ownsArena) ? {
-        joss_req_arena_resume($previousArena)
-        __joss_http_request_end()
     }
 }
 

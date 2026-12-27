@@ -40,11 +40,11 @@ private static func delegate(Socket $client, string $raw): bool {
     }
     // The worker may outlive the incoming request arena.
     bool $previous = joss_req_arena_pause()
+    defer joss_req_arena_resume($previous)
     string $copy = substr(" " . $raw, 1)
     async {
         HttpServer::relay($client, $copy, $port)
     }
-    joss_req_arena_resume($previous)
     return true
 }
 
@@ -282,9 +282,9 @@ public static func handle(mixed $raw, mixed $client = null, string $peerIp = "12
 
 private static func webSocketPath(string $upgrade) : string {
     bool $previousArena = joss_req_arena_pause()
+    defer joss_req_arena_resume($previousArena)
     int $prefixLength = strlen("__JOSS_WEBSOCKET_HANDLED__")
     string $path = substr($upgrade, $prefixLength, strlen($upgrade) - $prefixLength)
-    joss_req_arena_resume($previousArena)
     return $path
 }
 

@@ -196,3 +196,37 @@ public func main(): int {
 	prog := lowerTestProgram(t, src, "unsafe_audit_concurrent_mem", target, true)
 	assertNativeProbeSuccess(t, prog)
 }
+
+func TestUnsafeAudit_MutexAndArenaPauseDeferOnThrow(t *testing.T) {
+	const src = `
+public func cachePutThenThrow(string $key, string $val): void {
+    bool $cleaned = false
+    defer {
+        $cleaned = true
+    }
+    Cache::put($key, $val, 60)
+    throw "cache-boom"
+}
+
+public func main(): int {
+    bool $caught = false
+    try {
+        cachePutThenThrow("audit_k1", "v1")
+    } catch ($e) {
+        $caught = true
+    }
+    guard ($caught) : { return 1 }
+
+    // If internal mutex or arena pause was not released on throw, these calls deadlock or leak.
+    Cache::put("audit_k2", "v2", 60)
+    guard (Cache::get("audit_k1") == "v1") : { return 2 }
+    guard (Cache::get("audit_k2") == "v2") : { return 3 }
+
+    guard (__joss_memory_check_integrity()) : { return 4 }
+    return 0
+}
+`
+	target := backend.HostTarget()
+	prog := lowerTestProgram(t, src, "unsafe_audit_mutex_defer_throw", target, true)
+	assertNativeProbeSuccess(t, prog)
+}

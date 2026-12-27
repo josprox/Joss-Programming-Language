@@ -129,22 +129,30 @@ public class JossNativeChannel {
     }
 
     private func wait(JossChannelQueue $queue, JossChannelEntry $entry) : void {
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($this->lock)
+            }
+        }
         $entry->event = joss_channel_event_new()
         ($entry->event == 0) ? {
-            fn_Mutex_unlock($this->lock)
             throw "JOSS-MEM-007: unable to allocate a channel wait event"
         }
         $queue->push($entry)
         fn_Mutex_unlock($this->lock)
+        $locked = false
         __joss_channel_wait_event($entry->event)
         // The signaler may still be using the native event. Acquiring the
         // channel lock also makes the delivered value visible to this waiter.
         fn_Mutex_lock($this->lock)
+        $locked = true
         bool $pending = $entry->queue == $queue
         $queue->remove($entry)
         joss_channel_event_destroy($entry->event)
         $entry->event = 0
         fn_Mutex_unlock($this->lock)
+        $locked = false
         $pending ? {
             check_cancellation()
         }
@@ -160,29 +168,29 @@ public class JossNativeChannel {
     public func sendPermit() : void {
         __joss_channel_check_scope(false)
         bool $previous = joss_req_arena_pause()
-        try {
-            $this->sendPrepared(true)
-        }  catch ($failure) {
-            joss_req_arena_resume($previous)
-            throw $failure
-        }
-        joss_req_arena_resume($previous)
+        defer joss_req_arena_resume($previous)
+        $this->sendPrepared(true)
     }
 
     private func sendPrepared(mixed $value) : void {
         fn_Mutex_lock($this->lock)
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($this->lock)
+            }
+        }
         $this->closed? {
-            fn_Mutex_unlock($this->lock)
             throw "JOSS-CHANNEL-001: cannot send on a closed channel"
         }
 
         JossChannelEntry $entry = new JossChannelEntry()
         $entry->value = $value
         ($this->sendReady($entry)) ? {
-            fn_Mutex_unlock($this->lock)
             return
         }
 
+        $locked = false
         $this->wait($this->writers, $entry)
         (!$entry->delivered) ? {
             throw "JOSS-CHANNEL-001: cannot send on a closed channel"
@@ -215,31 +223,32 @@ public class JossNativeChannel {
         check_cancellation()
         __joss_channel_check_scope(false)
         bool $previous = joss_req_arena_pause()
-        try {
-            $this->receivePrepared()
-        }  catch ($failure) {
-            joss_req_arena_resume($previous)
-            throw $failure
-        }
-        joss_req_arena_resume($previous)
+        defer joss_req_arena_resume($previous)
+        $this->receivePrepared()
     }
 
     // Cleanup can take an available permit even after its task was cancelled.
     public func tryReceivePermit() : bool {
         fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
         JossChannelEntry? $entry = $this->receiveReady()
-        fn_Mutex_unlock($this->lock)
         return $entry != null
     }
 
     private func receivePrepared() : JossChannelEntry? {
         fn_Mutex_lock($this->lock)
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($this->lock)
+            }
+        }
         JossChannelEntry? $entry = $this->receiveReady()
         ($entry != null || $this->closed) ? {
-            fn_Mutex_unlock($this->lock)
             return $entry
         }
         JossChannelEntry $reader = new JossChannelEntry()
+        $locked = false
         $this->wait($this->readers, $reader)
         return $reader->delivered? $reader : null
     }
@@ -300,14 +309,13 @@ public class JossNativeChannel {
     public func closeChannel() : void {
         __joss_channel_publish_scope()
         fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
         $this->closed? {
-            fn_Mutex_unlock($this->lock)
             throw "JOSS-CHANNEL-001: cannot close an already closed channel"
         }
         $this->closed = true
         $this->wakeClosed($this->writers)
         $this->wakeClosed($this->readers)
-        fn_Mutex_unlock($this->lock)
     }
 
     public static func selectOperation(array<JossChannelOperation> $cases, int $defaultIndex) : JossChannelEntry {
@@ -322,10 +330,15 @@ public class JossNativeChannel {
         int $first = ($count > 1) ? rand(0, $count - 1) : 0
         int $lock = joss_channel_lock_new()
         fn_Mutex_lock($lock)
+        bool $locked = true
+        defer {
+            ($locked) ? {
+                fn_Mutex_unlock($lock)
+            }
+        }
         foreach ($cases as $candidate) {
             JossChannelOperation $operation = $candidate
             ($operation->sending && $operation->channel->selectClosed()) ? {
-                fn_Mutex_unlock($lock)
                 throw "JOSS-CHANNEL-001: cannot send on a closed channel"
             }
         }
@@ -333,18 +346,15 @@ public class JossNativeChannel {
         while ($offset < $count) {
             JossChannelOperation $operation = $cases[($first + $offset) % $count]
             ($operation->channel->selectReady($operation->sending, $operation->entry)) ? {
-                fn_Mutex_unlock($lock)
                 return $operation->entry
             }
             $offset = $offset + 1
         }
         ($defaultIndex >= 0) ? {
-            fn_Mutex_unlock($lock)
             return $fallback
         }
         int $event = joss_channel_event_new()
         ($event == 0) ? {
-            fn_Mutex_unlock($lock)
             throw "JOSS-MEM-007: unable to allocate a channel wait event"
         }
         JossChannelSelection $selection = new JossChannelSelection()
@@ -357,8 +367,10 @@ public class JossNativeChannel {
             $offset = $offset + 1
         }
         fn_Mutex_unlock($lock)
+        $locked = false
         __joss_channel_wait_event($event)
         fn_Mutex_lock($lock)
+        $locked = true
         foreach ($cases as $candidate) {
             JossChannelOperation $operation = $candidate
             $operation->channel->selectQueue($operation->sending)->remove($operation->entry)
@@ -367,6 +379,7 @@ public class JossNativeChannel {
         }
         joss_channel_event_destroy($event)
         fn_Mutex_unlock($lock)
+        $locked = false
         JossChannelEntry? $winner = $selection->winner
         ($winner == null) ? {
             check_cancellation()

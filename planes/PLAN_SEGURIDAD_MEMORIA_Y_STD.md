@@ -230,8 +230,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 
 | Fase | Subfase | Estado | Evidencia / Commit | Siguiente paso |
 | --- | --- | --- | --- | --- |
-| 1 | 1A, 1B, 1C | Pendiente | — | Iniciar auditoría de `defer` en locks y pausas de arena |
-| 2 | 2A, 2B, 2C | Pendiente | — | Espera cierre de Fase 1 |
+| 1 | 1A, 1B, 1C | Completada | `tests/architecture` (incl. `TestArchitecture_MutexAndArenaPauseUseDefer` y `nativeinventory`) + `tests/native` (`TestUnsafeAudit\|TestNativeHTTP\|TestNativeWebSocket`, 101.499s) en verde | Avanzar a Fase 2 |
+| 2 | 2A, 2B, 2C | En curso | — | Lanzar subagentes 2A, 2B, 2C |
 | 3 | 3A, 3B, 3C | Pendiente | — | Espera cierre de Fase 2 |
 | 4 | 4A, 4B, 4C, 4D, 4E | Pendiente | — | Espera cierre de Fase 3 |
 | 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |

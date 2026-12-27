@@ -122,6 +122,12 @@ public func joss_ws_obj_subscribe(JossWsConnection $owner, string $channel) : bo
         JossWsRuntimeState::$lock = fn_Mutex_new()
     }
     fn_Mutex_lock(JossWsRuntimeState::$lock)
+    bool $locked = true
+    defer {
+        ($locked) ? {
+            fn_Mutex_unlock(JossWsRuntimeState::$lock)
+        }
+    }
     array $subs = isset(JossWsRuntimeState::$channels[$channel]) ? JossWsRuntimeState::$channels[$channel] : []
     bool $alreadySubscribed = false
     foreach ($subs as $sub) {
@@ -141,6 +147,7 @@ public func joss_ws_obj_subscribe(JossWsConnection $owner, string $channel) : bo
         JossWsRuntimeState::$pending[$channel] = null
     }
     fn_Mutex_unlock(JossWsRuntimeState::$lock)
+    $locked = false
     // A slow connection must never hold the process-wide subscriptions lock.
     return !$hasPending || joss_ws_obj_send($owner, $pendingMessage)
 }
@@ -369,13 +376,19 @@ public func __joss_host_WebSocket_publish(string $channel, string $msg) : int {
         JossWsRuntimeState::$lock = fn_Mutex_new()
     }
     fn_Mutex_lock(JossWsRuntimeState::$lock)
+    bool $locked = true
+    defer {
+        ($locked) ? {
+            fn_Mutex_unlock(JossWsRuntimeState::$lock)
+        }
+    }
     array $subs = isset(JossWsRuntimeState::$channels[$channel]) ? JossWsRuntimeState::$channels[$channel] : []
     (count($subs) == 0) ? {
         JossWsRuntimeState::$pending[$channel] = $msg
-        fn_Mutex_unlock(JossWsRuntimeState::$lock)
         return 1
     }
     fn_Mutex_unlock(JossWsRuntimeState::$lock)
+    $locked = false
     array<int> $wire = __joss_ws_frame_bytes(129, __joss_view_bytes($msg))
     int $wireLen = count($wire)
     int $sent = 0
@@ -392,12 +405,12 @@ public func __joss_host_WebSocket_subscriberCount(string $channel) : int {
         JossWsRuntimeState::$lock = fn_Mutex_new()
     }
     fn_Mutex_lock(JossWsRuntimeState::$lock)
+    defer fn_Mutex_unlock(JossWsRuntimeState::$lock)
     array $subs = isset(JossWsRuntimeState::$channels[$channel]) ? JossWsRuntimeState::$channels[$channel] : []
     int $count = count($subs)
     ($count == 0 && isset(JossWsRuntimeState::$pending[$channel])) ? {
         $count = 1
     }
-    fn_Mutex_unlock(JossWsRuntimeState::$lock)
     return $count
 }
 
@@ -406,8 +419,8 @@ public func __joss_host_WebSocket_unsubscribe(string $channel, mixed $ws) : void
         JossWsRuntimeState::$lock = fn_Mutex_new()
     }
     fn_Mutex_lock(JossWsRuntimeState::$lock)
+    defer fn_Mutex_unlock(JossWsRuntimeState::$lock)
     guard (isset(JossWsRuntimeState::$channels[$channel])) : {
-        fn_Mutex_unlock(JossWsRuntimeState::$lock)
         return
     }
     array $subs = JossWsRuntimeState::$channels[$channel]
@@ -418,5 +431,4 @@ public func __joss_host_WebSocket_unsubscribe(string $channel, mixed $ws) : void
         }
     }
     JossWsRuntimeState::$channels[$channel] = $kept
-    fn_Mutex_unlock(JossWsRuntimeState::$lock)
 }

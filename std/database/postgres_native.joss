@@ -31,15 +31,17 @@ private func __joss_pg_clear_parameters() : void {
     ($dbScope == null) ? {
         $previousArena = joss_req_arena_pause()
     }
+    defer {
+        ($dbScope == null) ? {
+            joss_req_arena_resume($previousArena)
+        }
+    }
     ($dbScope != null) ? {
         $dbScope->pgParameters = {
     }
 } : {
     JossPostgresState::$parameters = {
 }
-}
-($dbScope == null) ? {
-    joss_req_arena_resume($previousArena)
 }
 }
 

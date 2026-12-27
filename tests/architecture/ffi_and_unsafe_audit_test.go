@@ -582,3 +582,174 @@ func TestArchitecture_NoUnboundedRunArenaAllocInStdlib(t *testing.T) {
 			len(violations), strings.Join(violations, "\n  "))
 	}
 }
+
+// TestArchitecture_MutexAndArenaPauseUseDefer verifies that in every
+// std/**/*.joss file (excluding std/compiler/), each function body calling
+// fn_Mutex_lock( or joss_req_arena_pause( releases it via a `defer` statement
+// or multi-line `defer { ... }` block calling fn_Mutex_unlock( or
+// joss_req_arena_resume( respectively.
+func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	stdDir := filepath.Join(repoRoot, "std")
+
+	type deferPair struct {
+		acquire   string
+		release   string
+		reAcquire *regexp.Regexp
+		reRelease *regexp.Regexp
+	}
+	pairs := []deferPair{
+		{
+			acquire:   "fn_Mutex_lock(",
+			release:   "fn_Mutex_unlock(",
+			reAcquire: regexp.MustCompile(`\bfn_Mutex_lock\s*\(`),
+			reRelease: regexp.MustCompile(`\bfn_Mutex_unlock\s*\(`),
+		},
+		{
+			acquire:   "joss_req_arena_pause(",
+			release:   "joss_req_arena_resume(",
+			reAcquire: regexp.MustCompile(`\bjoss_req_arena_pause\s*\(`),
+			reRelease: regexp.MustCompile(`\bjoss_req_arena_resume\s*\(`),
+		},
+	}
+
+	reDefer := regexp.MustCompile(`\bdefer\b`)
+	hasDeferredRelease := func(body string, reRelease *regexp.Regexp) bool {
+		for _, loc := range reDefer.FindAllStringIndex(body, -1) {
+			i := loc[1]
+			for i < len(body) && (body[i] == ' ' || body[i] == '\t') {
+				i++
+			}
+			if i < len(body) && body[i] == '{' {
+				depth := 0
+				end := -1
+				for j := i; j < len(body); j++ {
+					if body[j] == '{' {
+						depth++
+					} else if body[j] == '}' {
+						depth--
+						if depth == 0 {
+							end = j + 1
+							break
+						}
+					}
+				}
+				if end > i && reRelease.MatchString(body[i:end]) {
+					return true
+				}
+				continue
+			}
+			end := i
+			for end < len(body) && body[end] != '\n' && body[end] != ';' {
+				end++
+			}
+			if reRelease.MatchString(body[i:end]) {
+				return true
+			}
+		}
+		return false
+	}
+
+	reFuncDecl := regexp.MustCompile(`\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	var violations []string
+	scanned := 0
+	checkedFunctions := 0
+
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".joss") {
+			return nil
+		}
+		scanned++
+
+		relPath, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(relPath)
+
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		codeOnly := stripJossCommentsAndStrings(string(rawBytes))
+
+		// Fast path: skip files that do not reference any tracked call.
+		hasAny := false
+		for _, p := range pairs {
+			if p.reAcquire.MatchString(codeOnly) {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			return nil
+		}
+
+		// Extract each function body by matching braces starting after `func name(...)`.
+		matches := reFuncDecl.FindAllStringSubmatchIndex(codeOnly, -1)
+		for _, m := range matches {
+			fnName := codeOnly[m[2]:m[3]]
+			openBrace := strings.IndexByte(codeOnly[m[1]:], '{')
+			if openBrace < 0 {
+				continue
+			}
+			bodyStart := m[1] + openBrace
+			// Guard against extern declarations whose `{` belongs to a later block.
+			headerBetween := codeOnly[m[1]:bodyStart]
+			if strings.Contains(headerBetween, ";") {
+				continue
+			}
+			depth := 0
+			bodyEnd := -1
+			for i := bodyStart; i < len(codeOnly); i++ {
+				if codeOnly[i] == '{' {
+					depth++
+				} else if codeOnly[i] == '}' {
+					depth--
+					if depth == 0 {
+						bodyEnd = i + 1
+						break
+					}
+				}
+			}
+			if bodyEnd < 0 {
+				continue
+			}
+			body := codeOnly[bodyStart:bodyEnd]
+			for _, p := range pairs {
+				lm := p.reAcquire.FindStringIndex(body)
+				if lm == nil {
+					continue
+				}
+				checkedFunctions++
+				if !hasDeferredRelease(body, p.reRelease) {
+					line := lineOfOffset(codeOnly, bodyStart+lm[0])
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: function %s calls %s without a deferred %s in the same function body. Use `defer` to guarantee release on early return or exception.",
+						relSlash, line, fnName, p.acquire, p.release,
+					))
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/: %v", err)
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, %d mutex/arena-pause functions verified)", scanned, checkedFunctions)
+
+	if len(violations) > 0 {
+		t.Fatalf("mutex/arena-pause defer check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}
