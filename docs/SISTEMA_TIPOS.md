@@ -61,6 +61,10 @@ campo es `T*`, la declaración debe envolverse en `unsafe`; cada lectura o
 escritura de ese campo también requiere `unsafe`. Un puntero acepta `null`, pero
 `Nodo*` no es asignable a `Otro*`.
 
+### Análisis de escape conservador (`DropCandidate`) y `drop` determinista
+
+Para valores propietarios (`own<T>` y recursos locales como `JossBuffer`), el analizador ejecuta un análisis de escape conservador que marca como candidatos a liberación (`DropCandidate`) los enlaces locales que no escapan por retorno, captura en closures, campos, contenedores globales ni llamadas que transfieran su propiedad. Cuando una variable se transfiere mediante `move`, la responsabilidad de liberación pasa al nuevo dueño. Durante el *lowering* al IR, los candidatos no escapados reciben instrucciones `drop` deterministas al salir de su ámbito, incluidas rutas con `return`, `throw`/`catch`, `break` y `continue`. Si no puede demostrarse de forma conservadora que el valor permanece local, se omite el `drop` automático para evitar liberaciones prematuras.
+
 ---
 
 ### Enteros de ancho fijo

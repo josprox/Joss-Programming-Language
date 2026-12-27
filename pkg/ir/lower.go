@@ -446,6 +446,7 @@ func (l *Lowerer) lowerMethod(stmt *parser.MethodStatement) error {
 	if err := l.finishDefers(); err != nil {
 		return err
 	}
+	annotateDropCandidates(fn, stmt)
 	l.prog.AddFunction(fn)
 	return nil
 }
@@ -512,8 +513,37 @@ func (l *Lowerer) lowerClassMethod(className string, stmt *parser.MethodStatemen
 	if err := l.finishDefers(); err != nil {
 		return err
 	}
+	annotateDropCandidates(fn, stmt)
 	l.prog.AddFunction(fn)
 	return nil
+}
+
+func annotateDropCandidates(fn *Function, stmt *parser.MethodStatement) {
+	if fn == nil || stmt == nil {
+		return
+	}
+	cands := analyzer.AnalyzeMethodDropCandidates(stmt)
+	if len(cands) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(cands))
+	names := make([]string, 0, len(cands))
+	for _, c := range cands {
+		if (!c.IsOwn && !c.IsManual) || c.Name == "" || seen[c.Name] {
+			continue
+		}
+		seen[c.Name] = true
+		names = append(names, c.Name)
+	}
+	if len(names) == 0 {
+		return
+	}
+	sort.Strings(names)
+	if fn.Attributes == nil {
+		fn.Attributes = make(map[string]string)
+	}
+	fn.Attributes["drop_candidates"] = strings.Join(names, ",")
+	fn.Attributes["drop_candidates_count"] = fmt.Sprintf("%d", len(names))
 }
 
 func (l *Lowerer) registerStaticClassProperties() {

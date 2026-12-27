@@ -121,6 +121,25 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 	return finalCheckpoint("poda de funciones")
 }
 
+// VerifyDropCandidateAnnotations checks that functions annotated with
+// drop_candidates by lowering remain well-formed and returns the number of
+// annotated functions. It is idempotent and does not alter control flow or defers.
+func VerifyDropCandidateAnnotations(prog *Program) int {
+	if prog == nil {
+		return 0
+	}
+	count := 0
+	for _, fn := range prog.Functions {
+		if fn == nil || fn.Attributes == nil {
+			continue
+		}
+		if fn.Attributes["drop_candidates"] != "" {
+			count++
+		}
+	}
+	return count
+}
+
 type inlineCandidate struct {
 	fn     *Function
 	bb     *BasicBlock

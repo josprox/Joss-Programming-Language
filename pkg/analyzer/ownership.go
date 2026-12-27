@@ -1557,3 +1557,389 @@ func (a *Analyzer) checkMemoryAccess(expression parser.Expression, directCall bo
 		"Las operaciones de memoria cruda están reservadas para la biblioteca estándar.",
 		"Usa referencias seguras o un ámbito JossArena::withScope(...).")
 }
+
+// DropCandidate describes a local owned resource variable that does not escape
+// its declaring scope and is therefore safe for deterministic drop emission on
+// scope exit (return, throw, break, continue, or end of block).
+type DropCandidate struct {
+	Name       string
+	TypeName   string
+	Line       int
+	Column     int
+	ScopeDepth int
+	IsOwn      bool
+	IsManual   bool
+}
+
+type escapeVarInfo struct {
+	name       string
+	typeName   string
+	line       int
+	column     int
+	scopeDepth int
+	isOwn      bool
+	isManual   bool
+	isLocal    bool
+	isParam    bool
+	isRef      bool
+	escaped    bool
+	moved      bool
+	captured   bool
+}
+
+func (v *escapeVarInfo) isDropCandidate() bool {
+	return v != nil &&
+		(v.isOwn || v.isManual) &&
+		v.isLocal &&
+		!v.isParam &&
+		!v.isRef &&
+		!v.moved &&
+		!v.captured &&
+		!v.escaped
+}
+
+// AnalyzeDropCandidates returns non-escaping local owned/manual drop candidates
+// for every top-level function and class method in unit, keyed by callable name
+// ("funcName" or "ClassName::methodName").
+func AnalyzeDropCandidates(unit SourceUnit) map[string][]DropCandidate {
+	if unit.Program == nil {
+		return nil
+	}
+	out := make(map[string][]DropCandidate)
+	for _, stmt := range unit.Program.Statements {
+		switch s := stmt.(type) {
+		case *parser.MethodStatement:
+			if s.Name != nil && s.Body != nil {
+				if cands := AnalyzeMethodDropCandidates(s); len(cands) > 0 {
+					out[s.Name.Value] = cands
+				}
+			}
+		case *parser.ClassStatement:
+			if s.Name == nil || s.Body == nil {
+				continue
+			}
+			for _, member := range s.Body.Statements {
+				if m, ok := member.(*parser.MethodStatement); ok && m.Name != nil && m.Body != nil {
+					if cands := AnalyzeMethodDropCandidates(m); len(cands) > 0 {
+						out[s.Name.Value+"::"+m.Name.Value] = cands
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// AnalyzeMethodDropCandidates identifies non-escaping local owned/manual
+// variables in method suitable for deterministic drop emission.
+func AnalyzeMethodDropCandidates(method *parser.MethodStatement) []DropCandidate {
+	if method == nil || method.Body == nil {
+		return nil
+	}
+	vars := make(map[string]*escapeVarInfo)
+	for _, param := range method.Parameters {
+		if param == nil || param.Name == nil {
+			continue
+		}
+		rawType := strings.TrimSpace(param.Type.Literal)
+		isOwn := typesystem.Parse(rawType).Kind == typesystem.Own
+		vars[param.Name.Value] = &escapeVarInfo{
+			name:     param.Name.Value,
+			typeName: rawType,
+			isOwn:    isOwn,
+			isParam:  true,
+			isRef:    param.ByReference,
+			isLocal:  false,
+		}
+	}
+	var all []*escapeVarInfo
+	escapeAnalyzeStmts(method.Body.Statements, vars, 0, &all)
+	return collectDropCandidates(all)
+}
+
+// AnalyzeBlockDropCandidates identifies non-escaping local owned/manual
+// variables declared within stmts.
+func AnalyzeBlockDropCandidates(stmts []parser.Statement) []DropCandidate {
+	vars := make(map[string]*escapeVarInfo)
+	var all []*escapeVarInfo
+	escapeAnalyzeStmts(stmts, vars, 0, &all)
+	return collectDropCandidates(all)
+}
+
+func collectDropCandidates(all []*escapeVarInfo) []DropCandidate {
+	var cands []DropCandidate
+	for _, v := range all {
+		if !v.isDropCandidate() {
+			continue
+		}
+		cands = append(cands, DropCandidate{
+			Name:       v.name,
+			TypeName:   v.typeName,
+			Line:       v.line,
+			Column:     v.column,
+			ScopeDepth: v.scopeDepth,
+			IsOwn:      v.isOwn,
+			IsManual:   v.isManual,
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].ScopeDepth != cands[j].ScopeDepth {
+			return cands[i].ScopeDepth < cands[j].ScopeDepth
+		}
+		if cands[i].Line != cands[j].Line {
+			return cands[i].Line < cands[j].Line
+		}
+		return cands[i].Name < cands[j].Name
+	})
+	return cands
+}
+
+func isManualResourceExpr(rawType string, expr parser.Expression) bool {
+	if strings.Contains(rawType, "JossBuffer") {
+		return true
+	}
+	if n, ok := expr.(*parser.NewExpression); ok && n.Class != nil && n.Class.Value == "JossBuffer" {
+		return true
+	}
+	return false
+}
+
+func childEscapeScope(vars map[string]*escapeVarInfo) map[string]*escapeVarInfo {
+	child := make(map[string]*escapeVarInfo, len(vars))
+	for k, v := range vars {
+		child[k] = v
+	}
+	return child
+}
+
+func escapeAnalyzeStmts(stmts []parser.Statement, vars map[string]*escapeVarInfo, depth int, all *[]*escapeVarInfo) {
+	for _, s := range stmts {
+		escapeAnalyzeStmt(s, vars, depth, all)
+	}
+}
+
+func escapeAnalyzeStmt(stmt parser.Statement, vars map[string]*escapeVarInfo, depth int, all *[]*escapeVarInfo) {
+	if stmt == nil {
+		return
+	}
+	switch s := stmt.(type) {
+	case *parser.MultiLetStatement:
+		for _, decl := range s.Declarations {
+			escapeAnalyzeStmt(&parser.LetStatement{
+				Token: s.TypeToken,
+				Name:  decl.Name,
+				Value: decl.Value,
+			}, vars, depth, all)
+		}
+	case *parser.LetStatement:
+		if s.Value != nil {
+			escapeAnalyzeExpr(s.Value, vars, false, depth, all)
+		}
+		if s.Name == nil {
+			return
+		}
+		rawType := strings.TrimSpace(s.Token.Literal)
+		lowerType := strings.ToLower(rawType)
+		isOwn := strings.HasPrefix(lowerType, "own<") || strings.HasPrefix(lowerType, "explicit own<")
+		isManual := isManualResourceExpr(rawType, s.Value)
+		info := &escapeVarInfo{
+			name:       s.Name.Value,
+			typeName:   rawType,
+			line:       s.Name.Token.Line,
+			column:     s.Name.Token.Column,
+			scopeDepth: depth,
+			isOwn:      isOwn,
+			isManual:   isManual,
+			isLocal:    true,
+		}
+		vars[s.Name.Value] = info
+		*all = append(*all, info)
+	case *parser.ReturnStatement:
+		if s.ReturnValue != nil {
+			escapeAnalyzeExpr(s.ReturnValue, vars, true, depth, all)
+		}
+	case *parser.ThrowStatement:
+		if s.Value != nil {
+			escapeAnalyzeExpr(s.Value, vars, true, depth, all)
+		}
+	case *parser.EchoStatement:
+		if s.Value != nil {
+			escapeAnalyzeExpr(s.Value, vars, false, depth, all)
+		}
+	case *parser.ExpressionStatement:
+		escapeAnalyzeExpr(s.Expression, vars, false, depth, all)
+	case *parser.BlockStatement:
+		escapeAnalyzeStmts(s.Statements, childEscapeScope(vars), depth+1, all)
+	case *parser.UnsafeBlockStatement:
+		if s.Body != nil {
+			escapeAnalyzeStmts(s.Body.Statements, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.RegionStatement:
+		if s.Capacity != nil {
+			escapeAnalyzeExpr(s.Capacity, vars, false, depth, all)
+		}
+		if s.Body != nil {
+			escapeAnalyzeStmts(s.Body.Statements, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.GuardStatement:
+		escapeAnalyzeExpr(s.Condition, vars, false, depth, all)
+		if s.Body != nil {
+			escapeAnalyzeStmt(s.Body, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.TryCatchStatement:
+		if s.TryBlock != nil {
+			escapeAnalyzeStmt(s.TryBlock, childEscapeScope(vars), depth+1, all)
+		}
+		if s.CatchBlock != nil {
+			escapeAnalyzeStmt(s.CatchBlock, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.WhileStatement:
+		escapeAnalyzeExpr(s.Condition, vars, false, depth, all)
+		if s.Body != nil {
+			escapeAnalyzeStmt(s.Body, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.DoWhileStatement:
+		if s.Body != nil {
+			escapeAnalyzeStmt(s.Body, childEscapeScope(vars), depth+1, all)
+		}
+		escapeAnalyzeExpr(s.Condition, vars, false, depth, all)
+	case *parser.ForeachStatement:
+		escapeAnalyzeExpr(s.Iterable, vars, false, depth, all)
+		if s.Body != nil {
+			escapeAnalyzeStmt(s.Body, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.DeferStatement:
+		escapeAnalyzeStmt(s.Body, vars, depth, all)
+	case *parser.MethodStatement:
+		if s.Body != nil {
+			// Nested declarations do not escape into outer candidates unless captured.
+			escapeAnalyzeStmts(s.Body.Statements, childEscapeScope(vars), depth+1, all)
+		}
+	}
+}
+
+func markCapturedVars(vars map[string]*escapeVarInfo, params []*parser.Parameter) {
+	paramSet := make(map[string]bool, len(params))
+	for _, p := range params {
+		if p != nil && p.Name != nil {
+			paramSet[p.Name.Value] = true
+		}
+	}
+	for name, info := range vars {
+		if !paramSet[name] && info != nil {
+			info.captured = true
+		}
+	}
+}
+
+func escapeAnalyzeExpr(expr parser.Expression, vars map[string]*escapeVarInfo, escapeCtx bool, depth int, all *[]*escapeVarInfo) {
+	if expr == nil {
+		return
+	}
+	switch e := expr.(type) {
+	case *parser.Identifier:
+		if escapeCtx {
+			if info := vars[e.Value]; info != nil {
+				info.escaped = true
+			}
+		}
+	case *parser.MoveExpression:
+		if id, ok := e.Target.(*parser.Identifier); ok {
+			if info := vars[id.Value]; info != nil {
+				info.moved = true
+			}
+		} else if member, ok := e.Target.(*parser.MemberExpression); ok {
+			if id, ok := member.Left.(*parser.Identifier); ok {
+				if info := vars[id.Value]; info != nil {
+					info.moved = true
+				}
+			}
+		}
+		escapeAnalyzeExpr(e.Target, vars, escapeCtx, depth, all)
+	case *parser.FunctionLiteral:
+		markCapturedVars(vars, e.Parameters)
+		if e.Body != nil {
+			local := childEscapeScope(vars)
+			for _, p := range e.Parameters {
+				if p != nil && p.Name != nil {
+					delete(local, p.Name.Value)
+				}
+			}
+			escapeAnalyzeStmts(e.Body.Statements, local, depth+1, all)
+		}
+	case *parser.AssignExpression:
+		switch e.Left.(type) {
+		case *parser.MemberExpression, *parser.IndexExpression:
+			escapeAnalyzeExpr(e.Left, vars, false, depth, all)
+			escapeAnalyzeExpr(e.Value, vars, true, depth, all)
+		default:
+			escapeAnalyzeExpr(e.Left, vars, false, depth, all)
+			escapeAnalyzeExpr(e.Value, vars, escapeCtx, depth, all)
+		}
+	case *parser.ArrayLiteral:
+		for _, el := range e.Elements {
+			escapeAnalyzeExpr(el, vars, true, depth, all)
+		}
+	case *parser.MapLiteral:
+		for k, v := range e.Pairs {
+			escapeAnalyzeExpr(k, vars, true, depth, all)
+			escapeAnalyzeExpr(v, vars, true, depth, all)
+		}
+	case *parser.SpreadExpression:
+		escapeAnalyzeExpr(e.Expression, vars, true, depth, all)
+	case *parser.NamedArgument:
+		escapeAnalyzeExpr(e.Value, vars, escapeCtx, depth, all)
+	case *parser.CallExpression:
+		if e.Token.Type == parser.GO && len(e.Arguments) == 1 {
+			if fn, ok := e.Arguments[0].(*parser.FunctionLiteral); ok {
+				markCapturedVars(vars, fn.Parameters)
+				if fn.Body != nil {
+					local := childEscapeScope(vars)
+					for _, p := range fn.Parameters {
+						if p != nil && p.Name != nil {
+							delete(local, p.Name.Value)
+						}
+					}
+					escapeAnalyzeStmts(fn.Body.Statements, local, depth+1, all)
+				}
+				return
+			}
+		}
+		escapeAnalyzeExpr(e.Function, vars, false, depth, all)
+		for _, arg := range e.Arguments {
+			escapeAnalyzeExpr(arg, vars, escapeCtx, depth, all)
+		}
+	case *parser.NewExpression:
+		for _, arg := range e.Arguments {
+			escapeAnalyzeExpr(arg, vars, escapeCtx, depth, all)
+		}
+	case *parser.MemberExpression:
+		escapeAnalyzeExpr(e.Left, vars, escapeCtx, depth, all)
+	case *parser.IndexExpression:
+		escapeAnalyzeExpr(e.Left, vars, escapeCtx, depth, all)
+		escapeAnalyzeExpr(e.Index, vars, false, depth, all)
+	case *parser.InfixExpression:
+		escapeAnalyzeExpr(e.Left, vars, escapeCtx, depth, all)
+		escapeAnalyzeExpr(e.Right, vars, escapeCtx, depth, all)
+	case *parser.PrefixExpression:
+		escapeAnalyzeExpr(e.Right, vars, escapeCtx, depth, all)
+	case *parser.PostfixExpression:
+		escapeAnalyzeExpr(e.Left, vars, false, depth, all)
+	case *parser.TernaryExpression:
+		escapeAnalyzeExpr(e.Condition, vars, false, depth, all)
+		escapeAnalyzeExpr(e.True, vars, escapeCtx, depth, all)
+		escapeAnalyzeExpr(e.False, vars, escapeCtx, depth, all)
+	case *parser.BlockExpression:
+		if e.Block != nil {
+			escapeAnalyzeStmt(e.Block, childEscapeScope(vars), depth+1, all)
+		}
+	case *parser.MatchExpression:
+		escapeAnalyzeExpr(e.Subject, vars, false, depth, all)
+		for _, arm := range e.Arms {
+			for _, k := range arm.Keys {
+				escapeAnalyzeExpr(k, vars, false, depth, all)
+			}
+			escapeAnalyzeExpr(arm.Value, vars, escapeCtx, depth, all)
+		}
+	}
+}

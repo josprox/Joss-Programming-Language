@@ -6104,3 +6104,107 @@ public func main(): int {
 	const want = "body:return free:r2 free:r1 ret:ok body:throw free:t2 free:t1 caught:boom step:break:1 free:b1b free:b1a hit:break free:b2b free:b2a after:break step:continue:1 free:c1b free:c1a hit:continue free:c2b free:c2a step:continue:3 free:c3b free:c3a after:continue"
 	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source, want)
 }
+
+func TestDifferential_DeterministicDropAndEscape(t *testing.T) {
+	const source = `public func localNoEscape(): int {
+    own<JossBuffer> $buf = new JossBuffer(16)
+    $buf->appendString("ab")
+    return $buf->len()
+}
+
+public func returnEscape(): own<JossBuffer> {
+    own<JossBuffer> $buf = new JossBuffer(16)
+    $buf->appendString("c")
+    return move $buf
+}
+
+public func moveLocal(): int {
+    own<JossBuffer> $src = new JossBuffer(16)
+    $src->appendString("d")
+    own<JossBuffer> $dst = move $src
+    $dst->appendString("e")
+    return $dst->len()
+}
+
+public func throwWithLocal(bool $fail): string {
+    own<JossBuffer> $buf = new JossBuffer(16)
+    $buf->appendString("f")
+    $fail ? {
+        throw "buffer-fail"
+    }
+    return "ok:" . strval($buf->len())
+}
+
+public func main(): int {
+    print("local:" . strval(localNoEscape()))
+    own<JossBuffer> $returned = returnEscape()
+    print("escape:" . strval($returned->len()))
+    print("move:" . strval(moveLocal()))
+    try {
+        print("throw:" . throwWithLocal(true))
+    } catch ($err) {
+        print("caught:" . strval($err))
+    }
+    print("nothrow:" . throwWithLocal(false))
+    return 0
+}
+`
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(entry, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := wbBuildJossCLI(t)
+
+	runCmd := exec.Command(cli, "run", entry)
+	runCmd.Dir = dir
+	var runStdout, runStderr bytes.Buffer
+	runCmd.Stdout = &runStdout
+	runCmd.Stderr = &runStderr
+	runErr := runCmd.Run()
+	runExit := 0
+	if runErr != nil {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			runExit = exitErr.ExitCode()
+		} else {
+			t.Fatalf("joss run failed: %v", runErr)
+		}
+	}
+
+	exePath := filepath.Join(dir, "drop_escape")
+	if runtime.GOOS == "windows" {
+		exePath += ".exe"
+	}
+	buildCmd := exec.Command(cli, "build", entry, "-o", exePath)
+	buildCmd.Dir = dir
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("joss build failed: %v\n%s", err, out)
+	}
+
+	aotCmd := exec.Command(exePath)
+	aotCmd.Dir = dir
+	var aotStdout, aotStderr bytes.Buffer
+	aotCmd.Stdout = &aotStdout
+	aotCmd.Stderr = &aotStderr
+	aotErr := aotCmd.Run()
+	aotExit := 0
+	if aotErr != nil {
+		if exitErr, ok := aotErr.(*exec.ExitError); ok {
+			aotExit = exitErr.ExitCode()
+		} else {
+			t.Fatalf("aot exec failed: %v", aotErr)
+		}
+	}
+
+	if !bytes.Equal(runStdout.Bytes(), aotStdout.Bytes()) ||
+		!bytes.Equal(runStderr.Bytes(), aotStderr.Bytes()) ||
+		runExit != aotExit {
+		t.Fatalf("differential mismatch:\nrun exit=%d stdout=%q stderr=%q\naot exit=%d stdout=%q stderr=%q",
+			runExit, runStdout.String(), runStderr.String(),
+			aotExit, aotStdout.String(), aotStderr.String())
+	}
+	const wantStdout = "local:2\nescape:1\nmove:2\ncaught:buffer-fail\nnothrow:ok:1\n"
+	if got := strings.ReplaceAll(runStdout.String(), "\r\n", "\n"); got != wantStdout {
+		t.Fatalf("stdout=%q, want %q", got, wantStdout)
+	}
+}

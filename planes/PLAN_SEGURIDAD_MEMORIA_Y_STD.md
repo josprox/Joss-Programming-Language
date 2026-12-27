@@ -232,8 +232,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | --- | --- | --- | --- | --- |
 | 1 | 1A, 1B, 1C | Completada | `tests/architecture` (incl. `TestArchitecture_MutexAndArenaPauseUseDefer` y `nativeinventory`) + `tests/native` (`TestUnsafeAudit\|TestNativeHTTP\|TestNativeWebSocket`, 101.499s) en verde | Avanzar a Fase 2 |
 | 2 | 2A, 2B, 2C | Completada | `tests/architecture` (44.389s) + `tests/native` (`HTTP` + `Soak`, incl. `TestNativeHTTPSoakMultiWaveMemoryStats`, 71.358s) en verde | Avanzar a Fase 3 |
-| 3 | 3A, 3B, 3C | En curso | — | Ejecutar 3A (`pkg/analyzer/ownership.go`) |
-| 4 | 4A, 4B, 4C, 4D, 4E | Pendiente | — | Espera cierre de Fase 3 |
+| 3 | 3A, 3B, 3C | Completada | `pkg/ir` (5.465s), `tests/architecture` (67.979s), `TestEscapeDrop` (4/4), `TestDropRAII` (2/2), `TestDifferential_DeterministicDropAndEscape` (6.785s), `-race` parser/typesystem/analyzer/core en verde | Avanzar a Fase 4 |
+| 4 | 4A, 4B, 4C, 4D, 4E | En curso | 4A completada (425 `unsafe`, 649 `explicit`, 0 `struct`) | Ejecutar 4B, 4C, 4D en paralelo |
 | 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
 
 ---
