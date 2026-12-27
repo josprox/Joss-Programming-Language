@@ -4,7 +4,7 @@ package std
 // Module paths from user projects and plugins never enter this switch.
 func needsRawMemory(module string) bool {
 	switch module {
-	case "sys/gc_probe.linux.joss", "sys/gc_probe.windows.joss", "sys/gc_probe.darwin.joss":
+	case "sys/gc_probe.linux.joss", "sys/gc_probe.windows.joss", "sys/gc_probe.darwin.joss", "sys/malloc_trim.linux.joss":
 		return true
 	case "sys/readiness.linux-amd64.joss", "sys/readiness.linux-arm64.joss", "sys/readiness.darwin-amd64.joss", "sys/readiness.darwin-arm64.joss", "sys/readiness.windows.joss",
 		"sys/cpu.linux-amd64.joss", "sys/cpu.linux-arm64.joss", "sys/cpu.darwin-amd64.joss", "sys/cpu.darwin-arm64.joss", "sys/cpu.posix.joss", "sys/cpu.windows.joss",

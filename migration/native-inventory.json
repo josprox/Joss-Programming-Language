@@ -268,6 +268,7 @@
       "std/sys/io_async.darwin.joss:aio_return": 1,
       "std/sys/io_async.darwin.joss:fn___joss_file_aio_wait": 1,
       "std/sys/io_async.linux.joss:getpagesize": 1,
+      "std/sys/malloc_trim.linux.joss:malloc_trim": 1,
       "std/sys/os.joss:joss_darwin_file_aio_active": 1,
       "std/sys/os.joss:joss_darwin_file_aio_append": 1,
       "std/sys/os.joss:joss_darwin_file_aio_supported": 1,
@@ -607,7 +608,7 @@
       "std/net/socket_tls.windows.joss:__joss_socket_tls_wait": 1,
       "std/net/socket_transfer.joss:__joss_socket_transfer": 1,
       "std/net/tls_library.joss:__joss_ssl_bind": 1,
-      "std/net/tls_library.joss:__joss_ssl_context": 5,
+      "std/net/tls_library.joss:__joss_ssl_context": 6,
       "std/net/tls_library.joss:__joss_ssl_fd": 1,
       "std/net/tls_library.joss:__joss_ssl_hostname": 1,
       "std/net/tls_library.joss:__joss_ssl_load_system_store": 1,
@@ -668,6 +669,7 @@
       "std/sys/gc_probe.windows.joss:__joss_gc_measure": 1,
       "std/sys/io_async.darwin.joss:__joss_file_aio_cancel": 1,
       "std/sys/io_async.darwin.joss:__joss_file_aio_transfer": 1,
+      "std/sys/malloc_trim.linux.joss:__joss_os_malloc_trim": 1,
       "std/sys/os.joss:JossOS_allocRaw": 1,
       "std/sys/os.joss:JossOS_copyRaw": 2,
       "std/sys/os.joss:JossOS_fcloseRaw": 1,
@@ -7679,6 +7681,25 @@
           "mode": "JIT+AOT",
           "labels": [
             "localtime_r"
+          ],
+          "abi": "C",
+          "library": "c"
+        }
+      ]
+    },
+    "extern:malloc_trim": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/sys/malloc_trim.linux.joss:__joss_os_malloc_trim"
+      ],
+      "variants": [
+        {
+          "source": "std/sys/malloc_trim.linux.joss:malloc_trim",
+          "platform": "linux/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "malloc_trim"
           ],
           "abi": "C",
           "library": "c"
