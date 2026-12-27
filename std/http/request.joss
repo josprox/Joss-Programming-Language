@@ -288,7 +288,7 @@ public func __joss_host_Request_hasfile(string $key) : bool {
 }
 
 public func __joss_host_Request_isInternalField(string $key) : bool {
-    return $key == "_headers" || $key == "_host" || $key == "_scheme" || $key == "_files" || $key == "_cookies" || $key == "_method" || $key == "_referer" || $key == "_token"
+    return $key == "_headers" || $key == "_host" || $key == "_scheme" || $key == "_files" || $key == "_cookies" || $key == "_method" || $key == "_referer" || $key == "_token" || $key == "_body" || $key == "_path" || $key == "_query" || $key == "_uri" || $key == "_ip" || $key == "_error" || $key == "_tmp_uploads"
 }
 
 public func __joss_host_Request_all() : map {

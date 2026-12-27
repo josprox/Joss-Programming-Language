@@ -43,3 +43,21 @@ func TestSecurityDeceptionMasks500WhenNotDebug(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestAllExcludesInternalMetadataFields(t *testing.T) {
+	raw, err := os.ReadFile("http/request.joss")
+	if err != nil {
+		t.Fatalf("read http/request.joss: %v", err)
+	}
+	src := string(raw)
+	for _, key := range []string{
+		`"_headers"`, `"_host"`, `"_scheme"`, `"_files"`,
+		`"_cookies"`, `"_method"`, `"_referer"`, `"_token"`,
+		`"_body"`, `"_path"`, `"_query"`, `"_uri"`,
+		`"_ip"`, `"_error"`, `"_tmp_uploads"`,
+	} {
+		if !strings.Contains(src, `$key == `+key) {
+			t.Errorf("http/request.joss __joss_host_Request_isInternalField missing %s", key)
+		}
+	}
+}
