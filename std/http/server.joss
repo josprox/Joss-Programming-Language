@@ -225,8 +225,27 @@ private static func readHttpRequest(Socket $client, string $request) : string {
     int $runs = joss_memory_gc_stat_raw(4) - $gcRuns
     int $pause = joss_memory_gc_stat_raw(14) - $gcPause
     int $allocs = joss_memory_gc_stat_raw(2) - $gcAllocs
+    int $liveBytesNow = joss_memory_gc_stat_raw(1)
+    int $reservedBytesNow = joss_memory_gc_stat_raw(7)
+    int $arenaBytesNow = joss_memory_arena_used_raw()
+    int $jossHeapNow = $reservedBytesNow + $arenaBytesNow
+    int $rssNow = Memory::rss()
+    int $externalNow = $rssNow - $jossHeapNow
+    ($externalNow < 0) ? {
+        $externalNow = 0
+    }
+    string $memOrigin = JossMemDiagnostics::classifyOrigin($rssNow, $rss, $liveBytesNow, $reservedBytesNow, $arenaBytesNow, JossMemDiagnostics::$prevJossHeapBytes, $runs, 0)
+    string $memRoute = ($rawCheck != "") ? $rawCheck : ""
+    string $memHint = JossMemDiagnostics::originHint($memOrigin, 0, 0, $memRoute)
+    JossMemDiagnostics::$lastOrigin = $memOrigin
+    JossMemDiagnostics::$lastHint = $memHint
+    JossMemDiagnostics::$lastRoute = $memRoute
+    int $jossHeapKb = intval($jossHeapNow / 1024)
+    int $jossLiveKb = intval($liveBytesNow / 1024)
+    int $externalFfiKb = intval($externalNow / 1024)
+    string $memTelemetryJson = "{\"memory_origin\":\"" . $memOrigin . "\",\"memory_hint\":\"" . $memHint . "\",\"joss_heap_kb\":" . strval($jossHeapKb) . ",\"joss_live_kb\":" . strval($jossLiveKb) . ",\"external_ffi_kb\":" . strval($externalFfiKb) . "}"
     string $metrics = CPUWatch::requestMetrics($start, $cpu, $rss, $pause)
-    $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs) . "]"
+    $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs) . " " . $memTelemetryJson . "]"
     JossRequestMetrics? $trace = JossRequestMetrics::$active
     ($trace != null) ? {
         $trace->setGC($runs, $pause, $allocs)

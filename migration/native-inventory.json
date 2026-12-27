@@ -5884,6 +5884,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/http/server.joss:HttpServer_readHttpRequest",
         "std/mem/diagnostics.joss:__joss_host_Memory_arenaUsed",
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
         "std/mem/diagnostics.joss:__joss_memory_watchdog_tick"

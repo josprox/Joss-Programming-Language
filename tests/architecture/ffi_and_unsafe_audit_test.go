@@ -1,0 +1,526 @@
+package architecture_test
+
+import (
+	"fmt"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// parseNeedsRawMemoryAllowlist extracts the module paths authorized in
+// std/authority.go's needsRawMemory switch statement.
+func parseNeedsRawMemoryAllowlist(t *testing.T, repoRoot string) map[string]bool {
+	t.Helper()
+	authPath := filepath.Join(repoRoot, "std", "authority.go")
+	fset := token.NewFileSet()
+	file, err := goparser.ParseFile(fset, authPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse std/authority.go: %v", err)
+	}
+
+	allowed := make(map[string]bool)
+	found := false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "needsRawMemory" || fn.Body == nil {
+			continue
+		}
+		found = true
+		for _, stmt := range fn.Body.List {
+			sw, ok := stmt.(*ast.SwitchStmt)
+			if !ok || sw.Body == nil {
+				continue
+			}
+			for _, cc := range sw.Body.List {
+				clause, ok := cc.(*ast.CaseClause)
+				if !ok {
+					continue
+				}
+				for _, expr := range clause.List {
+					lit, ok := expr.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					val, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatalf("unquote case literal in std/authority.go: %v", err)
+					}
+					allowed[filepath.ToSlash(val)] = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("std/authority.go is missing func needsRawMemory")
+	}
+	return allowed
+}
+
+// stripJossCommentsAndStrings replaces line comments, block comments, and
+// string literals with spaces while preserving newlines so line numbers remain exact.
+func stripJossCommentsAndStrings(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	n := len(src)
+	i := 0
+	for i < n {
+		c := src[i]
+		// Line comment //
+		if c == '/' && i+1 < n && src[i+1] == '/' {
+			b.WriteByte(' ')
+			b.WriteByte(' ')
+			i += 2
+			for i < n && src[i] != '\n' {
+				b.WriteByte(' ')
+				i++
+			}
+			continue
+		}
+		// Block comment /* ... */
+		if c == '/' && i+1 < n && src[i+1] == '*' {
+			b.WriteByte(' ')
+			b.WriteByte(' ')
+			i += 2
+			for i < n {
+				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
+					b.WriteByte(' ')
+					b.WriteByte(' ')
+					i += 2
+					break
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+				i++
+			}
+			continue
+		}
+		// Double-quoted or single-quoted string literal
+		if c == '"' || c == '\'' {
+			quote := c
+			b.WriteByte(' ')
+			i++
+			for i < n {
+				ch := src[i]
+				if ch == '\\' && i+1 < n {
+					b.WriteByte(' ')
+					if src[i+1] == '\n' {
+						b.WriteByte('\n')
+					} else {
+						b.WriteByte(' ')
+					}
+					i += 2
+					continue
+				}
+				if ch == quote {
+					b.WriteByte(' ')
+					i++
+					break
+				}
+				if ch == '\n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+				i++
+			}
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// stripJossCommentsOnly replaces line and block comments with spaces while
+// preserving string literals and newlines.
+func stripJossCommentsOnly(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	n := len(src)
+	i := 0
+	for i < n {
+		c := src[i]
+		if c == '"' || c == '\'' {
+			quote := c
+			b.WriteByte(c)
+			i++
+			for i < n {
+				ch := src[i]
+				b.WriteByte(ch)
+				i++
+				if ch == '\\' && i < n {
+					b.WriteByte(src[i])
+					i++
+					continue
+				}
+				if ch == quote {
+					break
+				}
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && src[i+1] == '/' {
+			b.WriteByte(' ')
+			b.WriteByte(' ')
+			i += 2
+			for i < n && src[i] != '\n' {
+				b.WriteByte(' ')
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && src[i+1] == '*' {
+			b.WriteByte(' ')
+			b.WriteByte(' ')
+			i += 2
+			for i < n {
+				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
+					b.WriteByte(' ')
+					b.WriteByte(' ')
+					i += 2
+					break
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+				i++
+			}
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func walkStdJossFiles(t *testing.T, repoRoot string) []string {
+	t.Helper()
+	stdDir := filepath.Join(repoRoot, "std")
+	var files []string
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".joss") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/: %v", err)
+	}
+	sort.Strings(files)
+	return files
+}
+
+func lineOfOffset(s string, offset int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(s) {
+		offset = len(s)
+	}
+	return 1 + strings.Count(s[:offset], "\n")
+}
+
+// TestArchitecture_FFIDynamicLibraryLifecycleAudit validates:
+//   - dlclose / FreeLibrary only appear inside approved process-wide provider
+//     cache race-loser paths.
+//   - extern "C"/"win64" library "<non-empty>" blocks only appear in files
+//     authorized in std/authority.go.
+//   - Paired resource cleanup contracts for getaddrinfo/freeaddrinfo,
+//     sqlite3_open/sqlite3_close, sqlite3_prepare/sqlite3_finalize, and
+//     SSL_new/SSL_free.
+func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	allowedRaw := parseNeedsRawMemoryAllowlist(t, repoRoot)
+	files := walkStdJossFiles(t, repoRoot)
+
+	approvedCloseFiles := map[string]bool{
+		"std/sys/tls_library.posix.joss":   true,
+		"std/sys/tls_library.windows.joss": true,
+		"std/sys/sqlite.linux.joss":        true,
+	}
+
+	reUnload := regexp.MustCompile(`\b(dlclose|FreeLibrary)\b`)
+	reLoad := regexp.MustCompile(`\b(dlopen|LoadLibraryA)\b`)
+	reExternLib := regexp.MustCompile(`\bextern\s+"(?:C|win64)"\s+library\s+"([^"]+)"`)
+
+	var violations []string
+	var loadSites int
+	var closeSites int
+	var externLibSites int
+
+	for _, fullPath := range files {
+		relPath, err := filepath.Rel(repoRoot, fullPath)
+		if err != nil {
+			t.Fatalf("rel path for %s: %v", fullPath, err)
+		}
+		relSlash := filepath.ToSlash(relPath)
+		stdRel := strings.TrimPrefix(relSlash, "std/")
+
+		rawBytes, err := os.ReadFile(fullPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relSlash, err)
+		}
+		raw := string(rawBytes)
+		codeOnly := stripJossCommentsAndStrings(raw)
+		noComments := stripJossCommentsOnly(raw)
+
+		for _, m := range reLoad.FindAllStringIndex(codeOnly, -1) {
+			loadSites++
+			_ = m
+		}
+
+		for _, m := range reUnload.FindAllStringIndex(codeOnly, -1) {
+			closeSites++
+			if !approvedCloseFiles[relSlash] {
+				sym := codeOnly[m[0]:m[1]]
+				line := lineOfOffset(codeOnly, m[0])
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d: disallowed %s call; dynamic library unloading is only permitted in approved process-wide provider cache race-loser paths (std/sys/tls_library.posix.joss, std/sys/tls_library.windows.joss, std/sys/sqlite.linux.joss). Move cleanup to the provider cache or remove per-request/per-socket unload.",
+					relSlash, line, sym,
+				))
+			}
+		}
+
+		for _, m := range reExternLib.FindAllStringSubmatchIndex(noComments, -1) {
+			libName := strings.TrimSpace(noComments[m[2]:m[3]])
+			if libName == "" {
+				continue
+			}
+			externLibSites++
+			if !allowedRaw[stdRel] {
+				line := lineOfOffset(noComments, m[0])
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d: extern library %q used in module %q which is not authorized in std/authority.go needsRawMemory(). Add %q to needsRawMemory in std/authority.go after security review, or move the FFI binding into an authorized module.",
+					relSlash, line, libName, stdRel, stdRel,
+				))
+			}
+		}
+	}
+
+	// Verify paired resource cleanup contracts.
+	type pairContract struct {
+		relPath string
+		acquire string
+		release string
+	}
+	contracts := []pairContract{
+		{relPath: "std/net/dial.joss", acquire: "joss_dial_resolve", release: "joss_dial_free"},
+		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_open", release: "sqlite3_close"},
+		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_prepare", release: "sqlite3_finalize"},
+		{relPath: "std/net/socket_object.joss", acquire: "__joss_tls_handshake", release: "__joss_dispose_socket"},
+	}
+	for _, c := range contracts {
+		fullPath := filepath.Join(repoRoot, filepath.FromSlash(c.relPath))
+		rawBytes, err := os.ReadFile(fullPath)
+		if err != nil {
+			violations = append(violations, fmt.Sprintf(
+				"%s:1: missing contract file for %s <-> %s pair (%v). Restore the file or update the lifecycle audit contract.",
+				c.relPath, c.acquire, c.release, err,
+			))
+			continue
+		}
+		noComments := stripJossCommentsOnly(string(rawBytes))
+		hasAcquire := strings.Contains(noComments, c.acquire)
+		hasRelease := strings.Contains(noComments, c.release)
+		if hasAcquire && !hasRelease {
+			idx := strings.Index(noComments, c.acquire)
+			line := lineOfOffset(noComments, idx)
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: %s is referenced without matching %s cleanup in the same file. Add %s on every exit/error path to prevent native resource leaks.",
+				c.relPath, line, c.acquire, c.release, c.release,
+			))
+		}
+		if !hasAcquire && !hasRelease {
+			violations = append(violations, fmt.Sprintf(
+				"%s:1: neither %s nor %s found; verify whether this paired cleanup contract moved.",
+				c.relPath, c.acquire, c.release,
+			))
+		}
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (dlopen/LoadLibraryA=%d, dlclose/FreeLibrary=%d, extern-library=%d, pairs=%d)",
+		len(files), loadSites, closeSites, externLibSites, len(contracts))
+
+	if len(violations) > 0 {
+		t.Fatalf("FFI dynamic library lifecycle audit failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}
+
+// TestArchitecture_UnsafeAuthorityParity ensures every std/**/*.joss file
+// containing the `unsafe` keyword (outside comments and string literals) is
+// explicitly authorized in std/authority.go's needsRawMemory allowlist.
+func TestArchitecture_UnsafeAuthorityParity(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	allowedRaw := parseNeedsRawMemoryAllowlist(t, repoRoot)
+	files := walkStdJossFiles(t, repoRoot)
+
+	reUnsafe := regexp.MustCompile(`\bunsafe\b`)
+	var violations []string
+	unsafeFileCount := 0
+
+	for _, fullPath := range files {
+		relPath, err := filepath.Rel(repoRoot, fullPath)
+		if err != nil {
+			t.Fatalf("rel path for %s: %v", fullPath, err)
+		}
+		relSlash := filepath.ToSlash(relPath)
+		stdRel := strings.TrimPrefix(relSlash, "std/")
+
+		rawBytes, err := os.ReadFile(fullPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relSlash, err)
+		}
+		codeOnly := stripJossCommentsAndStrings(string(rawBytes))
+		m := reUnsafe.FindStringIndex(codeOnly)
+		if m == nil {
+			continue
+		}
+		unsafeFileCount++
+		if !allowedRaw[stdRel] {
+			line := lineOfOffset(codeOnly, m[0])
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: uses `unsafe` but %q is not listed in std/authority.go needsRawMemory(). Add %q to needsRawMemory in std/authority.go after review, or remove `unsafe` usage.",
+				relSlash, line, stdRel, stdRel,
+			))
+		}
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (%d using unsafe, %d authorized in std/authority.go)",
+		len(files), unsafeFileCount, len(allowedRaw))
+
+	if len(violations) > 0 {
+		t.Fatalf("unsafe authority parity check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}
+
+// TestArchitecture_UnsafeLocksAlwaysPaired verifies that in every std/**/*.joss
+// file acquiring joss_sched_event_lock() or __joss_rt_spin_lock, each function
+// body that acquires the lock also contains at least one matching unlock call.
+func TestArchitecture_UnsafeLocksAlwaysPaired(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	files := walkStdJossFiles(t, repoRoot)
+
+	type lockPair struct {
+		name   string
+		lock   *regexp.Regexp
+		unlock *regexp.Regexp
+	}
+	pairs := []lockPair{
+		{
+			name:   "joss_sched_event_lock",
+			lock:   regexp.MustCompile(`\bjoss_sched_event_lock\s*\(`),
+			unlock: regexp.MustCompile(`\bjoss_sched_event_unlock\s*\(`),
+		},
+		{
+			name:   "__joss_rt_spin_lock",
+			lock:   regexp.MustCompile(`\b__joss_rt_spin_lock\b`),
+			unlock: regexp.MustCompile(`\b__joss_rt_spin_unlock\b`),
+		},
+	}
+
+	reFuncDecl := regexp.MustCompile(`\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	var violations []string
+	checkedFunctions := 0
+
+	for _, fullPath := range files {
+		relPath, err := filepath.Rel(repoRoot, fullPath)
+		if err != nil {
+			t.Fatalf("rel path for %s: %v", fullPath, err)
+		}
+		relSlash := filepath.ToSlash(relPath)
+
+		rawBytes, err := os.ReadFile(fullPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relSlash, err)
+		}
+		codeOnly := stripJossCommentsAndStrings(string(rawBytes))
+
+		// Fast path: skip files that do not reference any tracked lock.
+		hasAnyLock := false
+		for _, p := range pairs {
+			if p.lock.MatchString(codeOnly) {
+				hasAnyLock = true
+				break
+			}
+		}
+		if !hasAnyLock {
+			continue
+		}
+
+		// Extract each function body by matching braces starting after `func name(...)`.
+		matches := reFuncDecl.FindAllStringSubmatchIndex(codeOnly, -1)
+		for _, m := range matches {
+			fnName := codeOnly[m[2]:m[3]]
+			openBrace := strings.IndexByte(codeOnly[m[1]:], '{')
+			if openBrace < 0 {
+				continue
+			}
+			bodyStart := m[1] + openBrace
+			// Guard against extern declarations whose `{` belongs to a later block.
+			headerBetween := codeOnly[m[1]:bodyStart]
+			if strings.Contains(headerBetween, ";") {
+				continue
+			}
+			depth := 0
+			bodyEnd := -1
+			for i := bodyStart; i < len(codeOnly); i++ {
+				if codeOnly[i] == '{' {
+					depth++
+				} else if codeOnly[i] == '}' {
+					depth--
+					if depth == 0 {
+						bodyEnd = i + 1
+						break
+					}
+				}
+			}
+			if bodyEnd < 0 {
+				continue
+			}
+			body := codeOnly[bodyStart:bodyEnd]
+			for _, p := range pairs {
+				lm := p.lock.FindStringIndex(body)
+				if lm == nil {
+					continue
+				}
+				checkedFunctions++
+				if !p.unlock.MatchString(body) {
+					line := lineOfOffset(codeOnly, bodyStart+lm[0])
+					unlockName := strings.Replace(p.name, "lock", "unlock", 1)
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: function %s acquires %s without a matching %s in the same function body. Add %s on every exit/error path to prevent deadlocks.",
+						relSlash, line, fnName, p.name, unlockName, unlockName,
+					))
+				}
+			}
+		}
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (%d lock-acquiring functions verified)", len(files), checkedFunctions)
+
+	if len(violations) > 0 {
+		t.Fatalf("unsafe lock pairing check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}
