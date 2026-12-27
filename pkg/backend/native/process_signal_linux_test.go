@@ -3,6 +3,7 @@
 package native
 
 import (
+	"encoding/binary"
 	"os"
 	"runtime"
 	"syscall"
@@ -17,19 +18,23 @@ func TestLinuxJITEntryMasksHostSignals(t *testing.T) {
 	var code []byte
 	switch runtime.GOARCH {
 	case "arm64":
-		b := NewARM64Builder(HostTarget(), false)
-		b.emitSubImm(regSP, regSP, 16)
-		b.emitStr(regXZR, regSP, 0)
-		b.emitLoadImm64(regX0, 0)
-		b.emitLoadImm64(regX1, 0)
-		b.emitAddImm(regX2, regSP, 0)
-		b.emitLoadImm64(regX3, 8)
-		b.emitLoadImm64(regX8, syscall.SYS_RT_SIGPROCMASK)
-		b.registers.write(&b.text, "arm64.Svc", 0) // svc #0
-		b.emitLdr(regX0, regSP, 0)
-		b.emitAddImm(regSP, regSP, 16)
-		b.emitRet(regX30)
-		code = b.text.Bytes()
+		words := []uint32{
+			0xD10043FF, // sub sp, sp, #16
+			0xF90003FF, // str xzr, [sp]
+			0xD2800000, // movz x0, #0
+			0xD2800001, // movz x1, #0
+			0x910003E2, // add x2, sp, #0
+			0xD2800103, // movz x3, #8
+			0xD2800008 | uint32(syscall.SYS_RT_SIGPROCMASK)<<5, // movz x8, #SYS_rt_sigprocmask
+			0xD4000001, // svc #0
+			0xF94003E0, // ldr x0, [sp]
+			0x910043FF, // add sp, sp, #16
+			0xD65F03C0, // ret
+		}
+		code = make([]byte, 0, len(words)*4)
+		for _, w := range words {
+			code = binary.LittleEndian.AppendUint32(code, w)
+		}
 	case "amd64":
 		code = []byte{
 			0x6A, 0x00, // push 0 (result)

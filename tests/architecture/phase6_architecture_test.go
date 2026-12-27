@@ -12,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jossecurity/joss/pkg/analyzer"
 	backend "github.com/jossecurity/joss/pkg/backend/native"
+	"github.com/jossecurity/joss/pkg/core"
+	"github.com/jossecurity/joss/std"
 )
 
 func phase6RepoRoot(t *testing.T) string {
@@ -547,5 +550,80 @@ func TestArchitecture_DeclarativeInstructionEncoding(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go run ./tools/backendseed --check failed: %v\noutput:\n%s", err, string(out))
+	}
+}
+
+// 11. TestArchitecture_AllOSTaggedNativeTestsHaveNoLegacySymbols
+func TestArchitecture_AllOSTaggedNativeTestsHaveNoLegacySymbols(t *testing.T) {
+	root := phase6RepoRoot(t)
+	nativeDir := filepath.Join(root, "pkg", "backend", "native")
+	matches, err := filepath.Glob(filepath.Join(nativeDir, "*_test.go"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("glob pkg/backend/native/*_test.go: %v", err)
+	}
+	forbidden := map[string]bool{
+		"NewARM64Builder":       true,
+		"NewMachineCodeBuilder": true,
+		"MachineCodeBuilder":    true,
+		"ARM64Builder":          true,
+		"NewPEEmitter":          true,
+		"NewELFEmitter":         true,
+		"NewMachOEmitter":       true,
+	}
+	fset := token.NewFileSet()
+	for _, path := range matches {
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Errorf("parse %s: %v", path, err)
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && forbidden[id.Name] {
+				t.Errorf("%s: references retired legacy symbol %q", fset.Position(id.Pos()), id.Name)
+			}
+			return true
+		})
+	}
+
+	tmpDir := t.TempDir()
+	for _, tc := range []struct {
+		goos, goarch string
+	}{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+	} {
+		outBin := filepath.Join(tmpDir, "native_"+tc.goos+"_"+tc.goarch+".test")
+		cmd := exec.Command("go", "test", "-c", "-o", outBin, "./pkg/backend/native")
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOOS="+tc.goos, "GOARCH="+tc.goarch, "CGO_ENABLED=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("cross-compile ./pkg/backend/native tests for %s/%s failed: %v\n%s", tc.goos, tc.goarch, err, string(out))
+		}
+	}
+}
+
+// 12. TestArchitecture_AllTargetStdlibCleanAnalysis
+func TestArchitecture_AllTargetStdlibCleanAnalysis(t *testing.T) {
+	targets := []struct {
+		osName, archName string
+	}{
+		{"windows", "amd64"},
+		{"windows", "arm64"},
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"android", "arm64"},
+	}
+	for _, tc := range targets {
+		t.Run(tc.osName+"_"+tc.archName, func(t *testing.T) {
+			units := std.GetStdlibUnitsForTarget(tc.osName, tc.archName)
+			prepared := analyzer.PrepareProgram(units, core.BuildAnalysisEnvironment())
+			if prepared.HasErrors() {
+				t.Fatalf("stdlib semantic analysis errors for %s/%s: %v", tc.osName, tc.archName, prepared.Diagnostics)
+			}
+		})
 	}
 }

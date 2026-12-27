@@ -204,7 +204,16 @@ echo ProbeCounters::$verifyCalls
 		"joss_sched_event_unlock", "probe_sched_unlock",
 		"__JossOpenSSLProvider", "ProbeOpenSSLProvider",
 		"__JossTLSContextCache", "ProbeTLSContextCache",
+		"dlopen", "probe_dlopen",
+		"dlsym", "probe_dlsym",
+		"dlclose", "probe_dlclose",
 	).Replace(source.String())
+	for _, target := range []backend.Target{
+		{OS: "linux", Arch: "amd64"},
+		{OS: "darwin", Arch: "arm64"},
+	} {
+		_ = lowerTestProgram(t, fixture, "<std/net/tls_cache_probe.joss>", target, true)
+	}
 	p := lowerTestProgram(t, fixture, "<std/net/tls_cache_probe.joss>", backend.HostTarget(), true)
 	result, err := backend.BuildProgram(p, backend.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "tls_cache.exe"), Backend: backend.BackendAuto})
 	if err != nil {
