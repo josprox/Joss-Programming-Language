@@ -2,6 +2,7 @@
 // Replaces C11 `__joss_http_*`, `__joss_rate_limit_check`, `__joss_session_*`,
 // `__joss_jwt_parse_verified`, `__joss_socket_peer_ip`.
 public class JossRateLimiterState {
+    public static int $nextExpiry = 0
     public static map $buckets = {
 }
 public static int $lock = 0
@@ -14,6 +15,7 @@ public class JossSessionRuntimeState {
 private static map<string, int> $lastUse = {
 }
 private static int $touch = 0
+private static int $nextExpiry = 0
 public static mixed $flash = null
 public static string $lastError = ""
 public static string $activeCsrf = ""
@@ -34,28 +36,46 @@ private static func dropSnapshot(string $id) : void {
     joss_owned_scope_destroy($scope)
 }
 
-private static func touchSnapshot(string $ownedId): void {
+// Visit the table only when a deadline is due. Never destroy a snapshot
+// while iterating over keys backed by its owned arena.
+private static func expireSnapshots(int $now): void {
+    (JossSessionRuntimeState::$nextExpiry == 0 || $now < JossSessionRuntimeState::$nextExpiry) ? {
+        return
+    }
+    int $next = 0
+    array<string> $expired = []
+    foreach (JossSessionRuntimeState::$snapshots as $key => $snapshot) {
+        int $expires = intval($snapshot["expires"])
+        ($expires <= $now) ? {
+            $expired[] = strval($key)
+        }
+        : ($next == 0 || $expires < $next) ? {
+            $next = $expires
+        }
+    }
+    foreach ($expired as $id) {
+        JossSessionRuntimeState::dropSnapshot($id)
+    }
+    JossSessionRuntimeState::$nextExpiry = $next
+}
+
+private static func touchSnapshot(string $ownedId) : void {
     JossSessionRuntimeState::$touch = JossSessionRuntimeState::$touch + 1
     JossSessionRuntimeState::$lastUse[$ownedId] = JossSessionRuntimeState::$touch
 }
 
-public static func loadMemory(string $id): map {
+public static func loadMemory(string $id) : map {
     int $lock = JossSessionRuntimeState::sessionLock()
     fn_Mutex_lock($lock)
+    JossSessionRuntimeState::expireSnapshots(time())
     string $serialized = ""
     (isset(JossSessionRuntimeState::$snapshots[$id])) ? {
         map $snapshot = JossSessionRuntimeState::$snapshots[$id]
         bool $previous = joss_req_arena_pause()
-        (intval($snapshot["expires"]) <= time()) ? {
-            JossSessionRuntimeState::dropSnapshot($id)
-        } : {
-            JossSessionRuntimeState::touchSnapshot(strval($snapshot["id"]))
-        }
+        JossSessionRuntimeState::touchSnapshot(strval($snapshot["id"]))
         joss_req_arena_resume($previous)
-        (isset(JossSessionRuntimeState::$snapshots[$id])) ? {
-            string $ownedJson = strval($snapshot["json"])
-            $serialized = substr($ownedJson, 0, strlen($ownedJson))
-        }
+        string $ownedJson = strval($snapshot["json"])
+        $serialized = substr($ownedJson, 0, strlen($ownedJson))
     }
     fn_Mutex_unlock($lock)
     (strlen($serialized) == 0) ? {
@@ -85,6 +105,7 @@ public static func saveMemory(string $id, string $serialized, int $ttlOverride =
 
     int $lock = JossSessionRuntimeState::sessionLock()
     fn_Mutex_lock($lock)
+    JossSessionRuntimeState::expireSnapshots(time())
     int $scope = joss_owned_scope_begin()
     ($scope == 0) ? {
         fn_Mutex_unlock($lock)
@@ -93,7 +114,7 @@ public static func saveMemory(string $id, string $serialized, int $ttlOverride =
     }
     string $ownedId = substr($id, 0, strlen($id))
     string $ownedJson = substr($serialized, 0, strlen($serialized))
-    map $snapshot = {"id" : $ownedId, "json" : $ownedJson, "owner" : $scope, "expires": $expires
+    map $snapshot = {"id" : $ownedId, "json" : $ownedJson, "owner": $scope, "expires": $expires
 }
 joss_owned_scope_end($scope)
 
@@ -116,6 +137,9 @@ while (count(JossSessionRuntimeState::$snapshots) >= $maxEntries) {
     JossSessionRuntimeState::dropSnapshot($oldest)
 }
 JossSessionRuntimeState::$snapshots[$ownedId] = $snapshot
+(JossSessionRuntimeState::$nextExpiry == 0 || $expires < JossSessionRuntimeState::$nextExpiry) ? {
+    JossSessionRuntimeState::$nextExpiry = $expires
+}
 JossSessionRuntimeState::touchSnapshot($ownedId)
 joss_req_arena_resume($previous)
 fn_Mutex_unlock($lock)
@@ -149,7 +173,7 @@ public func __joss_http_request_begin() : void {
     JossHTTPContext::begin()
 }
 
-public func __joss_http_request_end(): void {
+public func __joss_http_request_end() : void {
     joss_http_clear_context()
     joss_req_arena_reset()
     JossArena::$activeDepth = (JossArena::$activeDepth > 0) ? (JossArena::$activeDepth - 1) : 0
@@ -588,31 +612,37 @@ public func __joss_rate_limit_check(string $ip, int $maxReq, int $windowSec) : i
         JossRateLimiterState::$lock = fn_Mutex_new()
     }
     fn_Mutex_lock(JossRateLimiterState::$lock)
-    bool $knownClient = isset(JossRateLimiterState::$buckets[$ip])
-    int $cnt = 1
     bool $prevArena = joss_req_arena_pause()
-    $knownClient ? {
-        map $entry = JossRateLimiterState::$buckets[$ip]
-        int $resetAt = intval($entry["reset"])
-        ($now >= $resetAt) ? {
-            $entry["reset"] = $now + $win
-        } : {
-            $cnt = intval($entry["count"]) + 1
-        }
-        $entry["count"] = $cnt
-    } : {
-        (count(JossRateLimiterState::$buckets) >= 4096) ? {
-            map $kept = {
-        }
-        foreach (JossRateLimiterState::$buckets as $bk => $bv) {
-            (intval($bv["reset"]) > $now) ? {
-                $kept[strval($bk)] = $bv
+    // Preserve all live counters. Rebuilding for each new IP past 4096
+    // entries allocated a full copy of the active table on every miss.
+    (JossRateLimiterState::$nextExpiry > 0 && $now >= JossRateLimiterState::$nextExpiry) ? {
+        map $kept = {
+    }
+    int $next = 0
+    foreach (JossRateLimiterState::$buckets as $bk => $bv) {
+        int $deadline = intval($bv["reset"])
+        ($deadline > $now) ? {
+            $kept[strval($bk)] = $bv
+            ($next == 0 || $deadline < $next) ? {
+                $next = $deadline
             }
         }
-        JossRateLimiterState::$buckets = $kept
     }
+    JossRateLimiterState::$buckets = $kept
+    JossRateLimiterState::$nextExpiry = $next
+}
+int $cnt = 1
+(isset(JossRateLimiterState::$buckets[$ip])) ? {
+    map $entry = JossRateLimiterState::$buckets[$ip]
+    $cnt = intval($entry["count"]) + 1
+    $entry["count"] = $cnt
+} : {
+    int $expires = $now + $win
     string $ipOwned = substr($ip, 0, strlen($ip))
-    JossRateLimiterState::$buckets[$ipOwned] = {"count" : $cnt, "reset" : $now + $win
+    JossRateLimiterState::$buckets[$ipOwned] = {"count" : $cnt, "reset" : $expires
+}
+(JossRateLimiterState::$nextExpiry == 0 || $expires < JossRateLimiterState::$nextExpiry) ? {
+    JossRateLimiterState::$nextExpiry = $expires
 }
 }
 joss_req_arena_resume($prevArena)

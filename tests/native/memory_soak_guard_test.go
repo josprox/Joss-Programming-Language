@@ -44,7 +44,6 @@ while ($w < 5) {
     runIteration($w)
     $w = $w + 1
 }
-Memory::trim()
 int $rssBefore = Memory::rss()
 
 int $i = 5
@@ -52,7 +51,6 @@ while ($i < 45) {
     runIteration($i)
     $i = $i + 1
 }
-Memory::trim()
 int $rssAfter = Memory::rss()
 int $delta = __joss_memory_rss_delta($rssBefore, $rssAfter)
 bool $ok = __joss_memory_check_integrity()
@@ -117,13 +115,11 @@ public func parseHeadersLoop(int $iters): int {
 
 int $warm = parseHeadersLoop(200)
 guard ($warm > 0) : { throw "warmup failed" }
-Memory::trim()
 int $rssBefore = Memory::rss()
 
 // 4,000 iterations stayed below 8 MiB even with permanent header copies.
 int $work = parseHeadersLoop(12000)
 guard ($work > 0) : { throw "work failed" }
-Memory::trim()
 int $rssAfter = Memory::rss()
 int $delta = __joss_memory_rss_delta($rssBefore, $rssAfter)
 bool $ok = __joss_memory_check_integrity()
@@ -158,4 +154,87 @@ print($delta)
 		t.Fatalf("non-arena string parsing RSS delta %d bytes exceeded limit %d bytes", delta, maxDelta)
 	}
 	t.Logf("non-arena string parsing soak passed: integrity=true rss_delta=%d bytes (limit=%d)", delta, maxDelta)
+}
+
+// Measure natural allocator behavior. Do not force a collection or trim RSS.
+func TestNativeSQLiteReopenBoundedRSS(t *testing.T) {
+	const source = `
+public func reopenMany(int $n): void {
+    int $i = 0
+    while ($i < $n) {
+        guard (JossDbState::openSQLite(":memory:")) : { throw "open" }
+        __joss_db_execute("CREATE TABLE sample (k INTEGER)", [])
+        guard (__joss_db_execute("INSERT INTO sample VALUES (42)", []) == 1) : { throw "insert" }
+        $i++
+    }
+}
+JossDbState::$scope = new JossDatabaseScope()
+reopenMany(50)
+int $before = Memory::rss()
+reopenMany(1000)
+JossDbState::finishRequest()
+int $after = Memory::rss()
+
+guard ($before > 0 && $after > 0) : { throw "RSS unavailable" }
+print($after - $before < 16 * 1024 * 1024)
+print(__joss_memory_check_integrity())
+guard (JossDbState::openSQLite(":memory:")) : { throw "global open" }
+__joss_db_execute("CREATE TABLE preserved (s TEXT)", [])
+string $text = str_repeat("áé", 1024)
+__joss_db_execute("INSERT INTO preserved VALUES (?)", [$text])
+print(!JossDbState::openSQLite("missing-directory/no.db"))
+var $rows = __joss_db_query("SELECT s FROM preserved", [])
+print($rows[0]["s"] === $text)
+`
+	assertManagedOutput(t, []byte(source), strings.Repeat("true\n", 4))
+}
+
+func TestNativeGCRepeatedRootAndEdgeCleanup(t *testing.T) {
+	const source = `
+var $gc = new JossGC()
+int $i = 0
+while ($i < 256) {
+    int $parent = $gc->alloc(64)
+    int $child = $gc->alloc(128)
+    $gc->addRoot($parent)
+    $gc->addRoot($parent)
+    $gc->addEdge($parent, $child)
+    $gc->addEdge($child, $parent)
+    guard ($gc->collect() == 0 && $gc->liveCount() == 2) : { throw "lost live child" }
+    $gc->clearEdges($parent)
+    guard ($gc->collect() == 1) : { throw "child not released" }
+    $gc->removeRoot($parent)
+    guard ($gc->collect() == 1) : { throw "parent not released" }
+    $i++
+}
+print($gc->assertZeroLeaks())
+print(__joss_memory_check_integrity())
+`
+	assertManagedOutput(t, []byte(source), "true\ntrue\n")
+}
+
+func TestNativeExpiredSessionsAndRateBuckets(t *testing.T) {
+	t.Setenv("SESSION_MAX_ENTRIES", "2")
+	const source = `
+__joss_http_request_begin()
+print(JossSessionRuntimeState::saveMemory("keep", "{\"v\":1}", 120))
+print(JossSessionRuntimeState::saveMemory("old", "{\"v\":2}", 1))
+print(__joss_rate_limit_check("keep", 2, 120))
+print(__joss_rate_limit_check("old", 2, 1))
+__joss_http_request_end()
+usleep(1100000)
+__joss_http_request_begin()
+print(JossSessionRuntimeState::saveMemory("new", "{\"v\":3}", 120))
+map $keep = JossSessionRuntimeState::loadMemory("keep")
+print(intval($keep["v"]))
+print(count(JossSessionRuntimeState::loadMemory("old")))
+print(__joss_rate_limit_check("keep", 2, 120))
+print(count(JossRateLimiterState::$buckets))
+print(__joss_rate_limit_check("keep", 2, 120))
+JossSessionRuntimeState::forgetMemory("keep")
+JossSessionRuntimeState::forgetMemory("new")
+__joss_http_request_end()
+print(__joss_memory_check_integrity())
+`
+	assertManagedOutput(t, []byte(source), "true\ntrue\n1\n1\ntrue\n1\n0\n0\n1\n-1\ntrue\n")
 }

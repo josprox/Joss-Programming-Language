@@ -99,7 +99,6 @@
 <std/database/schema_sqlite.joss>.__joss_sqlite_add_definitions strlen 1
 <std/database/schema_sqlite.joss>.__joss_sqlite_add_definitions substr 4
 <std/database/schema_sqlite.joss>.__joss_sqlite_rebuild_foreign strlen 1
-<std/database/sqlite_ffi.joss>.__joss_sqlite_bind_blob_hex __joss_string_byte_at 2
 <std/database/sqlite_record_writer.joss>.JossSQLiteRecordWriter.encodeField __joss_string_byte_at 2
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.blobDefault __joss_string_byte_at 2
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.byteSlice __joss_string_byte_at 1

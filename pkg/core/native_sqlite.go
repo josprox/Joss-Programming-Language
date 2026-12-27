@@ -32,6 +32,10 @@ func (r *Runtime) executeSQLiteMethod(instance *Instance, method string, args []
 			fmt.Printf("[SQLite Error] Open failed: %v\n", err)
 			return false
 		}
+		// This instance owns its connection, independently of Runtime.DB.
+		if previous, ok := instance.Fields["_db"].(*sql.DB); ok && previous != nil {
+			_ = previous.Close()
+		}
 		instance.Fields["_db"] = db
 		return true
 

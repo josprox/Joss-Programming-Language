@@ -45,6 +45,17 @@ Escaneo directo sobre los **301 archivos `.joss` de `std/`** (sin `std/compiler/
 | **`std/http`** | 19 | `runtime_helpers.joss` (6 `Mutex`, 3 `pause`, 1 `scope`), `server.joss` (2 `pause`) | Mover `JossHttpPeer::readPart()` a arena de petición o `own<JossBuffer>` reutilizable (zero-GC-churn), disparo de GC en reposo en `__joss_http_serve_concurrent`, y `defer` en locks/pausas. |
 | **`std/websocket`** | 3 | `runtime.joss` (4 `Mutex`) | Garantizar `defer fn_Mutex_unlock(...)` en todas las rutas de suscripción, publicación y desconexión. |
 
+### Candidatos prioritarios para migración a `struct` nativo
+
+Actualmente hay **0 `struct` nativos** en `std/` y **636 `explicit *`** con offsets manuales. Estos son los grupos de mayor impacto para reemplazar por `struct` tipados (más legibles, con tamaño/alineación calculados por el compilador y verificables en x86-64/ARM64):
+
+| Cluster | Archivos | Layout manual actual | `struct` nativo objetivo |
+| --- | --- | --- | --- |
+| **Socket & TLS** | `std/net/socket_object.joss`, `std/net/tls_library.joss` | Bloque de 96 B con offsets `$base + 8`, slots TLS opcionales | `struct SocketLayout` (fd, tipo, punteros TLS, flags) |
+| **Workers y Scheduler** | `std/system/worker_pool.joss`, `worker_tasks.joss`, `worker_timer.joss` | Offsets fijos `$ctx + 512`, `$ctx + 544`, `$ctx + 616` | `struct WorkerContextLayout` / `struct TaskSlot` |
+| **Poll y E/S asíncrona** | `std/net/socket_events.*.joss`, `std/sys/file_overlapped.windows.joss` | Buffers crudos de 16–64 B con lecturas manuales de palabras | `struct PollEntry`, `struct OverlappedRecord` |
+| **Headers de memoria y colecciones** | `std/mem/managed_heap.joss`, `managed_array.joss`, `managed_map.joss`, `managed_object.joss` | `[next, bytes, flags]` y headers de 24–32 B con `explicit *` | `struct HeapBlockHeader`, `struct ArrayHeader`, `struct MapHeader` (manteniendo ABI exacto donde lo exija el selector) |
+
 ---
 
 ## 2. Principios y modelo híbrido de memoria
@@ -83,11 +94,12 @@ flowchart TD
         D2["3B: pkg/ir (lowering RAII automatico)"]
         D3["3C: Tests diferenciales + docs es/en/pt"]
     end
-    subgraph F4["Fase 4: Reduccion unsafe, structs y zeroizado"]
-        E1["4A: std/net (Socket y eventos)"]
-        E2["4B: std/database y std/auth (zeroRaw)"]
-        E3["4C: std/system/worker y std/sys"]
-        E4["4D: Guard presupuesto unsafe"]
+    subgraph F4["Fase 4: Auditoria, struct nativos y reduccion unsafe"]
+        E0["4A: Auditoria de offsets y layouts (read-only)"]
+        E1["4B: std/net (Socket y eventos -> struct)"]
+        E2["4C: std/database y std/auth (defer + zeroRaw)"]
+        E3["4D: std/system/worker, std/sys y std/mem"]
+        E4["4E: Guard presupuesto unsafe y cobertura struct"]
     end
     subgraph F5["Fase 5: CI multiplataforma y cierre"]
         G1["5A: memory-safety-ci.yml"]
@@ -158,22 +170,23 @@ go test -count=1 ./tests/native -run "TestDifferential|TestCheckedUnsafe|TestUns
 
 ---
 
-### Fase 4 — Reducción de superficie `unsafe`, `struct` nativos y zeroizado criptográfico en `std/`
+### Fase 4 — Auditoría de layouts, migración a `struct` nativos y reducción de `unsafe`
 
-**Objetivo:** bajar drásticamente los **427 bloques `unsafe`** y **636 `explicit *`** de `std/` migrando layouts manuales a `struct` nativos, `slice<u8>`, `own<T>` y limpieza criptográfica con `defer`.
+**Objetivo:** analizar todo `std/` para detectar aritmética manual de offsets (`$ptr + N`) y reemplazar progresivamente los layouts de **636 `explicit *`** y **427 bloques `unsafe`** por `struct` nativos, `slice<u8>`, `own<T>` y limpieza criptográfica con `defer`.
 
 | Subagente | Archivos que posee | Entregable exacto |
 | --- | --- | --- |
-| **4A** | `std/net/socket_object.joss`, `std/net/socket_events.windows.joss`, `std/net/socket_events.posix.joss`, `std/net/tls_library.joss` | Reemplazar offsets de `Socket` y estructuras de polling por `struct` + `slice<u8>`; mantener idempotencia de `close()`/`dispose()`. |
-| **4B** | `std/database/sqlite_ffi.joss`, `std/auth/rsa_native.windows.joss`, `std/auth/rsa_native.posix.joss`, `std/auth/crypto_host.joss` | Envolver handles SQLite en `defer` y agregar `defer JossOS::zeroRaw(...)` sobre llaves privadas, nonces y buffers de contraseña. |
-| **4C** | `std/system/worker_pool.joss`, `std/system/worker_tasks.joss`, `std/system/worker_timer.joss`, `std/sys/file_overlapped.windows.joss`, `std/sys/os.joss` | Reemplazar aritmética manual de offsets por `struct` y reducir el número de bloques `unsafe` agrupando operaciones auditadas. |
-| **4D** | `tests/architecture/ffi_and_unsafe_audit_test.go` | Guard de presupuesto: impedir que `unsafe` o `explicit *` crezcan por encima de la línea base en `std/`. |
+| **4A — Auditoría de layouts (read-only)** | Todo `std/**` (excepto `std/compiler/**`) | Inventario de offsets manuales (`$base + N`, `$ctx + N`, `$state + N`), validación de alineación/padding y matriz de compatibilidad ABI antes de refactorizar cada cluster. |
+| **4B — `std/net`** | `std/net/socket_object.joss`, `std/net/socket_events.windows.joss`, `std/net/socket_events.posix.joss`, `std/net/tls_library.joss` | Reemplazar offsets de `Socket` (96 B) y registros de polling por `struct` nativos + `slice<u8>`; mantener idempotencia de `close()`/`dispose()`. |
+| **4C — `std/database` y `std/auth`** | `std/database/sqlite_ffi.joss`, `std/auth/rsa_native.windows.joss`, `std/auth/rsa_native.posix.joss`, `std/auth/crypto_host.joss` | Envolver handles SQLite en `defer` y agregar `defer JossOS::zeroRaw(...)` sobre llaves privadas, nonces y buffers de contraseña. |
+| **4D — `std/system`, `std/sys` y `std/mem`** | `std/system/worker_pool.joss`, `std/system/worker_tasks.joss`, `std/system/worker_timer.joss`, `std/sys/file_overlapped.windows.joss`, `std/sys/os.joss`, `std/mem/managed_heap.joss` (secuencial) | Migrar slots de workers, registros overlapped y headers de memoria (donde el ABI lo permita sin tocar seeds) a `struct` nativos y agrupar operaciones `unsafe` auditadas. |
+| **4E — Guard de arquitectura** | `tests/architecture/ffi_and_unsafe_audit_test.go` | Guard de presupuesto que impida subir `unsafe`/`explicit *` por encima de la línea base en `std/` y verifique el crecimiento de cobertura de `struct` nativos. |
 
 **Puerta de salida Fase 4:**
 ```bash
 go test -count=1 ./std -run TestStdlib_OfficialLinterAndChecker
 go test -count=1 ./tests/architecture
-go test -count=1 ./tests/native -run "TestDifferential_TLS|TestSocketTLS|TestGranDB|TestFileReader|TestUnsafeAudit"
+go test -count=1 ./tests/native -run "TestDifferentialStructValueAndMutation|TestDifferentialStructPaddingAndAlias|TestDifferentialUnsafeStructPointerLayout|TestStructEmitsAMD64AndAArch64|TestDifferential_TLS|TestSocketTLS|TestGranDB|TestFileReader|TestUnsafeAudit"
 ```
 
 ---
@@ -220,7 +233,7 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | 1 | 1A, 1B, 1C | Pendiente | — | Iniciar auditoría de `defer` en locks y pausas de arena |
 | 2 | 2A, 2B, 2C | Pendiente | — | Espera cierre de Fase 1 |
 | 3 | 3A, 3B, 3C | Pendiente | — | Espera cierre de Fase 2 |
-| 4 | 4A, 4B, 4C, 4D | Pendiente | — | Espera cierre de Fase 3 |
+| 4 | 4A, 4B, 4C, 4D, 4E | Pendiente | — | Espera cierre de Fase 3 |
 | 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
 
 ---

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jossecurity/joss/pkg/i18n"
@@ -61,6 +62,7 @@ func (r *Runtime) Fork() *Runtime {
 		CurrentMiddleware:    make([]string, 0),
 		CustomMiddlewares:    make(map[string]interface{}, len(r.CustomMiddlewares)),
 		DB:                   r.DB, // Share DB Connection (Thread-Safe)
+		ownedDB:              r.retainDatabase(),
 		executionContext:     r.executionContext,
 		Variables:            make(map[string]interface{}, len(r.Variables)+8),
 		VarTypes:             make(map[string]string, len(r.VarTypes)),
@@ -448,6 +450,37 @@ func buildUpdatedEnvLines(content, jwtSecret, appKey string) []string {
 	return lines
 }
 
+// Only pools created by GetDB or ChangeDB are reference counted. A host
+// can inject a borrowed *sql.DB directly, including into a fork.
+type runtimeDatabase struct {
+	pool   *sql.DB
+	owners atomic.Int64
+}
+
+func (r *Runtime) retainDatabase() *runtimeDatabase {
+	owner := r.ownedDB
+	if owner == nil || owner.pool != r.DB {
+		return nil
+	}
+	owner.owners.Add(1)
+	return owner
+}
+
+func (r *Runtime) releaseDatabase() {
+	owner := r.ownedDB
+	r.ownedDB, r.DB = nil, nil
+	if owner != nil && owner.owners.Add(-1) == 0 {
+		_ = owner.pool.Close()
+	}
+}
+
+func (r *Runtime) ownDatabase(db *sql.DB) {
+	r.releaseDatabase()
+	r.DB = db
+	r.ownedDB = &runtimeDatabase{pool: db}
+	r.ownedDB.owners.Store(1)
+}
+
 // GetDB ensures the database connection is initialized and returns it.
 func (r *Runtime) GetDB() *sql.DB {
 	// If already connected, return it
@@ -463,7 +496,7 @@ func (r *Runtime) GetDB() *sql.DB {
 
 	db, err := OpenConfiguredDatabase(dbDriver, r.Env)
 	if err == nil && db != nil {
-		r.DB = db
+		r.ownDatabase(db)
 
 		// Optimize SQLite for Concurrency
 		if dbDriver == "sqlite" {
@@ -500,15 +533,12 @@ func (r *Runtime) ChangeDB(driverName string, config ...map[string]string) error
 			r.Env[k] = v
 		}
 	}
-	if r.DB != nil {
-		_ = r.DB.Close()
-		r.DB = nil
-	}
+	r.releaseDatabase()
 	db, err := OpenConfiguredDatabase(normalized, r.Env)
 	if err != nil {
 		return err
 	}
-	r.DB = db
+	r.ownDatabase(db)
 	if normalized == "sqlite" {
 		_, _ = db.Exec("PRAGMA journal_mode=WAL;")
 		_, _ = db.Exec("PRAGMA busy_timeout = 5000;")

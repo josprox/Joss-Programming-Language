@@ -5,8 +5,9 @@ public class JossGC {
     private array<int> $ptrs = []
     private array<int> $sizes = []
     private array<int> $marks = []
-    private array<int> $roots = []
-    private map<string, int> $ptrIndex = {
+    private map<string, int> $roots = {
+}
+private map<string, int> $ptrIndex = {
 }
 private map<string, array<int >> $edges = {
 }
@@ -23,19 +24,24 @@ public int $totalFreed = 0
 public string $lastError = ""
 
 public func Init(int $gogc = 100, int $softMemLimit = 0): void {
+    // Reinitialization must release owned raw blocks before dropping the index.
+    (count($this->ptrs)>0) ? {
+        $this->freeAll()
+    }
     $this->ptrs = []
     $this->sizes = []
     $this->marks = []
-    $this->roots = []
-    $this->ptrIndex = {
+    $this->roots = {
+}
+$this->ptrIndex = {
 }
 $this->edges = {
 }
 $this->bytesLive = 0
 $this->collections = 0
 $this->gogc = $gogc
-$this->softMemLimit = ($softMemLimit>0) ? $softMemLimit : 0
-$this->thresholdBytes = ($this->softMemLimit> 0 && $this->softMemLimit < 2097152) ? $this->softMemLimit : 2097152
+$this->softMemLimit = ($softMemLimit> 0) ? $softMemLimit : 0
+$this->thresholdBytes = ($this->softMemLimit > 0 && $this->softMemLimit < 2097152) ? $this->softMemLimit : 2097152
 $this->maxBytes = 0
 $this->prevLiveBytes = 0
 $this->consecutiveGrowthCycles = 0
@@ -44,7 +50,7 @@ $this->totalFreed = 0
 $this->lastError = ""
 }
 
-public func setGOGC(int $percent): void {
+public func setGOGC(int $percent) : void {
     $this->gogc = $percent
 }
 
@@ -125,23 +131,14 @@ public func alloc(int $bytes) : int {
 }
 
 public func addRoot(int $ptr) : void {
-    ($ptr != 0) ? {
-        array_push($this->roots, $ptr)
+    string $key = strval($ptr)
+    ($ptr != 0 && isset($this->ptrIndex[$key])) ? {
+        $this->roots[$key] = $ptr
     }
 }
 
 public func removeRoot(int $ptr) : void {
-    array<int> $kept = []
-    int $rn = count($this->roots)
-    int $i = 0
-    while ($i < $rn) {
-        int $cur = intval($this->roots[$i])
-        ($cur != $ptr) ? {
-            array_push($kept, $cur)
-        }
-        $i = $i + 1
-    }
-    $this->roots = $kept
+    map_delete($this->roots, strval($ptr))
 }
 
 public func addEdge(int $parent, int $child) : void {
@@ -149,6 +146,9 @@ public func addEdge(int $parent, int $child) : void {
         return
     }
     string $pkey = strval($parent)
+    guard (isset($this->ptrIndex[$pkey]) && isset($this->ptrIndex[strval($child)])) : {
+        return
+    }
     array<int> $list = isset($this->edges[$pkey]) ? $this->edges[$pkey] : []
     array_push($list, $child)
     $this->edges[$pkey] = $list
@@ -156,9 +156,7 @@ public func addEdge(int $parent, int $child) : void {
 
 public func clearEdges(int $parent) : void {
     string $pkey = strval($parent)
-    (isset($this->edges[$pkey])) ? {
-        $this->edges[$pkey] = []
-    }
+    map_delete($this->edges, $pkey)
 }
 
 public func markPtr(int $ptr) : void {
@@ -199,11 +197,8 @@ public func collect() : int {
         $i = $i + 1
     }
 
-    int $rn = count($this->roots)
-    int $r = 0
-    while ($r < $rn) {
-        $this->markPtr(intval($this->roots[$r]))
-        $r = $r + 1
+    foreach ($this->roots as $root) {
+        $this->markPtr($root)
     }
 
     array<int> $keptPtrs = []
@@ -226,9 +221,7 @@ while ($i < $n) {
         $newBytes = $newBytes + $s
     } : {
         string $pkey = strval($p)
-        (isset($this->edges[$pkey])) ? {
-            $this->edges[$pkey] = []
-        }
+        map_delete($this->edges, $pkey)
         JossOS::freeRaw($p)
         $freed = $freed + 1
         $this->totalFreed = $this->totalFreed + 1
@@ -261,8 +254,11 @@ public func liveCount() : int {
 }
 
 public func freeAll() : void {
-    $this->roots = []
-    $this->collect()
+    $this->roots = {
+}
+$this->edges = {
+}
+$this->collect()
 }
 }
 

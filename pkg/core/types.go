@@ -50,8 +50,9 @@ type Runtime struct {
 	Interfaces           map[string]*parser.InterfaceStatement
 	Enums                map[string]*EnumDefinition
 	Functions            map[string]*parser.MethodStatement
-	DB                   *sql.DB
-	activeTx             *sql.Tx // current GranDB callback; owned by this Runtime
+	DB                   *sql.DB          // Injected pools remain application-owned.
+	ownedDB              *runtimeDatabase // Internal pools live through the last Fork or Free.
+	activeTx             *sql.Tx          // current GranDB callback; owned by this Runtime
 	executionContext     context.Context
 	Routes               map[string]map[string]interface{} // HTTP Method -> Path -> Handler
 	CurrentMiddleware    []string

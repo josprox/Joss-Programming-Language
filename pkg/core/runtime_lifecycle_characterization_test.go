@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -259,4 +260,78 @@ func TestForkDuringFirstStdlibCalls(t *testing.T) {
 		child.Free()
 	}
 	wg.Wait()
+}
+
+func TestRuntimeDatabaseOwnershipAcrossForks(t *testing.T) {
+	parent := NewRuntimeWithoutPlugins()
+	if err := parent.ChangeDB("sqlite", map[string]string{"DB_PATH": ":memory:", "DB_DATABASE": ":memory:"}); err != nil {
+		t.Fatal(err)
+	}
+	db := parent.DB
+	child := parent.Fork()
+	sibling := parent.Fork()
+	parent.Free()
+	if err := child.ChangeDB("sqlite", map[string]string{"DB_PATH": ":memory:", "DB_DATABASE": ":memory:"}); err != nil {
+		t.Fatal(err)
+	}
+	replacement := child.DB
+	child.Free()
+	if err := replacement.Ping(); err == nil {
+		t.Fatal("replacement pool leaked")
+	}
+	if err := db.Ping(); err != nil {
+		t.Fatalf("sibling lost shared pool: %v", err)
+	}
+	sibling.Free()
+	if err := db.Ping(); err == nil {
+		t.Fatal("internal pool survived last owner")
+	}
+
+	host, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	borrower := NewRuntimeWithoutPlugins()
+	borrower.DB = host
+	fork := borrower.Fork()
+	borrower.Free()
+	fork.Free()
+	if err := host.Ping(); err != nil {
+		t.Fatalf("borrowed pool closed: %v", err)
+	}
+}
+
+func TestRuntimeSQLiteReopenReleasesPreviousPool(t *testing.T) {
+	r := NewRuntimeWithoutPlugins()
+	defer r.Free()
+	instance := &Instance{}
+	open := func() *sql.DB {
+		if r.executeSQLiteMethod(instance, "open", []interface{}{":memory:"}) != true {
+			t.Fatal("open")
+		}
+		return instance.Fields["_db"].(*sql.DB)
+	}
+	first := open()
+	second := open()
+	defer second.Close()
+	if first.Ping() == nil || second.Ping() != nil {
+		t.Fatal("reopen must replace and close the previous pool")
+	}
+}
+
+func TestRuntimeRequestSlicesDropBackingReferences(t *testing.T) {
+	r := NewRuntimeWithoutPlugins()
+	defer r.Free()
+	r.SitemapProviders = []*CapturedFunction{{}}
+	r.SitemapEntries = []SitemapEntry{{}}
+	r.SitemapExclusions = []string{"request"}
+	r.CurrentMiddleware = []string{"request"}
+	r.cinTokens = []string{"request"}
+	r.topDefers = []*parser.DeferStatement{{}}
+	r.callStack[:1][0].File = "request"
+	r.resetRequestSlices()
+	if r.SitemapProviders != nil || r.SitemapEntries != nil || r.SitemapExclusions != nil || r.CurrentMiddleware != nil || r.cinTokens != nil || r.topDefers != nil || r.callStack[:1][0].File != "" {
+		t.Fatal("request data retained in pooled backing storage")
+	}
 }

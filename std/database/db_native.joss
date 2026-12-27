@@ -87,13 +87,16 @@ public class JossDbState {
         } : {
             JossDbState::$initialized = true
         }
-        JossDbState::selectDriver("sqlite")
-        JossDbState::setConnected(__joss_sqlite_open_default($path))
-        return ($dbScope != null ? $dbScope->connected : JossDbState::$connected)
+        bool $opened = __joss_sqlite_open_default($path)
+        ($opened || JossDbState::dbHandle() == 0) ? {
+            JossDbState::selectDriver("sqlite")
+            JossDbState::setConnected($opened)
+        }
+        return $opened
     }
 }
 
-private func __joss_db_ensure_connected(): bool {
+private func __joss_db_ensure_connected() : bool {
     JossDatabaseScope? $dbScope = JossDbState::$scope
     (($dbScope != null ? $dbScope->initialized : JossDbState::$initialized)) ? {
         return ($dbScope != null ? $dbScope->connected : JossDbState::$connected)

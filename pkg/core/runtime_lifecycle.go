@@ -251,7 +251,7 @@ func (r *Runtime) Free() {
 	r.installStandardBindings()
 	r.markCurrentVariablesAsHostGlobals()
 
-	r.CurrentMiddleware = r.CurrentMiddleware[:0]
+	r.resetRequestSlices()
 	r.ProjectRoot = ""
 	r.PreparedProgram = nil
 	r.AnalysisFacts = nil
@@ -259,7 +259,6 @@ func (r *Runtime) Free() {
 	r.CurrentFile = ""
 	r.callDepth = 0
 	r.currentClass = ""
-	r.callStack = r.callStack[:0]
 	r.topHasReturn = false
 	r.topReturnValue = nil
 	r.hasBreak = false
@@ -268,11 +267,8 @@ func (r *Runtime) Free() {
 	r.MaxCallDepth = DefaultMaxCallDepth
 	r.captureEnvironment = nil
 	r.SEO = nil
-	r.SitemapEntries = r.SitemapEntries[:0]
-	r.SitemapProviders = r.SitemapProviders[:0]
-	r.SitemapExclusions = r.SitemapExclusions[:0]
+	r.IndexNowKey = ""
 	r.cinReader = nil
-	r.cinTokens = r.cinTokens[:0]
 	r.Capabilities = DefaultHostCapabilities()
 	r.Profile = RuntimeProfileFull
 	r.RestrictedMode = false
@@ -280,8 +276,8 @@ func (r *Runtime) Free() {
 	r.ErrOut = nil
 	r.currentGenerator = nil
 	r.generatorIndex = 0
-	r.topDefers = r.topDefers[:0]
 	r.activeTx = nil
+	r.releaseDatabase()
 	r.executionContext = nil
 	r.queryCounting.Store(false)
 	r.queryCount.Store(0)
@@ -301,4 +297,17 @@ func releaseRuntimeNativeDrivers(drivers map[string]*NativeDriverDefinition) {
 		_ = releaseNativeDriver(driver)
 		released[driver] = struct{}{}
 	}
+}
+
+// Drop backing arrays too. Empty slices still retain callbacks and request strings.
+func (r *Runtime) resetRequestSlices() {
+	r.CurrentMiddleware = nil
+	r.SitemapEntries = nil
+	r.SitemapProviders = nil
+	r.SitemapExclusions = nil
+	r.cinTokens = nil
+	r.topDefers = nil
+	// Popped frames may still reference source strings beyond len.
+	clear(r.callStack[:cap(r.callStack)])
+	r.callStack = r.callStack[:0]
 }
