@@ -50,7 +50,7 @@ public class JossMemDiagnostics {
         return $crossed
     }
 
-    public static func classifyOrigin(int $rss, int $prevRss, int $liveBytes, int $reservedBytes, int $arenaBytes, int $prevJossHeap, int $gcRuns, int $gcAttempts): string {
+    public static func classifyOrigin(int $rss, int $prevRss, int $liveBytes, int $reservedBytes, int $arenaBytes, int $prevJossHeap, int $gcRuns, int $gcAttempts) : string {
         int $jossHeap = $reservedBytes + $arenaBytes
         int $jossDelta = $jossHeap - $prevJossHeap
         int $extNow = $rss - $jossHeap
@@ -71,7 +71,7 @@ public class JossMemDiagnostics {
         return "stable"
     }
 
-    public static func originHint(string $origin, int $httpCount, int $sqlCount, string $route): string {
+    public static func originHint(string $origin, int $httpCount, int $sqlCount, string $route) : string {
         ($origin == "external_c_ffi_or_glibc" && $httpCount > 0) ? {
             return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras HTTP/TLS saliente en " . $route . " -> revisar std/sys/tls_library.*.joss, std/net/tls_library.joss (OpenSSL/dlopen/glibc malloc)"
         }
@@ -98,11 +98,11 @@ public func __joss_host_Memory_rss() : int {
     return joss_memory_rss_raw()
 }
 
-public func __joss_host_Memory_arenaUsed(): int {
+public func __joss_host_Memory_arenaUsed() : int {
     return joss_memory_arena_used_raw()
 }
 
-public func __joss_host_Memory_gcStats(): map<string, int> {
+public func __joss_host_Memory_gcStats() : map<string, int> {
     int $objectsLive = joss_memory_gc_stat_raw(0)
     int $bytesLive = joss_memory_gc_stat_raw(1)
     int $allocations = joss_memory_gc_stat_raw(2)
@@ -128,12 +128,12 @@ public func __joss_host_Memory_gcStats(): map<string, int> {
     }
     return {
     "objects_live" : $objectsLive,
-    "bytes_live": $bytesLive,
-    "total_allocs": $allocations,
-    "total_freed": $bytesReclaimed,
-    "collections": $collections,
-    "threshold_bytes": $threshold,
-    "bytes_allocated": $bytesAllocated,
+    "bytes_live" : $bytesLive,
+    "total_allocs" : $allocations,
+    "total_freed" : $bytesReclaimed,
+    "collections" : $collections,
+    "threshold_bytes" : $threshold,
+    "bytes_allocated" : $bytesAllocated,
     "bytes_reclaimed": $bytesReclaimed,
     "bytes_reserved": $bytesReserved,
     "bytes_reusable": $bytesReusable,
