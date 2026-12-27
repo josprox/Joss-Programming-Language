@@ -4,6 +4,14 @@ extern "C" library "" {
 private func __joss_ssl_invoke(int $entry, int $a, int $b, int $c, int $d): int
 }
 
+// Single process-lifetime verified client SSL_CTX* shared across all outbound
+// TLS connections. Initialized completely (trust paths + SSL_VERIFY_PEER)
+// before publication so concurrent workers never observe an unverified context
+// and never mutate it after creation.
+private class __JossTLSContextCache {
+    public static int $clientContext = 0
+}
+
 private func __joss_ssl_bind(int $lib, int $socket): int {
     guard ($lib != 0 && $socket != 0) : {
         return 0
@@ -61,15 +69,57 @@ private func __joss_ssl_method(int $lib) : int {
 }
 
 private func __joss_ssl_context(int $lib, int $method) : int {
+    int $cached = 0
+    unsafe {
+        joss_sched_event_lock()
+        $cached = __JossTLSContextCache::$clientContext
+        joss_sched_event_unlock()
+    }
+    ($cached != 0) ? {
+        return $cached
+    }
     int $entry = __joss_ssl_address($lib, "SSL_CTX_new")
     guard ($entry != 0) : {
         return 0
     }
-    int $result = 0
+    int $created = 0
     unsafe {
-        $result = __joss_ssl_invoke($entry, $method, 0, 0, 0)
+        $created = __joss_ssl_invoke($entry, $method, 0, 0, 0)
     }
-    return $result
+    guard ($created != 0) : {
+        return 0
+    }
+    // Configure trust store and peer verification before publishing.
+    int $trusted = __joss_ssl_trust($lib, $created)
+    int $verified = ($trusted == 1) ? __joss_ssl_verify($lib, $created, 1) : 0
+    ($trusted != 1 || $verified != 1) ? {
+        int $freeEntry = __joss_ssl_address($lib, "SSL_CTX_free")
+        ($freeEntry != 0) ? {
+            unsafe {
+                __joss_ssl_invoke($freeEntry, $created, 0, 0, 0)
+            }
+        }
+        return 0
+    }
+    unsafe {
+        joss_sched_event_lock()
+        $cached = __JossTLSContextCache::$clientContext
+        ($cached == 0) ? {
+            __JossTLSContextCache::$clientContext = $created
+        }
+        joss_sched_event_unlock()
+    }
+    ($cached == 0) ? {
+        return $created
+    }
+    // Another worker won the initialization race; release the duplicate context.
+    int $freeEntry = __joss_ssl_address($lib, "SSL_CTX_free")
+    ($freeEntry != 0) ? {
+        unsafe {
+            __joss_ssl_invoke($freeEntry, $created, 0, 0, 0)
+        }
+    }
+    return $cached
 }
 
 private func __joss_ssl_trust(int $lib, int $context) : int {
@@ -177,7 +227,7 @@ private func __joss_ssl_session(int $lib, int $context) : int {
     return $result
 }
 
-private func __joss_ssl_sni(int $lib, int $ssl, string $host): int {
+private func __joss_ssl_sni(int $lib, int $ssl, string $host) : int {
     int $entry = __joss_ssl_address($lib, "SSL_ctrl")
     guard ($entry != 0) : {
         return 0

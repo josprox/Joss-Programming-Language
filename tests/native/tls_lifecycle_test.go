@@ -89,11 +89,132 @@ func TestSocketTLSLifecycleTrace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, result.OutputPath).CombinedOutput()
-	const want = "trust 1 sni valid attach connect shutdown 30 20 0 99 " +
-		"trust 1 sni invalid 30 20 1 99 " +
-		"trust 1 sni cancel attach connect 30 20 2 99 ExecutionCancelled: task cancelled " +
-		"trust 1 sni valid attach connect shutdown 30 20 3 99 Socket::close failed"
+	const want = "sni valid attach connect shutdown 30 0 99 " +
+		"sni invalid 30 1 99 " +
+		"sni cancel attach connect 30 2 99 ExecutionCancelled: task cancelled " +
+		"sni valid attach connect shutdown 30 3 99 Socket::close failed"
 	if err != nil || strings.Join(strings.Fields(string(output)), " ") != want {
 		t.Fatalf("TLS lifecycle %q: %v", output, err)
+	}
+}
+
+// Verify the production POSIX handle cache and shared SSL_CTX cache logic
+// without requiring host OpenSSL. OpenSSL must be opened once, never unloaded
+// per socket, and SSL_CTX_new + trust + verify must execute once across calls.
+func TestSocketTLSSharedContextAndHandleCache(t *testing.T) {
+	posixBytes, err := os.ReadFile(filepath.Join("..", "..", "std", "sys", "tls_library.posix.joss"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsBytes, err := os.ReadFile(filepath.Join("..", "..", "std", "net", "tls_library.joss"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	posixSrc := strings.ReplaceAll(string(posixBytes), "\r\n", "\n")
+	tlsSrc := strings.ReplaceAll(string(tlsBytes), "\r\n", "\n")
+
+	// Strip extern "C" blocks from the two units so our probe stubs replace them.
+	stripExtern := func(src string) string {
+		for {
+			idx := strings.Index(src, `extern "C"`)
+			if idx < 0 {
+				return src
+			}
+			end := strings.Index(src[idx:], "\n}")
+			if end < 0 {
+				return src
+			}
+			src = src[:idx] + src[idx+end+2:]
+		}
+	}
+	var source strings.Builder
+	source.WriteString(`
+private class ProbeCounters {
+    public static int $dlopenCalls = 0
+    public static int $dlcloseCalls = 0
+    public static int $ctxNewCalls = 0
+    public static int $ctxFreeCalls = 0
+    public static int $trustCalls = 0
+    public static int $verifyCalls = 0
+}
+private func joss_sched_event_lock(): void {}
+private func joss_sched_event_unlock(): void {}
+private func __joss_ssl_library_name(int $index): string { return "libssl.so.3" }
+private func __joss_crypto_library_name(int $index): string { return "libcrypto.so.3" }
+private func dlopen(string $name, int $mode): int {
+    ProbeCounters::$dlopenCalls = ProbeCounters::$dlopenCalls + 1
+    return 7000 + ProbeCounters::$dlopenCalls
+}
+private func dlsym(int $lib, string $name): int {
+    ($name == "SSL_CTX_new") ? { return 101 }
+    ($name == "SSL_CTX_free") ? { return 102 }
+    ($name == "SSL_CTX_set_default_verify_paths") ? { return 103 }
+    ($name == "SSL_CTX_set_verify") ? { return 104 }
+    return 0
+}
+private func dlclose(int $lib): int {
+    ProbeCounters::$dlcloseCalls = ProbeCounters::$dlcloseCalls + 1
+    return 0
+}
+private func __joss_ssl_invoke(int $entry, int $a, int $b, int $c, int $d): int {
+    ($entry == 101) ? {
+        ProbeCounters::$ctxNewCalls = ProbeCounters::$ctxNewCalls + 1
+        return 9000 + ProbeCounters::$ctxNewCalls
+    }
+    ($entry == 102) ? {
+        ProbeCounters::$ctxFreeCalls = ProbeCounters::$ctxFreeCalls + 1
+        return 0
+    }
+    ($entry == 103) ? {
+        ProbeCounters::$trustCalls = ProbeCounters::$trustCalls + 1
+        return 1
+    }
+    ($entry == 104) ? {
+        ProbeCounters::$verifyCalls = ProbeCounters::$verifyCalls + 1
+        return 0
+    }
+    return 0
+}
+`)
+	source.WriteString(stripExtern(posixSrc))
+	source.WriteString("\n")
+	source.WriteString(stripExtern(tlsSrc))
+	source.WriteString(`
+int $firstLib = __joss_ssl_open()
+int $firstCtx = __joss_ssl_context($firstLib, 42)
+int $i = 0
+while ($i < 10) {
+    int $lib = __joss_ssl_open()
+    guard ($lib == $firstLib) : { throw "handle not cached" }
+    int $ctx = __joss_ssl_context($lib, 42)
+    guard ($ctx == $firstCtx) : { throw "context not cached" }
+    __joss_ssl_unload($lib)
+    $i = $i + 1
+}
+echo ProbeCounters::$dlopenCalls
+echo ProbeCounters::$dlcloseCalls
+echo ProbeCounters::$ctxNewCalls
+echo ProbeCounters::$ctxFreeCalls
+echo ProbeCounters::$trustCalls
+echo ProbeCounters::$verifyCalls
+`)
+	fixture := strings.NewReplacer(
+		"__joss_", "probe_",
+		"joss_sched_event_lock", "probe_sched_lock",
+		"joss_sched_event_unlock", "probe_sched_unlock",
+		"__JossOpenSSLProvider", "ProbeOpenSSLProvider",
+		"__JossTLSContextCache", "ProbeTLSContextCache",
+	).Replace(source.String())
+	p := lowerTestProgram(t, fixture, "<std/net/tls_cache_probe.joss>", backend.HostTarget(), true)
+	result, err := backend.BuildProgram(p, backend.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "tls_cache.exe"), Backend: backend.BackendAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, result.OutputPath).CombinedOutput()
+	const want = "1 0 1 0 1 1"
+	if err != nil || strings.Join(strings.Fields(string(output)), " ") != want {
+		t.Fatalf("TLS cache counters = %q (want %q): %v", output, want, err)
 	}
 }

@@ -37,12 +37,16 @@ Para continuar, contrastar la suite aislada con la matriz real de escritorio y l
 | 5 | Backend tipado, tablas y arranque reproducible | Verificada en escritorio, Android físico pendiente |
 | 5.1 | Infraestructura e instrucciones fundamentales en Joss | Verificada en escritorio, Android físico pendiente |
 | 5.2 | Cobertura completa y construcción independiente | Verificada en escritorio. Android físico se registra aparte |
-| 6 | Cero emisión manual o ASM heredado | Pendiente |
+| 6 | Cero emisión manual o ASM heredado | Verificada en escritorio (0 emisores manuales, 0 `go_selection`, 0 `.s`) |
 | 7 | Joss se compila a sí mismo | Pendiente |
 
 Estados admitidos: pendiente, en curso, bloqueada, verificada. Para marcar una fase verificada, adjuntar resultados de sus criterios y de la validación transversal. Una plataforma omitida o una prueba saltada quedan pendientes.
 
 ### Último relevo
+
+- **Fase 6 verificada en escritorio** · Retirada física total completada; Fase 7 queda fuera de este encargo.
+  - **Ola 1**: 64 archivos `.go` no-test retirados de `pkg/backend/native/` (18 canónicos conservados), 19 archivos heredados `*_test.go` retirados, 4 pruebas mixtas adaptadas y directorio vacío `abi/build` eliminado; 45 archivos retirados (`tools/leafseed/`, 42 archivos scalar leaf en `std/compiler/native/` e `isa/forms.joss`); 0 archivos `.s`/`.S` en `pkg/jit/`.
+  - **Ola 2**: 10/10 pruebas obligatorias de guardia de arquitectura de Fase 6 en `tests/architecture/phase6_architecture_test.go` pasando (`3.069s`); `migration/native-inventory.json` regenerado con 966 operaciones, **0 `go_selection`**, **0 `emission`** y **0 entradas en allowlist**; `tools/nativeinventory`, `tools/nativeindependence` y `tools/backendseed` en verde.
 
 - **5.2 · 24 de diciembre de 2026 UTC, segunda comprobación** · Se corrigieron en Joss la pérdida de registros en llamadas al sistema, la propiedad de resultados y excepciones de tareas y la retención de memoria en pilas suspendidas. Pasaron ocho casos de integración en Windows AMD64 y Linux AMD64. En QEMU Linux ARM64 pasaron el servidor WebSocket AOT y la prueba de registros JIT y AOT. El inventario incluye ahora 1.475 operaciones por la reutilización de la rutina de publicación de peticiones. Quedan la exportación de este cambio y la matriz real de Actions. Ver [evidencia y reproducción](PLAN_FASE_5_2.md).
 - **5.2 · 24 de diciembre de 2026 UTC** · La lectura de un literal de 174.605 bytes provocaba recorridos repetidos durante la compilación de JosSecurity. Una vista de bytes de duración acotada permite recorrerlo una vez. Pasó la compilación cruzada a los seis escritorios y respondió el servidor local. La ruta Joss de registros e imágenes AOT redujo el coste de arranque de WebSocket sin ampliar su plazo.

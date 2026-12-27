@@ -121,6 +121,8 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 			graph.LiveFiles[candidates] = true
 			graph.LiveFunctions["__joss_ssl_library_name"] = true
 			graph.LiveFunctions["__joss_ssl_address"] = true
+			graph.LiveFunctions["__joss_ssl_trust"] = true
+			graph.LiveFunctions["__joss_ssl_verify"] = true
 			graph.LiveFunctions["__joss_ssl_load_system_store"] = true
 			graph.LiveFunctions["__joss_crypto_open"] = true
 			graph.LiveFunctions["__joss_crypto_library_name"] = true
@@ -197,7 +199,16 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 				aliases[f.Name] = append(aliases[f.Name], alias)
 			}
 		}
+		for _, name := range slices.Sorted(maps.Keys(group.Globals)) {
+			if lib.Globals[name] == nil {
+				copied := *group.Globals[name]
+				lib.Globals[name] = &copied
+			}
+		}
 		for _, name := range slices.Sorted(maps.Keys(group.Functions)) {
+			if name == "__joss_init_static_globals" {
+				continue
+			}
 			names := aliases[name]
 			if err := add(group.Functions[name]); err != nil {
 				return err

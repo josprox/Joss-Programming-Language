@@ -236,14 +236,8 @@ private func __joss_tls_handshake(int $lib, int $socket, string $host) : int {
         guard ($context != 0) : {
             return 0
         }
-        explicit * int $ctxSlot = $socket + 16
-        (* $ctxSlot) = $context
-        guard (joss_tls_trust($lib, $context) == 1) : {
-            return 0
-        }
-        guard (joss_tls_verify($lib, $context, 1) == 1) : {
-            return 0
-        }
+        // The verified client SSL_CTX* is cached process-wide; keep $socket+16
+        // zero so per-socket disposal frees only the SSL* session and fd.
         int $ssl = joss_tls_session($lib, $context)
         guard ($ssl != 0) : {
             return 0
@@ -265,7 +259,7 @@ private func __joss_tls_handshake(int $lib, int $socket, string $host) : int {
     return $status
 }
 
-private func __joss_close_tls_socket(mixed $value): void {
+private func __joss_close_tls_socket(mixed $value) : void {
     int $socket = __joss_socket_address($value)
     ($socket == 0) ? {
         return

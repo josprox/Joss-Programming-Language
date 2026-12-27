@@ -88,7 +88,7 @@ Mantén todas las pruebas de `tests/architecture/architecture_contract_test.go`.
 
 ### 12.1 Backend y ABI
 
-Respeta la misma firma extern en JIT y AOT. Solo las primitivas físicas, ISA, ABI y SO justifican diferencias por destino. Según el plan, 3.5 minimiza el emisor, 5.1 migra la infraestructura y 5.2 demuestra independencia. En 6 se elimina toda emisión manual, incluidos machine_code_*, auxiliares y ASM heredado. En 7 se completa el autoalojamiento.
+Respeta la misma firma extern en JIT y AOT. Solo las primitivas físicas, ISA, ABI y SO justifican diferencias por destino. Según el plan, 3.5 minimiza el emisor, 5.1 migra la infraestructura y 5.2 demuestra independencia. En 6 se completó la retirada física total: quedaron retirados de forma permanente los 64 archivos heredados de `pkg/backend/native/`, los 42 archivos scalar leaf driver, `isa/forms.joss` y `tools/leafseed/` (0 emisores manuales, 0 `go_selection`, 0 `.s`). En 7 se completa el autoalojamiento.
 
 ### 12.2 Una implementación en Joss
 

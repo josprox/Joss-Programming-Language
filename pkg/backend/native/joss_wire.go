@@ -160,14 +160,34 @@ func encodeJossBackendRequest(prog *ir.Program, target Target, sinkMode string, 
 		buf.WriteByte(0)
 	}
 
-	gNames := make([]string, 0, len(prog.Globals))
-	for gn := range prog.Globals {
+	allGlobals := make(map[string]*ir.GlobalVar, len(prog.Globals))
+	for gn, g := range prog.Globals {
+		allGlobals[gn] = g
+	}
+	for _, fn := range allFuncs {
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instructions {
+				switch i := inst.(type) {
+				case *ir.GlobalLoadInst:
+					if allGlobals[i.GlobalName] == nil {
+						allGlobals[i.GlobalName] = &ir.GlobalVar{Name: i.GlobalName, Type: i.Dest.Type()}
+					}
+				case *ir.GlobalStoreInst:
+					if allGlobals[i.GlobalName] == nil {
+						allGlobals[i.GlobalName] = &ir.GlobalVar{Name: i.GlobalName, Type: i.Val.Type()}
+					}
+				}
+			}
+		}
+	}
+	gNames := make([]string, 0, len(allGlobals))
+	for gn := range allGlobals {
 		gNames = append(gNames, gn)
 	}
 	sort.Strings(gNames)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(gNames)))
 	for _, gn := range gNames {
-		g := prog.Globals[gn]
+		g := allGlobals[gn]
 		writeWireString(&buf, g.Name)
 		writeWireString(&buf, g.Type.String())
 	}

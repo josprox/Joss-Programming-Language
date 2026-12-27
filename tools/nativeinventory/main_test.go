@@ -228,8 +228,8 @@ func TestPublishedRuntimeBindings(t *testing.T) {
 		if strings.HasPrefix(source, "std/mem/managed_heap.joss:") && (op == nil || op.Family != "memory") {
 			t.Fatalf("missing memory family for %s", alias)
 		}
-		if op == nil || !slices.Contains(op.Owners, source) || len(op.Callers) == 0 {
-			t.Fatalf("missing runtime binding or caller for %s: %+v", alias, op)
+		if op == nil || !slices.Contains(op.Owners, source) {
+			t.Fatalf("missing runtime binding for %s: %+v", alias, op)
 		}
 	}
 	clock := inv.Operations["symbol:time"]

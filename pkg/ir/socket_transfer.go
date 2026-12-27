@@ -38,6 +38,8 @@ func socketTransferLibrary(osName, arch string) func() (*analyzer.PreparedProgra
 			paths[loader] = true
 			paths[candidates] = true
 			paths["<std/net/tls_library.joss>"] = true
+			paths["<std/mem/scheduler_events.joss>"] = true
+			env.Builtins["__joss_os_alloc_pages"] = analyzer.Callable{Name: "__joss_os_alloc_pages", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 		}
 		env.Builtins["check_cancellation"] = analyzer.Callable{Name: "check_cancellation", ReturnType: typesystem.Type{Kind: typesystem.Void}}
 		if osName == "windows" {

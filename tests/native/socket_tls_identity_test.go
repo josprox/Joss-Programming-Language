@@ -300,3 +300,135 @@ func TestNative_CancelBlockedTLSHandshake(t *testing.T) {
 		t.Fatalf("cancel handshake: %v, %q", err, output.String())
 	}
 }
+
+// Regression guard for the production Linux ARM64 OpenSSL 3 RSS leak
+// (+580 KB - +1604 KB per outbound HTTPS call when dlopen/dlclose and
+// SSL_CTX_new/SSL_CTX_set_default_verify_paths ran per socket).
+func TestNativeTLSRepeatedHandshakeBoundedRSS(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("native TLS repeated handshake probe requires Linux, Windows, or macOS")
+	}
+	certPEM, keyPEM := localhostCertificate(t)
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(t.TempDir(), "localhost-ca.pem")
+	if err := os.WriteFile(caPath, certPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	// On Windows, getaddrinfo("localhost") returns ::1 before 127.0.0.1, causing
+	// a ~1s TCP connect delay per dial if nothing listens on [::1]:port.
+	// Bind [::1]:port as well when available so localhost dials connect immediately.
+	var listener6 net.Listener
+	if ln6, err6 := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port)); err6 == nil {
+		listener6 = ln6
+		defer listener6.Close()
+	}
+
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	serveLoop := func(ln net.Listener) {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				srv := tls.Server(c, tlsConfig)
+				_ = srv.SetDeadline(time.Now().Add(10 * time.Second))
+				if err := srv.Handshake(); err != nil {
+					return
+				}
+				var ping [4]byte
+				if _, err := io.ReadFull(srv, ping[:]); err == nil && string(ping[:]) == "PING" {
+					_, _ = srv.Write([]byte("PONG"))
+				}
+				_ = srv.Close()
+			}(conn)
+		}
+	}
+	go serveLoop(listener)
+	if listener6 != nil {
+		go serveLoop(listener6)
+	}
+
+	const source = `
+string $port = env("PORT", "0")
+private func roundtrip(string $port): bool {
+    var $sock = Socket::tls("localhost", $port)
+    ($sock == null) ? { return false }
+    int $sent = $sock->send("PING")
+    string $reply = $sock->receive(4)
+    $sock->close()
+    return $sent == 4 && $reply === "PONG"
+}
+guard (roundtrip($port)) : {
+    print("NO_TLS")
+    return
+}
+int $w = 0
+while ($w < 4) {
+    guard (roundtrip($port)) : { throw "warmup TLS handshake failed" }
+    $w = $w + 1
+}
+Memory::gcCollect()
+int $rssBefore = Memory::rss()
+int $i = 0
+while ($i < 24) {
+    guard (roundtrip($port)) : { throw "sequential TLS handshake failed" }
+    $i = $i + 1
+}
+var $t1 = async { return roundtrip($port) }
+var $t2 = async { return roundtrip($port) }
+var $t3 = async { return roundtrip($port) }
+var $t4 = async { return roundtrip($port) }
+var $t5 = async { return roundtrip($port) }
+var $t6 = async { return roundtrip($port) }
+guard (await($t1) && await($t2) && await($t3) && await($t4) && await($t5) && await($t6)) : {
+    throw "concurrent TLS handshake failed"
+}
+Memory::gcCollect()
+int $rssAfter = Memory::rss()
+print("OK " . strval($rssBefore) . " " . strval($rssAfter))
+`
+	exe := buildNativeTestServerExe(t, source, "tls_repeated_rss")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+caPath, fmt.Sprintf("PORT=%d", port))
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if text == "NO_TLS" && os.Getenv("JOSS_TEST_REQUIRE_TLS") != "1" {
+		t.Skip("native TLS library unavailable on host")
+	}
+	if err != nil {
+		t.Fatalf("TLS repeated handshake probe failed: %v\noutput=%s", err, text)
+	}
+	fields := strings.Fields(text)
+	if len(fields) != 3 || fields[0] != "OK" {
+		t.Fatalf("unexpected output: %q", text)
+	}
+	var rssBefore, rssAfter int64
+	if _, err := fmt.Sscanf(fields[1]+" "+fields[2], "%d %d", &rssBefore, &rssAfter); err != nil {
+		t.Fatalf("failed to parse RSS values from %q: %v", text, err)
+	}
+	delta := rssAfter - rssBefore
+	t.Logf("%s/%s 30 TLS handshakes (24 seq + 6 concurrent): rssBefore=%d rssAfter=%d delta=%d bytes (%.1f KB/conn)",
+		runtime.GOOS, runtime.GOARCH, rssBefore, rssAfter, delta, float64(delta)/30.0/1024.0)
+	// Before the fix, 30 outbound TLS connections leaked 18 MB - 48 MB linearly
+	// on Linux ARM64 OpenSSL 3. With cached handle + shared SSL_CTX*, growth
+	// across 30 post-warmup connections must stay strictly bounded (< 8 MB).
+	const maxAllowedDelta = 8 * 1024 * 1024
+	if delta > maxAllowedDelta {
+		t.Fatalf("TLS repeated handshake RSS leak detected: delta=%d bytes (> %d bytes across 30 connections)", delta, maxAllowedDelta)
+	}
+}

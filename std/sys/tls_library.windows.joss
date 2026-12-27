@@ -11,26 +11,87 @@ private func CertEnumCertificatesInStore(int $hCertStore, int $pPrevCertContext)
 private func CertCloseStore(int $hCertStore, int $dwFlags): int
 }
 
+// Keep a single process-lifetime OpenSSL handle so the shared SSL_CTX*
+// remains valid across concurrent workers and repeated connections.
+private class __JossOpenSSLProvider {
+    public static int $sslModule = 0
+    public static int $cryptoModule = 0
+}
+
 private func __joss_ssl_open(): int {
-    int $lib = LoadLibraryA(__joss_ssl_library_name(0))
-    ($lib == 0) ? {
-        $lib = LoadLibraryA(__joss_ssl_library_name(1))
+    int $lib = 0
+    unsafe {
+        joss_sched_event_lock()
+        $lib = __JossOpenSSLProvider::$sslModule
+        joss_sched_event_unlock()
+    }
+    ($lib != 0) ? {
+        return $lib
+    }
+    int $opened = LoadLibraryA(__joss_ssl_library_name(0))
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_ssl_library_name(1))
+    }
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_ssl_library_name(2))
+    }
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_ssl_library_name(3))
+    }
+    ($opened == 0) ? {
+        return 0
+    }
+    unsafe {
+        joss_sched_event_lock()
+        $lib = __JossOpenSSLProvider::$sslModule
+        ($lib == 0) ? {
+            __JossOpenSSLProvider::$sslModule = $opened
+        }
+        joss_sched_event_unlock()
     }
     ($lib == 0) ? {
-        $lib = LoadLibraryA(__joss_ssl_library_name(2))
+        return $opened
     }
-    return $lib != 0 ? $lib : LoadLibraryA(__joss_ssl_library_name(3))
+    FreeLibrary($opened)
+    return $lib
 }
 
 public func __joss_crypto_open() : int {
-    int $lib = LoadLibraryA(__joss_crypto_library_name(0))
-    ($lib == 0) ? {
-        $lib = LoadLibraryA(__joss_crypto_library_name(1))
+    int $lib = 0
+    unsafe {
+        joss_sched_event_lock()
+        $lib = __JossOpenSSLProvider::$cryptoModule
+        joss_sched_event_unlock()
+    }
+    ($lib != 0) ? {
+        return $lib
+    }
+    int $opened = LoadLibraryA(__joss_crypto_library_name(0))
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_crypto_library_name(1))
+    }
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_crypto_library_name(2))
+    }
+    ($opened == 0) ? {
+        $opened = LoadLibraryA(__joss_crypto_library_name(3))
+    }
+    ($opened == 0) ? {
+        return 0
+    }
+    unsafe {
+        joss_sched_event_lock()
+        $lib = __JossOpenSSLProvider::$cryptoModule
+        ($lib == 0) ? {
+            __JossOpenSSLProvider::$cryptoModule = $opened
+        }
+        joss_sched_event_unlock()
     }
     ($lib == 0) ? {
-        $lib = LoadLibraryA(__joss_crypto_library_name(2))
+        return $opened
     }
-    return $lib != 0 ? $lib : LoadLibraryA(__joss_crypto_library_name(3))
+    FreeLibrary($opened)
+    return $lib
 }
 
 public func __joss_ssl_address(int $lib, string $name) : int {
@@ -52,7 +113,7 @@ public func __joss_system_cert_store_close(int $store) : int {
     return CertCloseStore($store, 0)
 }
 
-public func __joss_system_cert_scratch_alloc(): int {
+public func __joss_system_cert_scratch_alloc() : int {
     int $heap = GetProcessHeap()
     guard ($heap != 0) : {
         return 0
@@ -60,7 +121,7 @@ public func __joss_system_cert_scratch_alloc(): int {
     return HeapAlloc($heap, 8, 8)
 }
 
-public func __joss_system_cert_scratch_free(int $ptr): void {
+public func __joss_system_cert_scratch_free(int $ptr) : void {
     guard ($ptr != 0) : {
         return
     }
@@ -71,7 +132,5 @@ public func __joss_system_cert_scratch_free(int $ptr): void {
 }
 
 public func __joss_ssl_unload(int $lib) : void {
-    (FreeLibrary($lib) == 0) ? {
-        throw "Unable to unload OpenSSL"
-    }
+    // OpenSSL handles stay cached for the lifetime of the process.
 }

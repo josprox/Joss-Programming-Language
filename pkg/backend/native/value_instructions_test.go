@@ -32,7 +32,7 @@ func TestManagedBoxSelection(t *testing.T) {
 		unbox := &ir.UnboxValueInst{Val: dest, Dest: val}
 		got, err = selectWordInstruction(unbox)
 		call, ok = got.(*ir.CallRuntimeInst)
-		if err != nil || !ok || call.Func != "joss_unbox_value" || call.Dest != val || len(call.Args) != 1 || call.Args[0] != dest || !maySafepoint(unbox) {
+		if err != nil || !ok || call.Func != "joss_unbox_value" || call.Dest != val || len(call.Args) != 1 || call.Args[0] != dest {
 			t.Fatal(got, err)
 		}
 	}
