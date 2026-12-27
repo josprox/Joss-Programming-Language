@@ -5,11 +5,11 @@
 
 | Metric | Value |
 |---|---:|
-| Total tracked operations | 967 |
+| Total tracked operations | 968 |
 | Migrated operations | 2 |
 | Retired operations | 15 |
 | Partial operations | 397 |
-| Pending operations | 553 |
+| Pending operations | 554 |
 | Verified completion (migrated + retired) | 1.76% |
 | Go selection call sites (`go_selection`) | 0 |
 | Raw manual emission call sites (`manual_emission`) | 0 |
@@ -22,7 +22,7 @@
 | `byte` | primitive | `3.3` | `std/mem` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | Distinguish byte offsets from characters and preserve embedded zeros and internal sentinels |
 | `database` | service | `3.5` | `std/database` | 8 | 0 | 0 | 7 | 1 | 0 | 0 | 8 | 0 | 0 | Preserve database dispatch, bindings and native CRUD effects |
 | `driver` | ABI | `5.2` | `std/compiler/native` | 42 | 0 | 0 | 0 | 42 | 0 | 0 | 42 | 0 | 0 | Select a supported destination and report unsupported targets explicitly |
-| `extern` | ABI | `5.2` | `std/compiler/native/abi` | 383 | 0 | 0 | 41 | 342 | 0 | 0 | 383 | 0 | 0 | Respect the declared external signature and target calling convention |
+| `extern` | ABI | `5.2` | `std/compiler/native/abi` | 384 | 0 | 0 | 41 | 343 | 0 | 0 | 384 | 0 | 0 | Respect the declared external signature and target calling convention |
 | `image` | format | `5.2` | `std/compiler/native/formats` | 10 | 0 | 0 | 0 | 10 | 0 | 0 | 10 | 0 | 0 | Preserve the target image format, relocations, imports and entry point |
 | `instructions` | ISA | `5.1` | `std/compiler/native/isa` | 32 | 0 | 1 | 0 | 31 | 0 | 0 | 32 | 0 | 0 | Select valid encodings and resolve registers, branch ranges and stack offsets |
 | `ir` | semantics | `5.1` | `std/compiler/lower.joss` | 39 | 0 | 0 | 0 | 39 | 0 | 0 | 39 | 0 | 0 | Lower resolved calls and synthetic symbols using the shared verified program |
@@ -47,6 +47,6 @@
 |---|---:|---:|
 | `go.plugin` | 27 | 27 |
 | `go.unsafe` | 8 | 8 |
-| `joss.extern` | 389 | 389 |
+| `joss.extern` | 390 | 390 |
 | `joss.plugin` | 2 | 2 |
 | `joss.unsafe` | 332 | 427 |

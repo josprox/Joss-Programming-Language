@@ -234,7 +234,10 @@ public class JossHttpPeer {
             }
             : ($buffered) ? {
                 ($this->readPart()) ? {
-                    $handler($this->socket, $this->raw)
+                    string $request = $this->raw
+                    $this->raw = ""
+                    $this->chunks = []
+                    $handler($this->socket, $request)
                 }
             } : {
                 $handler($this->socket)

@@ -25,7 +25,7 @@ private func joss_socket_tls_send(int $socket, int $address, int $size, int $ope
 private func joss_socket_send_platform(int $fd, int $address, int $size): int
 private func joss_socket_tls_read(int $socket, int $address, int $size, int $operation): int
 private func joss_socket_read_platform(int $fd, int $address, int $size): int
-private func joss_socket_storage(int $size): mixed
+private func joss_obj_new(int $className, int $bytes): mixed
 private func joss_socket_accept_fd(int $descriptor): int
 private func joss_socket_type_id(): int
 private func joss_socket_release(int $fd): int
@@ -64,8 +64,12 @@ private func __joss_socket_adopt_fd(int $fd): mixed {
         return null
     }
     mixed $object = null
-    unsafe {
-        $object = joss_socket_storage(96)
+    try {
+        unsafe {
+            $object = joss_obj_new(joss_socket_type_id(), 96)
+        }
+    }  catch ($allocError) {
+        $object = null
     }
     int $base = $object
     ($base == 0) ? {

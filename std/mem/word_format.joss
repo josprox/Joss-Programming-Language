@@ -42,7 +42,7 @@ private func __joss_format_i64(int $value): int {
         $middle = ($middle << 8) + ($low >> 56)
         $low = ($low << 8) + 45
     }
-    string $owner = __joss_os_alloc(24)
+    string $owner = __joss_alloc_leaf_text(24)
     int $base = __joss_view_storage($owner)
     guard ($base != 0) : {
         throw "JOSS-MEM-007: unable to allocate integer text"

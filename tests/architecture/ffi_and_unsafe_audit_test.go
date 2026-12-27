@@ -524,3 +524,61 @@ func TestArchitecture_UnsafeLocksAlwaysPaired(t *testing.T) {
 			len(violations), strings.Join(violations, "\n  "))
 	}
 }
+
+func TestArchitecture_NoUnboundedRunArenaAllocInStdlib(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	stdDir := filepath.Join(repoRoot, "std")
+
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`\b__joss_os_alloc\s*\(`),
+		regexp.MustCompile(`\bjoss_socket_storage\s*\(`),
+	}
+	externDecl := regexp.MustCompile(`(?m)^\s*(?:public|private)?\s*func\s+(?:__joss_os_alloc|joss_socket_storage)\s*\(`)
+
+	var violations []string
+	scanned := 0
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".joss") {
+			return nil
+		}
+		scanned++
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		codeOnly := stripJossCommentsAndStrings(string(raw))
+		codeOnly = externDecl.ReplaceAllStringFunc(codeOnly, func(s string) string {
+			return strings.Repeat(" ", len(s))
+		})
+		rel, _ := filepath.Rel(repoRoot, path)
+		relSlash := filepath.ToSlash(rel)
+		for _, re := range forbidden {
+			for _, idx := range re.FindAllStringIndex(codeOnly, -1) {
+				line := lineOfOffset(codeOnly, idx[0])
+				match := strings.TrimSpace(codeOnly[idx[0]:idx[1]])
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d: forbidden call to %s — allocates into permanent thread __rt_run_arena when no request arena is active. Use __joss_alloc_leaf_text, joss_bytes_new, or joss_obj_new instead.",
+					relSlash, line, match,
+				))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/: %v", err)
+	}
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/) for unbounded __rt_run_arena allocations", scanned)
+	if len(violations) > 0 {
+		t.Fatalf("unbounded __rt_run_arena allocation check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}

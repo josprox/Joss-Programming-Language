@@ -11,7 +11,7 @@ public func __joss_view_snapshot(int $data, int $bytes): string {
     (__joss_view_has_nul($data, $bytes)) ? {
         $offset = 24
     }
-    string $copy = __joss_os_alloc($bytes + $offset + 1)
+    string $copy = __joss_alloc_leaf_text($bytes + $offset + 1)
     int $base = __joss_view_storage($copy)
     guard ($base != 0) : {
         throw "JOSS-MEM-007: unable to allocate byte snapshot"

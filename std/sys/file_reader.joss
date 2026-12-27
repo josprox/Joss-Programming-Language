@@ -6,6 +6,7 @@ public func joss_stream_sync(int $stream): int
 public func joss_stream_seek(int $stream, int $offset, int $whence): int
 public func joss_stream_close(int $stream): int
 private func joss_stream_extent(int $stream, int $offset, int $whence): int
+private func joss_bytes_new(int $dataPtr, int $length): string
 }
 
 // The OS reports EINTR without progress. Reissue exactly the same read
@@ -89,7 +90,5 @@ private func __joss_read_open_file(int $stream): mixed {
     guard (__joss_view_has_nul($base, $size)) : {
         return $data
     }
-    string $header = __joss_os_alloc(24)
-    __joss_view_init_binary(__joss_view_storage($header), $base, $size)
-    return $header
+    return joss_bytes_new($base, $size)
 }

@@ -165,11 +165,11 @@
       "std/net/socket_object.joss:fn___joss_dial_fd": 1,
       "std/net/socket_object.joss:fn___joss_listener_fd": 1,
       "std/net/socket_object.joss:fn___joss_socket_connect_wait": 1,
+      "std/net/socket_object.joss:joss_obj_new": 1,
       "std/net/socket_object.joss:joss_socket_accept_fd": 1,
       "std/net/socket_object.joss:joss_socket_read_platform": 1,
       "std/net/socket_object.joss:joss_socket_release": 1,
       "std/net/socket_object.joss:joss_socket_send_platform": 1,
-      "std/net/socket_object.joss:joss_socket_storage": 1,
       "std/net/socket_object.joss:joss_socket_tls_read": 1,
       "std/net/socket_object.joss:joss_socket_tls_send": 1,
       "std/net/socket_object.joss:joss_socket_type_id": 1,
@@ -255,6 +255,7 @@
       "std/sys/file_overlapped.windows.joss:joss_stream_register": 1,
       "std/sys/file_overlapped.windows.joss:joss_stream_submit_read": 1,
       "std/sys/file_overlapped.windows.joss:joss_stream_submit_write": 1,
+      "std/sys/file_reader.joss:joss_bytes_new": 1,
       "std/sys/file_reader.joss:joss_raw_zero": 1,
       "std/sys/file_reader.joss:joss_stream_close": 1,
       "std/sys/file_reader.joss:joss_stream_extent": 1,
@@ -2280,6 +2281,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/mem/buffer.joss:__joss_view_snapshot",
+        "std/mem/word_format.joss:__joss_format_i64",
         "std/sys/file_reader.joss:__joss_read_open_file"
       ],
       "variants": [
@@ -2786,11 +2789,6 @@
     "extern:__joss_os_alloc": {
       "family": "extern",
       "status": "pending",
-      "callers": [
-        "std/mem/buffer.joss:__joss_view_snapshot",
-        "std/mem/word_format.joss:__joss_format_i64",
-        "std/sys/file_reader.joss:__joss_read_open_file"
-      ],
       "variants": [
         {
           "source": "std/mem/byte_view.joss:__joss_os_alloc",
@@ -4841,6 +4839,24 @@
         }
       ]
     },
+    "extern:joss_bytes_new": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/sys/file_reader.joss:__joss_read_open_file"
+      ],
+      "variants": [
+        {
+          "source": "std/sys/file_reader.joss:joss_bytes_new",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "joss_bytes_new"
+          ],
+          "abi": "C"
+        }
+      ]
+    },
     "extern:joss_channel_event_destroy": {
       "family": "extern",
       "status": "pending",
@@ -6010,6 +6026,24 @@
         }
       ]
     },
+    "extern:joss_obj_new": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/net/socket_object.joss:__joss_socket_adopt_fd"
+      ],
+      "variants": [
+        {
+          "source": "std/net/socket_object.joss:joss_obj_new",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "joss_obj_new"
+          ],
+          "abi": "C"
+        }
+      ]
+    },
     "extern:joss_owned_scope_begin": {
       "family": "extern",
       "status": "pending",
@@ -6721,24 +6755,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "joss_socket_send_platform"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_socket_storage": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_socket_adopt_fd"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_socket_storage",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_socket_storage"
           ],
           "abi": "C"
         }
@@ -13828,7 +13844,11 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/sys/file_reader.joss:__joss_read_open_file"
+        "std/mem/buffer.joss:__joss_view_snapshot",
+        "std/mem/word_format.joss:__joss_format_i64",
+        "std/sys/file_reader.joss:__joss_read_open_file",
+        "symbol:__joss_format_i64",
+        "symbol:joss_i64_to_str"
       ],
       "joss_owners": [
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
@@ -14835,7 +14855,7 @@
             "__joss_format_i64"
           ],
           "references": [
-            "__joss_os_alloc",
+            "__joss_alloc_leaf_text",
             "__joss_view_storage",
             "fn___joss_checked_quotient"
           ]
@@ -18277,7 +18297,6 @@
           ],
           "references": [
             "joss_socket_release",
-            "joss_socket_storage",
             "joss_socket_type_id"
           ]
         }
@@ -21508,7 +21527,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "ir:Lowerer.synthesizeEmbeddedAssetsFunction"
+        "ir:Lowerer.synthesizeEmbeddedAssetsFunction",
+        "std/sys/file_reader.joss:__joss_read_open_file"
       ],
       "joss_owners": [
         "std/mem/managed_leaf.joss:__joss_bytes_new"
@@ -21733,7 +21753,7 @@
             "joss_i64_to_str"
           ],
           "references": [
-            "__joss_os_alloc",
+            "__joss_alloc_leaf_text",
             "__joss_view_storage",
             "fn___joss_checked_quotient"
           ]
@@ -21846,7 +21866,6 @@
           ],
           "references": [
             "joss_socket_release",
-            "joss_socket_storage",
             "joss_socket_type_id"
           ]
         }
@@ -22125,7 +22144,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "native:selectObjectAllocation"
+        "native:selectObjectAllocation",
+        "std/net/socket_object.joss:__joss_socket_adopt_fd"
       ],
       "joss_owners": [
         "std/mem/managed_object.joss:__joss_managed_object_new"

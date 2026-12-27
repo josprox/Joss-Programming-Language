@@ -89,3 +89,72 @@ print($delta)
 	}
 	t.Logf("soak passed: integrity=true rss_delta=%d bytes (limit=%d)", delta, maxDelta)
 }
+
+func TestNativeNonArenaStringParsingBoundedRSS(t *testing.T) {
+	cli := wbBuildJossCLI(t)
+	dir := t.TempDir()
+
+	src := `
+public func parseHeadersLoop(int $iters): int {
+    string $sample = "GET /api/version/com.josprox.emusic HTTP/1.1\r\nHost: joss.red\r\nX-Forwarded-Proto: https\r\nX-Real-Ip: 198.51.100.1\r\nUser-Agent: Mozilla/5.0\r\nContent-Length: 0\r\n\r\n"
+    int $total = 0
+    int $i = 0
+    while ($i < $iters) {
+        string $header = substr($sample, 0, strlen($sample))
+        string $lower = strtolower($header)
+        array<string> $lines = explode("\r\n", $lower)
+        string $first = trim(strval($lines[0]))
+        own<JossBuffer> $buf = new JossBuffer(256)
+        $buf->appendString($first)
+        $buf->appendString(" ")
+        $buf->appendString(strval($i))
+        string $out = $buf->toString()
+        $total = $total + strlen($out)
+        $i = $i + 1
+    }
+    return $total
+}
+
+int $warm = parseHeadersLoop(200)
+guard ($warm > 0) : { throw "warmup failed" }
+Memory::trim()
+int $rssBefore = Memory::rss()
+
+int $work = parseHeadersLoop(4000)
+guard ($work > 0) : { throw "work failed" }
+Memory::trim()
+int $rssAfter = Memory::rss()
+int $delta = __joss_memory_rss_delta($rssBefore, $rssAfter)
+bool $ok = __joss_memory_check_integrity()
+print($ok)
+print($delta)
+`
+	file := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(file, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "run", file)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("non-arena string parsing soak failed: %v\n%s", err, out)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) < 2 {
+		t.Fatalf("unexpected output: %q", string(out))
+	}
+	if lines[0] != "true" {
+		t.Fatalf("Memory::checkIntegrity() = %q, want true\nfull output:\n%s", lines[0], out)
+	}
+	delta, err := strconv.ParseInt(lines[1], 10, 64)
+	if err != nil {
+		t.Fatalf("invalid RSS delta %q: %v", lines[1], err)
+	}
+	const maxDelta = 8 * 1024 * 1024
+	if delta > maxDelta {
+		t.Fatalf("non-arena string parsing RSS delta %d bytes exceeded limit %d bytes", delta, maxDelta)
+	}
+	t.Logf("non-arena string parsing soak passed: integrity=true rss_delta=%d bytes (limit=%d)", delta, maxDelta)
+}
