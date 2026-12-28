@@ -89,7 +89,8 @@ public class JossTLS13Connection {
         }
         array<JossX509RSA> $chain = JossTLS13Handshake::certificates($certificate)
         int $now = time()
-        JossX509RSA $leaf = ($anchor != null) ? JossX509RSA::verifyServerChain($chain, $anchor, $host, $now) : (($this->store != null) ? $this->store->verifyServerChain($chain, $this->host, $now) : {
+        JossX509Store|null $store = $this->store
+        JossX509RSA $leaf = ($anchor != null) ? JossX509RSA::verifyServerChain($chain, $anchor, $host, $now) : (($store != null) ? $store->verifyServerChain($chain, $this->host, $now) : {
             throw "TLS connection requires a root certificate anchor or X.509 trust store"
         })
         self::appendTranscript($transcript, $certificate)
