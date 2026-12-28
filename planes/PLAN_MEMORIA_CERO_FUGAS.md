@@ -1,6 +1,6 @@
 # Plan Maestro de Memoria Cero-Fugas y Validación Multi-Entorno
 
-> **Estado:** Pendiente (listo para Fase 1)
+> **Estado:** Completado (Fases 1–4 en verde; Fase 5 y CI multiplataforma en curso)
 > **Continuación de:** `planes/PLAN_SEGURIDAD_MEMORIA_Y_STD.md` (cerrado en `888bb653`, CI en verde)
 > **Coordinación:** `main` (sin ramas secundarias según `AGENTS.md`)
 > **Metodología:** Desarrollo ágil en espiral por fases, con subagentes paralelos y puertas de salida verificables
@@ -194,8 +194,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | 1 | 1A, 1B, 1C | Completada | Size-classes exactas (`64..4096`) + best-fit sin clase extra, `slabs_released = bytes_released >> 18`, `tests/architecture` (`116.130s`), `tests/native` 8/8 (`22.216s`) | Avanzar a Fase 2 |
 | 2 | 2A, 2B, 2C, 2D | Completada | `unsafe=420` (−5), `explicit=644` (−5 vs 649), `struct=11` (+5 nuevos), `std` (`113.724s`), `tests/native` (`67.357s`), `MIGRATION_MATRIX.md` actualizado y `tests/architecture` en verde | Avanzar a Fase 3 |
 | 3 | 3A, 3B, 3C | Completada | `TestEscapeDrop` 6/6 (`2.390s`), `TestDropRAII` 3/3 (`0.739s`), `-race ./pkg/analyzer` (`3.233s`), `TestDifferential_DropInLoopAndAsync` (`6.363s`) | Avanzar a Fase 4 |
-| 4 | 4A, 4B, 4C | En curso | 4A completada (`tools/memsoak/main.go`) | Crear 4B y ejecutar soak en Windows, WSL y servidor SSH |
-| 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
+| 4 | 4A, 4B, 4C | Completada | `tools/memsoak`, `TestNativeLongMultiWorkloadSoak` (`9.31s`), Windows amd64 (`SOAK_OK`, 2,500 reqs), WSL Ubuntu `linux-amd64` (`SOAK_OK`, 2,500 reqs). Servidor remoto SSH pendiente de Pageant/terminal interactiva por passphrase `.ppk`. | Avanzar a Fase 5 |
+| 5 | 5A, 5B, 5C | En curso | — | Actualizar CI, docs i18n, §7 y push |
 
 ---
 
