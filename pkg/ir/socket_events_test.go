@@ -17,7 +17,7 @@ func TestWindowsSocketEventsOwners(t *testing.T) {
 			if len(p.Functions) != 0 {
 				t.Fatal("linkage mutated the caller")
 			}
-			for _, fn := range []string{"__joss_win_socket_dispatch", "__joss_win_socket_perform", "__joss_win_socket_restore", "__joss_socket_watch", "__joss_socket_unwatch", "__joss_win_socket_read", "__joss_socket_tls_wait", "__joss_socket_tls_retry", "__joss_socket_tls_ready"} {
+			for _, fn := range []string{"__joss_win_socket_dispatch", "__joss_win_socket_perform", "__joss_win_socket_restore", "__joss_socket_watch", "__joss_socket_unwatch", "__joss_win_socket_read", "__joss_win_socket_wait_ready"} {
 				if owners[fn] != 1 {
 					t.Fatalf("expected a unique owner of %s, got %v", fn, owners)
 				}

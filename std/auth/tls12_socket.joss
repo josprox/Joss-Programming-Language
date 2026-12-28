@@ -62,7 +62,8 @@ public class JossTLS12Socket {
         array<int> $header = $this->readExact(5)
         int $type = $header[0]
         int $size = ($header[3] << 8) + $header[4]
-        guard ($header[1] == 3 && $header[2] == 3 && $type >= 20 && $type <= 23 && $size > 0 && $size <= 16408) : {
+        bool $validVersion = ($header[2] == 3) || ($type == 21 && $header[2] == 1 && $this->stage != "application data")
+        guard ($header[1] == 3 && $validVersion && $type >= 20 && $type <= 23 && $size > 0 && $size <= 16408) : {
             throw "Invalid TLS 1.2 record type, version or length"
         }
         foreach ($this->readExact($size) as $byte) {

@@ -471,11 +471,40 @@ func TestNativeSocketSendUsesJossOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lower Socket.send program: %v", err)
 	}
-	if program.Functions["__joss_native_Socket_receive"] == nil || program.Functions["__joss_socket_recv_bytes"] == nil {
-		t.Fatal("Socket.receive must use the Joss transport")
+	hasIRCall := func(fn *ir.Function, targets ...string) bool {
+		if fn == nil {
+			return false
+		}
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instructions {
+				var name string
+				switch call := inst.(type) {
+				case *ir.CallInst:
+					name = call.Callee
+				case *ir.CallBuiltinInst:
+					name = call.BuiltinID
+				case *ir.CallRuntimeInst:
+					name = call.Func
+				default:
+					continue
+				}
+				for _, target := range targets {
+					if name == target {
+						return true
+					}
+				}
+			}
+		}
+		return false
 	}
-	if program.Functions["__joss_native_Socket_send"] == nil || program.Functions["__joss_socket_send_bytes"] == nil {
-		t.Fatal("Socket.send must use the Joss transport")
+	recvFn := program.Functions["__joss_native_Socket_receive"]
+	readPlainFn := program.Functions["__joss_tcp_read_plain"]
+	if !hasIRCall(recvFn, "__joss_tcp_read_plain") || !hasIRCall(readPlainFn, "__joss_view_receive") {
+		t.Fatal("Socket.receive must route plain reads through __joss_tcp_read_plain and __joss_view_receive")
+	}
+	sendFn := program.Functions["__joss_native_Socket_send"]
+	if !hasIRCall(sendFn, "__joss_socket_send_raw", "fn___joss_socket_send_raw") || program.Functions["__joss_socket_send_bytes"] == nil {
+		t.Fatal("Socket.send must route plain writes through __joss_socket_send_raw and keep __joss_socket_send_bytes")
 	}
 	for _, target := range []backend.Target{
 		{OS: "windows", Arch: "arm64"}, {OS: "linux", Arch: "arm64"}, {OS: "darwin", Arch: "arm64"}, {OS: "android", Arch: "arm64"},

@@ -151,27 +151,46 @@ func TestEmitSocketLifecycleCoverage(t *testing.T) {
 	})
 
 	t.Run("transport", func(t *testing.T) {
-		for _, tls := range []bool{false, true} {
-			entry := "fn_Socket_tcp"
-			if tls {
-				entry = "fn_Socket_tls"
+		emitted, labels, err := testEmit(t, NewProgram("connect"), "fn_Socket_tcp", "fn_Socket_close")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"__joss_tcp_socket", "__joss_socket_adopt_fd", "__joss_dispose_socket", "__joss_close_socket"} {
+			if !emitted[name] {
+				t.Errorf("fn_Socket_tcp missing %s", name)
 			}
-			emitted, labels, err := testEmit(t, NewProgram("connect"), entry, "fn_Socket_close")
-			if err != nil {
-				t.Fatal(err)
+		}
+		if !labels["fn_Socket_tcp"] || !labels["fn_Socket_close"] {
+			t.Errorf("incorrect transport aliases: %v / %v", labels, emitted)
+		}
+	})
+	t.Run("close_plain", func(t *testing.T) {
+		emitted, labels, err := testEmit(t, NewProgram("close_plain"), "__joss_socket_close_raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"__joss_socket_address", "__joss_dispose_socket", "__joss_close_socket"} {
+			if !emitted[name] {
+				t.Errorf("close_plain missing %s", name)
 			}
-			for _, name := range []string{"__joss_tcp_socket", "__joss_socket_adopt_fd", "__joss_dispose_socket"} {
-				if !emitted[name] {
-					t.Errorf("%s missing %s", entry, name)
-				}
+		}
+		if !labels["__joss_socket_close_raw"] {
+			t.Errorf("close_plain did not publish __joss_socket_close_raw: %v", labels)
+		}
+	})
+	t.Run("tls_id", func(t *testing.T) {
+		emitted, labels, err := testEmit(t, NewProgram("tls_id"), "__joss_socket_tls_id", "__joss_socket_set_tls_id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"__joss_socket_address", "__joss_socket_tls_id", "__joss_socket_set_tls_id"} {
+			if !emitted[name] {
+				t.Errorf("tls_id missing %s", name)
 			}
-			for _, name := range []string{"__joss_tls_socket", "__joss_tls_handshake", "__joss_close_tls_socket"} {
-				if emitted[name] != tls {
-					t.Errorf("%s unexpected reachability for %s", entry, name)
-				}
-			}
-			if !labels[entry] || !labels["fn_Socket_close"] || emitted["__joss_close_socket"] == tls {
-				t.Errorf("incorrect transport aliases: %v / %v", labels, emitted)
+		}
+		for _, name := range []string{"__joss_socket_tls_id_raw", "__joss_socket_set_tls_id_raw"} {
+			if !labels[name] {
+				t.Errorf("tls_id did not publish %s: %v", name, labels)
 			}
 		}
 	})
@@ -221,42 +240,4 @@ func TestEmitSocketLifecycleCoverage(t *testing.T) {
 			t.Fatalf("unused lifecycle emitted symbols: emitted=%v labels=%v", emitted, labels)
 		}
 	})
-}
-
-func TestTLSOperationABI(t *testing.T) {
-	want := map[string]int64{"joss_tls_connect": 0, "joss_socket_tls_read": 1, "joss_socket_tls_send": 2}
-	seen := map[string]bool{}
-	err := EmitSocketLifecycle(NewProgram("tls"), func(...string) bool { return true }, func(string) {}, func(f *Function) error {
-		for _, b := range f.Blocks {
-			for _, inst := range b.Instructions {
-				call, ok := inst.(*ExternCallInst)
-				if !ok {
-					continue
-				}
-				op, ok := want[call.Symbol]
-				if !ok {
-					continue
-				}
-				if len(call.Args) != 4 || call.LibraryPath != "" {
-					t.Fatalf("unexpected ABI for %s", call.Symbol)
-				}
-				for n, arg := range call.Args {
-					if !arg.Type().Equal(TypeI64) {
-						t.Fatalf("%s argument %d is not int", call.Symbol, n)
-					}
-					if n == 3 || op == 0 && n > 0 {
-						c, ok := arg.(*ConstInt)
-						if !ok || c.Val != op {
-							t.Fatalf("invalid operation arguments for %s: %v", call.Symbol, call.Args)
-						}
-					}
-				}
-				seen[call.Symbol] = true
-			}
-		}
-		return nil
-	})
-	if err != nil || len(seen) != len(want) {
-		t.Fatalf("TLS operations %v: %v", seen, err)
-	}
 }

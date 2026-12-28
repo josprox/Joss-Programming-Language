@@ -64,7 +64,7 @@ public class JossX509Anchor {
 
     public static func decode(JossBytes $input) : JossX509RSA {
         ($input->readU8(0) == 48) ? {
-            return new JossX509RSA($input)
+            return new JossX509RSA($input, true)
         }
         string $open = "-----BEGIN CERTIFICATE-----"
         string $close = "-----END CERTIFICATE-----"
@@ -104,7 +104,7 @@ public class JossX509Anchor {
         guard ($i == $input->len()) : {
             throw "X.509 trust anchor file must contain exactly one certificate"
         }
-        return new JossX509RSA($der)
+        return new JossX509RSA($der, true)
     }
 
     public static func load(string $path) : JossX509RSA {

@@ -1,6 +1,21 @@
 extern "C" library "" {
 private func __joss_socket_alloc_receive_buffer(int $size): string
 private func __joss_socket_receive_into(Socket $socket, int $address, int $size): int
+private func __joss_socket_close_raw(Socket $socket): void
+private func __joss_socket_tls_id_raw(Socket $socket): int
+private func __joss_socket_set_tls_id_raw(Socket $socket, int $id): void
+}
+
+public func __joss_view_close(Socket $socket): void {
+    __joss_socket_close_raw($socket)
+}
+
+public func __joss_view_tls_id(Socket $socket): int {
+    return __joss_socket_tls_id_raw($socket)
+}
+
+public func __joss_view_set_tls_id(Socket $socket, int $id): void {
+    __joss_socket_set_tls_id_raw($socket, $id)
 }
 
 // Keep the leaf alive across the blocking call. Inspect untrusted bytes

@@ -1,12 +1,60 @@
-// Multi-certificate PEM trust store for X.509 RSA anchors without OpenSSL.
+// Multi-certificate PEM trust store for X.509 RSA/ECDSA P-256 anchors without OpenSSL.
 public class JossX509Store {
+    private static int $cacheLock = 0
+    private static string $cachedKey = ""
+    private static JossX509Store|null $cachedStore = null
     private array<JossX509RSA> $anchors
 
     public func Init(): void {
         $this->anchors = []
     }
 
-    private static func bytesFromString(string $text): JossBytes {
+    private static func cacheMutex(): int {
+        (JossX509Store::$cacheLock == 0) ? {
+            JossX509Store::$cacheLock = fn_Mutex_new()
+        }
+        return JossX509Store::$cacheLock
+    }
+
+    public static func defaultStore() : JossX509Store {
+        string $key = strval(env("JOSS_CA_BUNDLE", "")) . "\n" . strval(env("SSL_CERT_FILE", "")) . "\n" . strval(env("CURL_CA_BUNDLE", ""))
+        int $lock = self::cacheMutex()
+        bool $lockReleased = false
+        bool $arenaRestored = false
+        fn_Mutex_lock($lock)
+        defer {
+            (!$lockReleased) ? {
+                fn_Mutex_unlock($lock)
+            }
+        }
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            JossX509Store|null $existing = JossX509Store::$cachedStore
+            ($existing != null) ? {
+                (JossX509Store::$cachedKey == $key) ? {
+                    return $existing
+                }
+            }
+            JossX509Store $store = new JossX509Store()
+            $store->loadSystemBundle()
+            JossX509Store::$cachedKey = substr($key, 0, strlen($key))
+            JossX509Store::$cachedStore = $store
+            return $store
+        }  catch ($err) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            $lockReleased = true
+            fn_Mutex_unlock($lock)
+            throw $err
+        }
+    }
+
+    private static func bytesFromString(string $text) : JossBytes {
         JossBytes $out = new JossBytes()
         int $i = 0
         int $len = strlen($text)
@@ -17,7 +65,25 @@ public class JossX509Store {
         return $out
     }
 
-    public func addPEMBundle(string $pem): int {
+    private static func candidateMatchesAnchor(array<JossX509RSA> $chain, JossX509RSA $anchor) : bool {
+        int $len = count($chain)
+        ($len == 0) ? {
+            return false
+        }
+        JossX509RSA $top = $chain[$len - 1]
+        ($top->matchesIssuer($anchor)) ? {
+            return true
+        }
+        ($len == 1 && $chain[0]->sameCert($anchor)) ? {
+            return true
+        }
+        ($len > 1 && $chain[$len - 2]->matchesIssuer($anchor)) ? {
+            return true
+        }
+        return false
+    }
+
+    public func addPEMBundle(string $pem) : int {
         string $open = "-----BEGIN CERTIFICATE-----"
         string $close = "-----END CERTIFICATE-----"
         int $openLen = strlen($open)
@@ -45,23 +111,21 @@ public class JossX509Store {
                 $this->anchors[] = $anchor
                 $loaded++
             }  catch ($err) {
-                // Ignore certificates whose algorithm is not yet supported by JossX509RSA (e.g. ECDSA).
+                // Ignore certificates whose algorithm or constraints are not supported by JossX509RSA.
             }
         }
         return $loaded
     }
 
     public func loadSystemBundle() : int {
-        array<string> $candidates = [
+        array<string> $envCandidates = [
         strval(env("JOSS_CA_BUNDLE", "")),
         strval(env("SSL_CERT_FILE", "")),
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/cert.pem"
+        strval(env("CURL_CA_BUNDLE", ""))
         ]
         int $i = 0
-        while ($i < count($candidates)) {
-            string $path = $candidates[$i]
+        while ($i < count($envCandidates)) {
+            string $path = $envCandidates[$i]
             $i++
             ($path == "" || !file_exists($path)) ? {
                 continue
@@ -71,7 +135,33 @@ public class JossX509Store {
                 return $this->addPEMBundle($content)
             }
         }
-        return 0
+        array<string> $osCandidates = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/ca-bundle.pem"
+        ]
+        $i = 0
+        while ($i < count($osCandidates)) {
+            string $path = $osCandidates[$i]
+            $i++
+            (!file_exists($path)) ? {
+                continue
+            }
+            string $content = file_get_contents($path)
+            ($content != "") ? {
+                int $loaded = $this->addPEMBundle($content)
+                ($loaded > 0) ? {
+                    return $loaded
+                }
+            }
+        }
+        int $total = 0
+        foreach (__joss_embedded_ca_bundle_pems() as $pemBlock) {
+            $total += $this->addPEMBundle($pemBlock)
+        }
+        return $total
     }
 
     public func count() : int {
@@ -80,12 +170,16 @@ public class JossX509Store {
 
     public func findMatching(string $host, JossX509RSA $leaf) : bool {
         int $now = time()
+        array<JossX509RSA> $chain = [$leaf]
         int $i = 0
         while ($i < count($this->anchors)) {
             JossX509RSA $anchor = $this->anchors[$i]
             $i++
+            (!self::candidateMatchesAnchor($chain, $anchor)) ? {
+                continue
+            }
             try {
-                JossX509RSA::verifyServerChain([$leaf], $anchor, $host, $now)
+                JossX509RSA::verifyServerChain($chain, $anchor, $host, $now)
                 return true
             }  catch ($err) {
                 // Continue checking remaining anchors in the store.
@@ -106,11 +200,17 @@ public class JossX509Store {
         while ($i < count($this->anchors)) {
             JossX509RSA $anchor = $this->anchors[$i]
             $i++
+            (!self::candidateMatchesAnchor($chain, $anchor)) ? {
+                continue
+            }
             try {
                 return JossX509RSA::verifyServerChain($chain, $anchor, $host, $now)
             }  catch ($err) {
                 $lastErr = strval($err)
             }
+        }
+        ($lastErr == "") ? {
+            $lastErr = "X.509 certificate issuer or signature is invalid"
         }
         throw "No trusted X.509 anchor verified server chain: " . $lastErr
     }

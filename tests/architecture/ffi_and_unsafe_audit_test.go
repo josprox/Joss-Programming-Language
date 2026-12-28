@@ -245,17 +245,14 @@ func lineOfOffset(s string, offset int) int {
 //   - extern "C"/"win64" library "<non-empty>" blocks only appear in files
 //     authorized in std/authority.go.
 //   - Paired resource cleanup contracts for getaddrinfo/freeaddrinfo,
-//     sqlite3_open/sqlite3_close, sqlite3_prepare/sqlite3_finalize, and
-//     SSL_new/SSL_free.
+//     sqlite3_open/sqlite3_close, and sqlite3_prepare/sqlite3_finalize.
 func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
 	allowedRaw := parseNeedsRawMemoryAllowlist(t, repoRoot)
 	files := walkStdJossFiles(t, repoRoot)
 
 	approvedCloseFiles := map[string]bool{
-		"std/sys/tls_library.posix.joss":   true,
-		"std/sys/tls_library.windows.joss": true,
-		"std/sys/sqlite.linux.joss":        true,
+		"std/sys/sqlite.linux.joss": true,
 	}
 
 	reUnload := regexp.MustCompile(`\b(dlclose|FreeLibrary)\b`)
@@ -294,7 +291,7 @@ func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 				sym := codeOnly[m[0]:m[1]]
 				line := lineOfOffset(codeOnly, m[0])
 				violations = append(violations, fmt.Sprintf(
-					"%s:%d: disallowed %s call; dynamic library unloading is only permitted in approved process-wide provider cache race-loser paths (std/sys/tls_library.posix.joss, std/sys/tls_library.windows.joss, std/sys/sqlite.linux.joss). Move cleanup to the provider cache or remove per-request/per-socket unload.",
+					"%s:%d: disallowed %s call; dynamic library unloading is only permitted in approved process-wide provider cache race-loser paths (std/sys/sqlite.linux.joss). Move cleanup to the provider cache or remove per-request/per-socket unload.",
 					relSlash, line, sym,
 				))
 			}
@@ -326,7 +323,6 @@ func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 		{relPath: "std/net/dial.joss", acquire: "joss_dial_resolve", release: "joss_dial_free"},
 		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_open", release: "sqlite3_close"},
 		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_prepare", release: "sqlite3_finalize"},
-		{relPath: "std/net/socket_object.joss", acquire: "__joss_tls_handshake", release: "__joss_dispose_socket"},
 	}
 	for _, c := range contracts {
 		fullPath := filepath.Join(repoRoot, filepath.FromSlash(c.relPath))
@@ -761,8 +757,8 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 //   - native `struct ` declarations >= 6 (Phase 4B and 4D layouts).
 func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	const (
-		maxUnsafeBlocks  = 397
-		maxExplicitDecls = 642
+		maxUnsafeBlocks  = 366
+		maxExplicitDecls = 618
 		minNativeStructs = 11
 	)
 
@@ -822,21 +818,30 @@ func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	}
 }
 
-// TestArchitecture_ZeroOpenSSLInAuth verifies that no file in std/auth/**/*.joss
-// (excluding comments) references libssl, libcrypto, dlopen, or LoadLibrary.
-func TestArchitecture_ZeroOpenSSLInAuth(t *testing.T) {
+// TestArchitecture_ZeroOpenSSLInStd verifies that no file in std/**/*.joss
+// (excluding std/compiler/ and comments) references OpenSSL/crypt32 symbols,
+// and that no file in std/auth/**/*.joss references dlopen or LoadLibrary.
+func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
-	authDir := filepath.Join(repoRoot, "std", "auth")
+	stdDir := filepath.Join(repoRoot, "std")
 
-	reForbidden := regexp.MustCompile(`libssl|libcrypto|dlopen|LoadLibrary`)
+	reOpenSSL := regexp.MustCompile(`libssl|libcrypto|crypt32\.dll|SSL_CTX|SSL_new|SSL_connect|SSL_read|SSL_write|TLS_client_method`)
+	reAuthLoader := regexp.MustCompile(`dlopen|LoadLibrary`)
 	var violations []string
 	scanned := 0
+	authScanned := 0
 
-	err := filepath.WalkDir(authDir, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".joss") {
+		if d.IsDir() {
+			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".joss") {
 			return nil
 		}
 		scanned++
@@ -853,24 +858,35 @@ func TestArchitecture_ZeroOpenSSLInAuth(t *testing.T) {
 		}
 		noComments := stripJossCommentsOnly(string(rawBytes))
 
-		for _, m := range reForbidden.FindAllStringIndex(noComments, -1) {
+		for _, m := range reOpenSSL.FindAllStringIndex(noComments, -1) {
 			line := lineOfOffset(noComments, m[0])
 			match := noComments[m[0]:m[1]]
 			violations = append(violations, fmt.Sprintf(
-				"%s:%d: forbidden OpenSSL/dynamic-loader reference %q in std/auth/",
+				"%s:%d: forbidden OpenSSL/crypt32 reference %q in std/",
 				relSlash, line, match,
 			))
+		}
+		if strings.HasPrefix(relSlash, "std/auth/") {
+			authScanned++
+			for _, m := range reAuthLoader.FindAllStringIndex(noComments, -1) {
+				line := lineOfOffset(noComments, m[0])
+				match := noComments[m[0]:m[1]]
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d: forbidden dynamic-loader reference %q in std/auth/",
+					relSlash, line, match,
+				))
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk std/auth/: %v", err)
+		t.Fatalf("walk std/: %v", err)
 	}
 
-	t.Logf("scanned %d std/auth/**/*.joss files for OpenSSL/dynamic-loader references", scanned)
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, %d in std/auth/) for OpenSSL/crypt32 and std/auth dynamic-loader references", scanned, authScanned)
 
 	if len(violations) > 0 {
-		t.Fatalf("zero OpenSSL in std/auth check failed (%d violation(s)):\n  %s",
+		t.Fatalf("zero OpenSSL in std check failed (%d violation(s)):\n  %s",
 			len(violations), strings.Join(violations, "\n  "))
 	}
 }

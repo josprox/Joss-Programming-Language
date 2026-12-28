@@ -73,7 +73,7 @@ private func attempt(int $work, int $operation, int $scenario, int $result): int
         ($status == 0) ? {
             guard ($scenario == 0) : { throw "started a failed operation" }
             int $events = ($operation == 3 || $operation == 5) ? 1 : 4
-            int $mask = $operation < 3 ? 0 : 27 + ($events << 32)
+            int $mask = 27 + ($events << 32)
             unsafe {
                 explicit *int $socket = $work
                 explicit *int $event = $work + 8
@@ -100,21 +100,20 @@ print(attempt($work, 5, 0, -2) == -9)
 print(attempt($work, 6, 0, -2) == -2)
 ProbeEvents::$reader = 17
 ProbeEvents::$writer = 42
-print(attempt($work, 0, 0, -2) == -2)
-print(attempt($work, 1, 0, -2) == -9)
-print(attempt($work, 2, 0, 17) == 17)
 print(attempt($work, 3, 0, -1) == -1)
 print(attempt($work, 4, 1, 0) == -9)
-print(attempt($work, 0, 1, 0) == -2)
 print(attempt($work, 3, 2, 0) == -8)
 print(attempt($work, 4, 2, 0) == -1)
 print(attempt($work, 5, 3, 0) == -9)
 print(attempt($work, 6, 3, 0) == -2)
 print(probe_watch($work, 27, 7, 400) == -1 && ProbeEvents::$open == 0)
+print(probe_watch($work, 27, 0, 400) == -1 && ProbeEvents::$open == 0)
+print(probe_watch($work, 27, 1, 400) == -1 && ProbeEvents::$open == 0)
+print(probe_watch($work, 27, 2, 400) == -1 && ProbeEvents::$open == 0)
 JossOS::freeRaw($work)
 `
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_events.posix.joss>", source)
-	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 15)) || stderr != "" {
+	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 14)) || stderr != "" {
 		t.Fatalf("POSIX event trace stdout=%q stderr=%q", out, stderr)
 	}
 }

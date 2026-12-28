@@ -1,112 +1,82 @@
-// Pure-Joss HTTPS HTTP/1.1 client request over JossTLS13Connection (no OpenSSL).
-
-private func __joss_tls_pure_string_to_bytes(string $text): array<int> {
-    int $size = __joss_view_size($text)
-    array<int> $bytes = []
-    int $i = 0
-    while ($i < $size) {
-        $bytes[] = __joss_string_byte_at($text, $i)
-        $i++
-    }
-    return $bytes
-}
-
+// Pure-Joss HTTPS HTTP/1.1 client request over JossPureTLSSession (no OpenSSL).
 public func __joss_http_request_tls_pure(string $verb, string $host, int $port, string $path, string $authority, string $headerLines, string $body, bool $hasContentLength): map {
     try {
-        JossX509Store $store = new JossX509Store()
-        $store->loadSystemBundle()
-        string $jossCaBundle = strval(env("JOSS_CA_BUNDLE", ""))
-        string $sslCertFile = strval(env("SSL_CERT_FILE", ""))
-        ($sslCertFile != "" && $sslCertFile != $jossCaBundle && file_exists($sslCertFile)) ? {
-            string $extraPem = file_get_contents($sslCertFile)
-            ($extraPem != "") ? {
-                $store->addPEMBundle($extraPem)
+        JossX509Store $store = JossX509Store::defaultStore()
+        JossPureTLSSession $session = JossPureTLSSession::dial($host, $port, $store)
+        defer {
+            $session->close()
+        }
+
+        int $bodySize = __joss_view_size($body)
+        string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nConnection: close\r\n" . $headerLines
+        ($bodySize > 0 || $hasContentLength) ? {
+            $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
+        }
+        $req = $req . "\r\n"
+
+        $session->writeString($req)
+        ($bodySize > 0) ? {
+            $session->writeString($body)
+        }
+
+        own<JossBuffer> $respBuf = new JossBuffer(1024)
+        int $maxBytes = 8388608
+        bool $reading = true
+        while ($reading) {
+            array<int> $chunk = []
+            try {
+                $chunk = $session->readAvailableBytes(16384)
+            }  catch ($readErr) {
+                string $msg = strtolower(strval($readErr))
+                (strpos($msg, "executioncancelled") !== false || strpos($msg, "task cancelled") !== false) ? {
+                    throw $readErr
+                }
+                (strpos($msg, "close") !== false || strpos($msg, "eof") !== false || ($respBuf->len() > 0 && strpos($msg, "ended in a record") !== false) || ($respBuf->len() > 0 && strpos($msg, "ended while receiving") !== false)) ? {
+                    $reading = false
+                    break
+                }
+                throw $readErr
             }
-        }
-
-        var $socket = Socket::tcp($host, strval($port))
-        guard ($socket != null) : {
-            return {
-            "status" : 0,
-            "body": "",
-            "headers" : {
-            },
-            "error": "connect failed for " . $host . ":" . strval($port)
-        }
-    }
-
-    JossTLS13Connection $conn = new JossTLS13Connection($socket, $host, null, $store)
-    defer {
-        $conn->close()
-    }
-
-    int $bodySize = __joss_view_size($body)
-    string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nConnection: close\r\n" . $headerLines
-    ($bodySize > 0 || $hasContentLength) ? {
-        $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
-    }
-    $req = $req . "\r\n"
-
-    $conn->write(__joss_tls_pure_string_to_bytes($req))
-    ($bodySize > 0) ? {
-        $conn->write(__joss_tls_pure_string_to_bytes($body))
-    }
-
-    own<JossBuffer> $respBuf = new JossBuffer(1024)
-    int $maxBytes = 8388608
-    bool $reading = true
-    while ($reading) {
-        array<int> $chunk = []
-        try {
-            $chunk = $conn->readAvailable()
-        }  catch ($readErr) {
-            string $msg = strtolower(strval($readErr))
-            (strpos($msg, "close") !== false || strpos($msg, "eof") !== false || ($respBuf->len() > 0 && strpos($msg, "ended in a record") !== false)) ? {
+            int $chunkLen = count($chunk)
+            ($chunkLen == 0) ? {
                 $reading = false
                 break
             }
-            throw $readErr
+            guard ($respBuf->len() + $chunkLen <= $maxBytes) : {
+                throw "Oversized HTTP response"
+            }
+            int $ci = 0
+            while ($ci < $chunkLen) {
+                $respBuf->appendByte($chunk[$ci])
+                $ci++
+            }
         }
-        int $chunkLen = count($chunk)
-        ($chunkLen == 0) ? {
-            $reading = false
-            break
-        }
-        guard ($respBuf->len() + $chunkLen <= $maxBytes) : {
-            throw "Oversized HTTP response"
-        }
-        int $ci = 0
-        while ($ci < $chunkLen) {
-            $respBuf->appendByte($chunk[$ci])
-            $ci++
+
+        string $raw = $respBuf->toString()
+        var $sepPos = strpos($raw, "\r\n\r\n")
+        guard ($sepPos !== false) : {
+            return {
+            "status" : 0,
+            "body" : "",
+            "headers" : {
+            },
+            "error": "Incomplete HTTP response headers"
         }
     }
+    int $sepIdx = intval($sepPos)
+    string $hdrBlock = substr($raw, 0, $sepIdx)
+    string $rawBody = substr($raw, $sepIdx + 4)
 
-    string $raw = $respBuf->toString()
-    var $sepPos = strpos($raw, "\r\n\r\n")
-    guard ($sepPos !== false) : {
-        return {
-        "status" : 0,
-        "body" : "",
-        "headers" : {
-        },
-        "error": "Incomplete HTTP response headers"
+    int $status = 0
+    var $nlPos = strpos($hdrBlock, "\n")
+    int $firstNl = ($nlPos === false) ? - 1 : intval($nlPos)
+    string $statusLine = ($firstNl >= 0) ? substr($hdrBlock, 0, $firstNl) : $hdrBlock
+    var $sp = explode(" ", trim($statusLine))
+    (count($sp) >= 2) ? {
+        $status = intval($sp[1])
     }
-}
-int $sepIdx = intval($sepPos)
-string $hdrBlock = substr($raw, 0, $sepIdx)
-string $rawBody = substr($raw, $sepIdx + 4)
 
-int $status = 0
-var $nlPos = strpos($hdrBlock, "\n")
-int $firstNl = ($nlPos === false) ? - 1 : intval($nlPos)
-string $statusLine = ($firstNl >= 0) ? substr($hdrBlock, 0, $firstNl) : $hdrBlock
-var $sp = explode(" ", trim($statusLine))
-(count($sp) >= 2) ? {
-    $status = intval($sp[1])
-}
-
-map $respHeaders = {
+    map $respHeaders = {
 }
 bool $isChunked = false
 ($firstNl >= 0) ? {
@@ -147,12 +117,17 @@ return {
 "headers" : $respHeaders
 }
 }  catch ($err) {
+    string $errMsg = strval($err)
+    string $errLower = strtolower($errMsg)
+    (strpos($errLower, "executioncancelled") !== false || strpos($errLower, "task cancelled") !== false) ? {
+        throw "ExecutionCancelled: task cancelled"
+    }
     return {
     "status" : 0,
     "body" : "",
     "headers" : {
     },
-    "error" : strval($err)
+    "error" : $errMsg
 }
 }
 }

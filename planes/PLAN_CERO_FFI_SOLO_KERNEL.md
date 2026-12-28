@@ -1,8 +1,9 @@
 # Plan: Cero FFI de Terceros — Solo Primitivas del Kernel del SO
 
-> Estado: **Guardado / Pendiente de ejecución**
+> Estado: **En progreso — Fases 1 y 2 completadas en local (monitoreando CI 6/6); pendientes Fases 3 y 4**
 > Alcance: Retirar físicamente las últimas 2 librerías FFI de terceros en `std/` (**OpenSSL** y **SQLite3**) para que los binarios compilados con `joss build` dependan **exclusivamente** de primitivas del kernel del sistema operativo.
 > Metodología: Trabajo en espiral por fases (`análisis → diseño → implementación → pruebas`) con subagentes en `main`, sin tocar `std/compiler/native/**` salvo justificación explícita, y validación en GitHub Actions (**6/6 runners** en `Joss CI` y `Memory Safety & Sanitizers CI`) al cierre de cada bloque.
+> Avance Fases 1–2: TLS 100 % Joss puro (RSA-2048/3072/4096 + ECDSA P-256 + 82 raíces embebidas + TLS 1.3/1.2 con fallback + `Socket::tls` y `Http::request`), optimizaciones P-256/X25519 (550x/789x menos allocs), 12 archivos OpenSSL/`crypt32.dll` retirados físicamente, `TestArchitecture_ZeroOpenSSLInStd` activo (296 archivos), `unsafe_blocks: 397 → 366`, `explicit_decls: 642 → 618`.
 
 ---
 

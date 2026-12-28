@@ -114,7 +114,7 @@ func TestWindowsSocketImportVisibility(t *testing.T) {
 	var units []analyzer.SourceUnit
 	for _, unit := range std.GetStdlibUnitsForTarget("windows", "amd64") {
 		switch unit.Path {
-		case socketWindowsEvents, socketTLSWindows, socketTLSSource, "<std/sys/win32.joss>", "<std/system/events.joss>", "<std/mem/byte_view.joss>":
+		case socketWindowsEvents, "<std/sys/win32.joss>", "<std/system/events.joss>", "<std/mem/byte_view.joss>":
 			units = append(units, unit)
 		}
 	}

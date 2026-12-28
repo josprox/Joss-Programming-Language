@@ -3,7 +3,7 @@
 // the same one-shot pipe used by channels, under the Future lock.
 private func __joss_worker_tcp_dispatch(int $fd, int $address, int $size, int $operation): int {
     int $fds = __joss_alloc_leaf_bytes(16)
-    guard ($fds != 0) : {
+    guard ($fds != 0 && $operation >= 3 && $operation <= 6) : {
         return - 1
     }
     int $event = 0
@@ -16,7 +16,7 @@ private func __joss_worker_tcp_dispatch(int $fd, int $address, int $size, int $o
         (!joss_channel_event_register($event)) ? {
             joss_channel_event_register(0)
             joss_channel_event_destroy($event)
-            ($operation != 6 && $operation != 0) ? {
+            ($operation != 6) ? {
                 check_cancellation()
             }
             return - 2
@@ -27,15 +27,12 @@ private func __joss_worker_tcp_dispatch(int $fd, int $address, int $size, int $o
         explicit * int $socket = $fds
         explicit * int $cancel = $fds + 8
         int $direction = ($operation == 3 || $operation == 5) ? 1 : 4
-        (* $socket) = $operation < 3 ? 0 : $fd + ($direction << 32)
+        (* $socket) = $fd + ($direction << 32)
         (* $cancel) = $reader
     }
     int $result = - 1
     int $wouldBlock = __joss_platform_would_block()
-    ($operation < 3) ? {
-        $result = __joss_socket_tls_wait($fd, $address, $size, $operation, $fds)
-    }
-    : ($operation == 6) ? {
+    ($operation == 6) ? {
         $result = __joss_socket_connect_wait($fds, $address, $size, __joss_platform_connect_pending())
     }
     : ($operation == 5) ? {
@@ -46,7 +43,7 @@ private func __joss_worker_tcp_dispatch(int $fd, int $address, int $size, int $o
     ($event != 0) ? {
         joss_channel_event_register(0)
         joss_channel_event_destroy($event)
-        ($operation != 0 && $operation != 6 && ($result == - 125 || $result == - 2)) ? {
+        ($operation != 6 && ($result == - 125 || $result == - 2)) ? {
             check_cancellation()
         }
     }
@@ -90,14 +87,13 @@ private func __joss_socket_release_event(int $pair): int {
     return $status
 }
 
-// Operation IDs 0..2 are TLS handshake/read/write. 3..6 are TCP
-// receive/send/accept/connect. A dial or handshake must unwind owned
-// resources before reporting cancellation. Never park inside publication.
+// Operation IDs 3..6 are TCP receive/send/accept/connect. A dial must unwind
+// owned resources before reporting cancellation. Never park inside publication.
 private func __joss_socket_watch(int $work, int $fd, int $operation, int $future) : int {
-    guard ($work != 0 && $future != 0 && $operation >= 0 && $operation <= 6) : {
+    guard ($work != 0 && $future != 0 && $operation >= 3 && $operation <= 6) : {
         return - 1
     }
-    bool $dial = $operation == 0 || $operation == 6
+    bool $dial = $operation == 6
     (__joss_socket_event_cancelled($future) != 0) ? {
         (!$dial) ? {
             check_cancellation()
@@ -127,13 +123,8 @@ private func __joss_socket_watch(int $work, int $fd, int $operation, int $future
         explicit * int $socket = $work
         explicit * int $event = $work + 8
         (* $event) = __joss_bit_and($pair, 4294967295) + (1 << 32)
-        // TLS chooses its own poll direction on each OpenSSL retry.
-        ($operation >= 3) ? {
-            int $events = ($operation == 3 || $operation == 5) ? 1 : 4
-            (* $socket) = $fd + ($events << 32)
-        } : {
-            (* $socket) = 0
-        }
+        int $events = ($operation == 3 || $operation == 5) ? 1 : 4
+        (* $socket) = $fd + ($events << 32)
     }
     return 0
 }
@@ -149,7 +140,7 @@ private func __joss_socket_unwatch(int $work, int $result, int $operation, int $
         $pair = * $slot
     }
     __joss_socket_release_event($pair)
-    ($operation != 0 && $operation != 6 && ($result == - 125 || $result == - 2)) ? {
+    ($operation != 6 && ($result == - 125 || $result == - 2)) ? {
         check_cancellation()
     }
     return $result

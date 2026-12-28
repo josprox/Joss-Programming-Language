@@ -115,7 +115,10 @@
       "std/net/socket_accept.joss:__joss_socket_fcntl": 1,
       "std/net/socket_accept.joss:__joss_socket_nonblock_mask": 1,
       "std/net/socket_buffer.joss:__joss_socket_alloc_receive_buffer": 1,
+      "std/net/socket_buffer.joss:__joss_socket_close_raw": 1,
       "std/net/socket_buffer.joss:__joss_socket_receive_into": 1,
+      "std/net/socket_buffer.joss:__joss_socket_set_tls_id_raw": 1,
+      "std/net/socket_buffer.joss:__joss_socket_tls_id_raw": 1,
       "std/net/socket_connect.joss:__joss_socket_connect_once": 1,
       "std/net/socket_connect.joss:__joss_socket_error": 1,
       "std/net/socket_events.posix.joss:__joss_socket_event_cancelled": 1,
@@ -137,6 +140,7 @@
       "std/net/socket_events.windows.joss:__joss_win_socket_send": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_submit": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_update": 1,
+      "std/net/socket_events.windows.joss:__joss_win_wait_multiple": 1,
       "std/net/socket_events.windows.joss:connect": 1,
       "std/net/socket_object.joss:__joss_sock_accept": 1,
       "std/net/socket_object.joss:__joss_sock_bind": 1,
@@ -157,34 +161,10 @@
       "std/net/socket_object.joss:joss_socket_read_platform": 1,
       "std/net/socket_object.joss:joss_socket_release": 1,
       "std/net/socket_object.joss:joss_socket_send_platform": 1,
-      "std/net/socket_object.joss:joss_socket_tls_read": 1,
-      "std/net/socket_object.joss:joss_socket_tls_send": 1,
       "std/net/socket_object.joss:joss_socket_type_id": 1,
-      "std/net/socket_object.joss:joss_tls_bind": 1,
-      "std/net/socket_object.joss:joss_tls_connect": 1,
-      "std/net/socket_object.joss:joss_tls_context": 1,
-      "std/net/socket_object.joss:joss_tls_error": 1,
-      "std/net/socket_object.joss:joss_tls_fd": 1,
-      "std/net/socket_object.joss:joss_tls_free": 1,
-      "std/net/socket_object.joss:joss_tls_free_context": 1,
-      "std/net/socket_object.joss:joss_tls_hostname": 1,
-      "std/net/socket_object.joss:joss_tls_method": 1,
-      "std/net/socket_object.joss:joss_tls_open": 1,
-      "std/net/socket_object.joss:joss_tls_session": 1,
-      "std/net/socket_object.joss:joss_tls_shutdown": 1,
-      "std/net/socket_object.joss:joss_tls_sni": 1,
-      "std/net/socket_object.joss:joss_tls_trust": 1,
-      "std/net/socket_object.joss:joss_tls_try_connect": 1,
-      "std/net/socket_object.joss:joss_tls_try_read": 1,
-      "std/net/socket_object.joss:joss_tls_try_write": 1,
-      "std/net/socket_object.joss:joss_tls_unload": 1,
-      "std/net/socket_object.joss:joss_tls_verify": 1,
       "std/net/socket_poll.joss:__joss_socket_poll_once": 1,
-      "std/net/socket_tls.joss:fn___joss_tls_step": 1,
-      "std/net/socket_tls.windows.joss:__joss_win_wait_multiple": 1,
       "std/net/socket_transfer.joss:__joss_socket_recv_once": 1,
       "std/net/socket_transfer.joss:__joss_socket_send_once": 1,
-      "std/net/tls_library.joss:__joss_ssl_invoke": 1,
       "std/sys/abi.posix.joss:joss_abi_arm64": 1,
       "std/sys/channel_events.posix.joss:close": 1,
       "std/sys/channel_events.posix.joss:pipe": 1,
@@ -348,16 +328,6 @@
       "std/sys/tcp_address.linux.joss:joss_linux_socket_adopt": 1,
       "std/sys/tcp_address.linux.joss:joss_linux_socket_connect": 1,
       "std/sys/timer.darwin.joss:nanosleep": 1,
-      "std/sys/tls_library.posix.joss:dlclose": 1,
-      "std/sys/tls_library.posix.joss:dlopen": 1,
-      "std/sys/tls_library.posix.joss:dlsym": 1,
-      "std/sys/tls_library.windows.joss:CertCloseStore": 1,
-      "std/sys/tls_library.windows.joss:CertEnumCertificatesInStore": 1,
-      "std/sys/tls_library.windows.joss:CertOpenSystemStoreA": 1,
-      "std/sys/tls_library.windows.joss:FreeLibrary": 1,
-      "std/sys/tls_library.windows.joss:GetEnvironmentVariableA": 1,
-      "std/sys/tls_library.windows.joss:GetProcAddress": 1,
-      "std/sys/tls_library.windows.joss:LoadLibraryA": 1,
       "std/sys/win32.joss:BCryptGenRandom": 1,
       "std/sys/win32.joss:CloseHandle": 1,
       "std/sys/win32.joss:GetCurrentProcessId": 1,
@@ -551,7 +521,7 @@
       "std/net/socket_events.posix.joss:__joss_socket_watch": 2,
       "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch": 1,
       "std/net/socket_events.windows.joss:__joss_socket_unwatch": 1,
-      "std/net/socket_events.windows.joss:__joss_socket_watch": 2,
+      "std/net/socket_events.windows.joss:__joss_socket_watch": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_dispatch": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_perform": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_read": 2,
@@ -561,7 +531,6 @@
       "std/net/socket_events.windows.joss:__joss_worker_tcp_send_once": 1,
       "std/net/socket_events.windows.joss:__joss_worker_tcp_wait": 1,
       "std/net/socket_object.joss:__joss_accept_socket": 1,
-      "std/net/socket_object.joss:__joss_close_tls_socket": 1,
       "std/net/socket_object.joss:__joss_dispose_socket": 1,
       "std/net/socket_object.joss:__joss_listen_socket": 1,
       "std/net/socket_object.joss:__joss_socket_accept_descriptor": 1,
@@ -583,25 +552,11 @@
       "std/net/socket_object.joss:__joss_socket_resolve": 1,
       "std/net/socket_object.joss:__joss_socket_send_checked": 1,
       "std/net/socket_object.joss:__joss_socket_send_descriptor": 1,
+      "std/net/socket_object.joss:__joss_socket_set_tls_id": 1,
+      "std/net/socket_object.joss:__joss_socket_tls_id": 1,
       "std/net/socket_object.joss:__joss_tcp_socket": 1,
-      "std/net/socket_object.joss:__joss_tls_handshake": 1,
-      "std/net/socket_object.joss:__joss_tls_socket": 2,
-      "std/net/socket_object.joss:__joss_tls_step": 1,
       "std/net/socket_poll.joss:__joss_socket_poll": 1,
-      "std/net/socket_tls.posix.joss:__joss_socket_tls_ready": 2,
-      "std/net/socket_tls.posix.joss:__joss_socket_tls_wait": 1,
-      "std/net/socket_tls.windows.joss:__joss_socket_tls_wait": 1,
       "std/net/socket_transfer.joss:__joss_socket_transfer": 1,
-      "std/net/tls_library.joss:__joss_ssl_bind": 1,
-      "std/net/tls_library.joss:__joss_ssl_context": 6,
-      "std/net/tls_library.joss:__joss_ssl_fd": 1,
-      "std/net/tls_library.joss:__joss_ssl_hostname": 1,
-      "std/net/tls_library.joss:__joss_ssl_load_system_store": 1,
-      "std/net/tls_library.joss:__joss_ssl_method": 1,
-      "std/net/tls_library.joss:__joss_ssl_session": 1,
-      "std/net/tls_library.joss:__joss_ssl_sni": 1,
-      "std/net/tls_library.joss:__joss_ssl_trust": 1,
-      "std/net/tls_library.joss:__joss_ssl_verify": 1,
       "std/sys/channel_events.posix.joss:__joss_channel_event_destroy": 1,
       "std/sys/channel_events.posix.joss:__joss_channel_event_new": 1,
       "std/sys/channel_events.posix.joss:__joss_channel_event_signal": 1,
@@ -720,10 +675,6 @@
       "std/sys/tcp_address.linux.joss:JossLinuxTCP_connectBytes": 2,
       "std/sys/timer.darwin.joss:__joss_timer_sleep": 1,
       "std/sys/timer.posix.joss:__joss_posix_timer_wait": 1,
-      "std/sys/tls_library.posix.joss:__joss_crypto_open": 2,
-      "std/sys/tls_library.posix.joss:__joss_ssl_open": 2,
-      "std/sys/tls_library.windows.joss:__joss_crypto_open": 2,
-      "std/sys/tls_library.windows.joss:__joss_ssl_open": 2,
       "std/sys/win32.joss:JossWin32_allocZeroed": 1,
       "std/sys/win32.joss:JossWin32_free": 1,
       "std/sys/win32.joss:JossWin32_pid": 1,
@@ -936,63 +887,6 @@
         }
       ]
     },
-    "extern:CertCloseStore": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_system_cert_store_close"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:CertCloseStore",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CertCloseStore"
-          ],
-          "abi": "win64",
-          "library": "crypt32.dll"
-        }
-      ]
-    },
-    "extern:CertEnumCertificatesInStore": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_system_cert_store_next"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:CertEnumCertificatesInStore",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CertEnumCertificatesInStore"
-          ],
-          "abi": "win64",
-          "library": "crypt32.dll"
-        }
-      ]
-    },
-    "extern:CertOpenSystemStoreA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_system_cert_store_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:CertOpenSystemStoreA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CertOpenSystemStoreA"
-          ],
-          "abi": "win64",
-          "library": "crypt32.dll"
-        }
-      ]
-    },
     "extern:CloseHandle": {
       "family": "extern",
       "status": "pending",
@@ -1134,26 +1028,6 @@
         }
       ]
     },
-    "extern:FreeLibrary": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_crypto_open",
-        "std/sys/tls_library.windows.joss:__joss_ssl_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:FreeLibrary",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "FreeLibrary"
-          ],
-          "abi": "win64",
-          "library": "KERNEL32.dll"
-        }
-      ]
-    },
     "extern:GetCurrentProcessId": {
       "family": "extern",
       "status": "pending",
@@ -1167,25 +1041,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "GetCurrentProcessId"
-          ],
-          "abi": "win64",
-          "library": "KERNEL32.dll"
-        }
-      ]
-    },
-    "extern:GetEnvironmentVariableA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_system_cert_store_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:GetEnvironmentVariableA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "GetEnvironmentVariableA"
           ],
           "abi": "win64",
           "library": "KERNEL32.dll"
@@ -1292,32 +1147,11 @@
         }
       ]
     },
-    "extern:GetProcAddress": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_ssl_address"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:GetProcAddress",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "GetProcAddress"
-          ],
-          "abi": "win64",
-          "library": "KERNEL32.dll"
-        }
-      ]
-    },
     "extern:GetProcessHeap": {
       "family": "extern",
       "status": "pending",
       "callers": [
         "std/sys/desktop.windows.joss:__joss_desktop_open",
-        "std/sys/tls_library.windows.joss:__joss_system_cert_scratch_alloc",
-        "std/sys/tls_library.windows.joss:__joss_system_cert_scratch_free",
         "std/sys/win32.joss:JossWin32_allocZeroed",
         "std/sys/win32.joss:JossWin32_free"
       ],
@@ -1475,7 +1309,6 @@
       "status": "pending",
       "callers": [
         "std/sys/desktop.windows.joss:__joss_desktop_open",
-        "std/sys/tls_library.windows.joss:__joss_system_cert_scratch_alloc",
         "std/sys/win32.joss:JossWin32_allocZeroed"
       ],
       "variants": [
@@ -1496,7 +1329,6 @@
       "status": "pending",
       "callers": [
         "std/sys/desktop.windows.joss:__joss_desktop_open",
-        "std/sys/tls_library.windows.joss:__joss_system_cert_scratch_free",
         "std/sys/win32.joss:JossWin32_free"
       ],
       "variants": [
@@ -1529,26 +1361,6 @@
           ],
           "abi": "win64",
           "library": "USER32.dll"
-        }
-      ]
-    },
-    "extern:LoadLibraryA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.windows.joss:__joss_crypto_open",
-        "std/sys/tls_library.windows.joss:__joss_ssl_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.windows.joss:LoadLibraryA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "LoadLibraryA"
-          ],
-          "abi": "win64",
-          "library": "KERNEL32.dll"
         }
       ]
     },
@@ -2027,7 +1839,6 @@
       "callers": [
         "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tls",
         "std/net/socket_object.joss:__joss_socket_bind_address",
         "std/net/socket_object.joss:__joss_socket_darwin_dial",
         "std/net/socket_object.joss:__joss_socket_enable_option",
@@ -2963,6 +2774,24 @@
         }
       ]
     },
+    "extern:__joss_socket_close_raw": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/net/socket_buffer.joss:__joss_view_close"
+      ],
+      "variants": [
+        {
+          "source": "std/net/socket_buffer.joss:__joss_socket_close_raw",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_socket_close_raw"
+          ],
+          "abi": "C"
+        }
+      ]
+    },
     "extern:__joss_socket_connect_once": {
       "family": "extern",
       "status": "pending",
@@ -3181,6 +3010,42 @@
         }
       ]
     },
+    "extern:__joss_socket_set_tls_id_raw": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/net/socket_buffer.joss:__joss_view_set_tls_id"
+      ],
+      "variants": [
+        {
+          "source": "std/net/socket_buffer.joss:__joss_socket_set_tls_id_raw",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_socket_set_tls_id_raw"
+          ],
+          "abi": "C"
+        }
+      ]
+    },
+    "extern:__joss_socket_tls_id_raw": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/net/socket_buffer.joss:__joss_view_tls_id"
+      ],
+      "variants": [
+        {
+          "source": "std/net/socket_buffer.joss:__joss_socket_tls_id_raw",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_socket_tls_id_raw"
+          ],
+          "abi": "C"
+        }
+      ]
+    },
     "extern:__joss_socket_wait_accept": {
       "family": "extern",
       "status": "pending",
@@ -3252,32 +3117,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "__joss_sqlite_invoke"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:__joss_ssl_invoke": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/tls_library.joss:__joss_ssl_context",
-        "std/net/tls_library.joss:__joss_ssl_fd",
-        "std/net/tls_library.joss:__joss_ssl_hostname",
-        "std/net/tls_library.joss:__joss_ssl_load_system_store",
-        "std/net/tls_library.joss:__joss_ssl_method",
-        "std/net/tls_library.joss:__joss_ssl_session",
-        "std/net/tls_library.joss:__joss_ssl_sni",
-        "std/net/tls_library.joss:__joss_ssl_trust",
-        "std/net/tls_library.joss:__joss_ssl_verify"
-      ],
-      "variants": [
-        {
-          "source": "std/net/tls_library.joss:__joss_ssl_invoke",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_ssl_invoke"
           ],
           "abi": "C"
         }
@@ -3839,11 +3678,11 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/net/socket_tls.windows.joss:__joss_socket_tls_ready"
+        "std/net/socket_events.windows.joss:__joss_win_socket_wait_ready"
       ],
       "variants": [
         {
-          "source": "std/net/socket_tls.windows.joss:__joss_win_wait_multiple",
+          "source": "std/net/socket_events.windows.joss:__joss_win_wait_multiple",
           "platform": "windows/any",
           "mode": "JIT+AOT",
           "labels": [
@@ -4022,65 +3861,6 @@
           ],
           "abi": "win64",
           "library": "ws2_32.dll"
-        }
-      ]
-    },
-    "extern:dlclose": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.posix.joss:__joss_crypto_open",
-        "std/sys/tls_library.posix.joss:__joss_ssl_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.posix.joss:dlclose",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "dlclose"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
-    "extern:dlopen": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.posix.joss:__joss_crypto_open",
-        "std/sys/tls_library.posix.joss:__joss_ssl_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.posix.joss:dlopen",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "dlopen"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
-    "extern:dlsym": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/tls_library.posix.joss:__joss_ssl_address"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/tls_library.posix.joss:dlsym",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "dlsym"
-          ],
-          "abi": "C",
-          "library": "c"
         }
       ]
     },
@@ -4440,24 +4220,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "fn___joss_socket_connect_wait"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:fn___joss_tls_step": {
-      "family": "extern",
-      "status": "partial",
-      "joss_owners": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_tls.joss:fn___joss_tls_step",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "fn___joss_tls_step"
           ],
           "abi": "C"
         }
@@ -6272,6 +6034,7 @@
         "std/auth/tls12_connection.joss:JossTLS12Connection_retain",
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_storePending",
+        "std/auth/x509_store.joss:JossX509Store_defaultStore",
         "std/database/mysql_native.joss:__joss_mysql_connect",
         "std/database/postgres_native.joss:__joss_pg_clear_parameters",
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
@@ -6282,6 +6045,9 @@
         "std/http/runtime_helpers.joss:__joss_rate_limit_check",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_webSocketPath",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_ensureHooks",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_register",
+        "std/net/socket_tls_pure.joss:__joss_native_Socket_tls",
         "std/system/cache.joss:JossCache_flush",
         "std/system/cache.joss:JossCache_forget",
         "std/system/cache.joss:JossCache_put",
@@ -6327,6 +6093,7 @@
         "std/auth/tls12_connection.joss:JossTLS12Connection_retain",
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_storePending",
+        "std/auth/x509_store.joss:JossX509Store_defaultStore",
         "std/database/mysql_native.joss:__joss_mysql_connect",
         "std/database/postgres_native.joss:__joss_pg_clear_parameters",
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
@@ -6337,6 +6104,9 @@
         "std/http/runtime_helpers.joss:__joss_rate_limit_check",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_webSocketPath",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_ensureHooks",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_register",
+        "std/net/socket_tls_pure.joss:__joss_native_Socket_tls",
         "std/system/cache.joss:JossCache_flush",
         "std/system/cache.joss:JossCache_forget",
         "std/system/cache.joss:JossCache_put",
@@ -6362,12 +6132,7 @@
       "callers": [
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
-        "std/net/tls_library.joss:__joss_ssl_context",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
-        "std/sys/tls_library.posix.joss:__joss_crypto_open",
-        "std/sys/tls_library.posix.joss:__joss_ssl_open",
-        "std/sys/tls_library.windows.joss:__joss_crypto_open",
-        "std/sys/tls_library.windows.joss:__joss_ssl_open",
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
@@ -6397,12 +6162,7 @@
       "callers": [
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
-        "std/net/tls_library.joss:__joss_ssl_context",
         "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
-        "std/sys/tls_library.posix.joss:__joss_crypto_open",
-        "std/sys/tls_library.posix.joss:__joss_ssl_open",
-        "std/sys/tls_library.windows.joss:__joss_crypto_open",
-        "std/sys/tls_library.windows.joss:__joss_ssl_open",
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
@@ -6499,42 +6259,6 @@
         }
       ]
     },
-    "extern:joss_socket_tls_read": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_socket_read_checked"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_socket_tls_read",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_socket_tls_read"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_socket_tls_send": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_socket_send_checked"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_socket_tls_send",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_socket_tls_send"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
     "extern:joss_socket_type_id": {
       "family": "extern",
       "status": "pending",
@@ -6570,8 +6294,6 @@
         "std/mem/word_format.joss:__joss_panic_report",
         "std/mem/word_format.joss:__joss_panic_text",
         "std/net/socket_object.joss:__joss_socket_class_id",
-        "std/net/tls_library.joss:__joss_ssl_hostname",
-        "std/net/tls_library.joss:__joss_ssl_sni",
         "std/sys/desktop.windows.joss:__joss_desktop_open",
         "std/sys/process_launch.posix.joss:__joss_process_start"
       ],
@@ -6871,7 +6593,6 @@
         "std/net/socket_events.windows.joss:__joss_worker_tcp_cancelled",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_update",
-        "std/net/socket_events.windows.joss:__joss_worker_tls",
         "std/sys/file_overlapped.windows.joss:__joss_file_win_register",
         "std/sys/io_async.darwin.joss:__joss_file_aio_active",
         "std/sys/process_events.windows.joss:__joss_process_wait_task",
@@ -6923,343 +6644,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "joss_timer_wait"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_bind": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_bind",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_bind"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_connect": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_connect",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_connect"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_context": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_context",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_context"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_error": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_error",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_error"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_fd": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_fd",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_fd"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_free": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_dispose_socket",
-        "std/net/socket_object.joss:__joss_tls_socket"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_free",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_free"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_free_context": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_dispose_socket"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_free_context",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_free_context"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_hostname": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_hostname",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_hostname"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_method": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_method",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_method"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_open": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_socket"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_open",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_open"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_session": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_session",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_session"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_shutdown": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_dispose_socket"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_shutdown",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_shutdown"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_sni": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_sni",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_sni"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_trust": {
-      "family": "extern",
-      "status": "pending",
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_trust",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_trust"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_try_connect": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_try_connect",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_try_connect"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_try_read": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_try_read",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_try_read"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_try_write": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_try_write",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_try_write"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_unload": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/net/socket_object.joss:__joss_close_tls_socket"
-      ],
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_unload",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_unload"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_tls_verify": {
-      "family": "extern",
-      "status": "pending",
-      "variants": [
-        {
-          "source": "std/net/socket_object.joss:joss_tls_verify",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_tls_verify"
           ],
           "abi": "C"
         }
@@ -13413,12 +12797,12 @@
       "family": "socket",
       "status": "partial",
       "joss_owners": [
-        "std/net/socket_object.joss:__joss_close_tls_socket"
+        "std/net/socket_object.joss:__joss_close_socket"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_close_tls_socket",
+          "source": "std/net/socket_object.joss:__joss_close_socket",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
@@ -13427,8 +12811,7 @@
           ],
           "references": [
             "__joss_dispose_socket",
-            "__joss_socket_address",
-            "joss_tls_unload"
+            "__joss_socket_address"
           ]
         }
       ]
@@ -13463,7 +12846,7 @@
       "family": "socket",
       "status": "partial",
       "callers": [
-        "std/auth/tls_pure_http.joss:__joss_http_request_tls_pure",
+        "std/auth/tls_pure_session.joss:JossPureTLSSession_dial",
         "std/http/client_host.joss:__joss_host_Http_request_impl",
         "std/net/socket_native.joss:__joss_tcp_connect_system"
       ],
@@ -13483,36 +12866,6 @@
           "references": [
             "__joss_socket_adopt_fd",
             "fn___joss_dial_fd"
-          ]
-        }
-      ]
-    },
-    "symbol:Socket_tls": {
-      "family": "socket",
-      "status": "partial",
-      "callers": [
-        "std/http/client_host.joss:__joss_host_Http_request_impl"
-      ],
-      "joss_owners": [
-        "std/net/socket_object.joss:__joss_tls_socket"
-      ],
-      "variants": [
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_tls_socket",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "Socket_tls",
-            "fn_Socket_tls"
-          ],
-          "references": [
-            "__joss_close_tls_socket",
-            "__joss_socket_address",
-            "__joss_tcp_socket",
-            "__joss_tls_handshake",
-            "joss_tls_free",
-            "joss_tls_open"
           ]
         }
       ]
@@ -13546,7 +12899,6 @@
       "callers": [
         "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tls",
         "std/net/socket_object.joss:__joss_socket_bind_address",
         "std/net/socket_object.joss:__joss_socket_darwin_dial",
         "std/net/socket_object.joss:__joss_socket_enable_option",
@@ -14084,30 +13436,24 @@
         }
       ]
     },
-    "symbol:__joss_close_tls_socket": {
+    "symbol:__joss_close_socket": {
       "family": "socket",
       "status": "partial",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_socket",
-        "symbol:Socket_tls",
-        "symbol:__joss_tls_socket"
-      ],
       "joss_owners": [
-        "std/net/socket_object.joss:__joss_close_tls_socket"
+        "std/net/socket_object.joss:__joss_close_socket"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_close_tls_socket",
+          "source": "std/net/socket_object.joss:__joss_close_socket",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
-            "__joss_close_tls_socket"
+            "__joss_close_socket"
           ],
           "references": [
             "__joss_dispose_socket",
-            "__joss_socket_address",
-            "joss_tls_unload"
+            "__joss_socket_address"
           ]
         }
       ]
@@ -14474,9 +13820,9 @@
       "status": "partial",
       "callers": [
         "std/net/socket_object.joss:__joss_close_socket",
-        "std/net/socket_object.joss:__joss_close_tls_socket",
         "symbol:Socket_close",
-        "symbol:__joss_close_tls_socket",
+        "symbol:__joss_close_socket",
+        "symbol:__joss_socket_close_raw",
         "symbol:close"
       ],
       "joss_owners": [
@@ -14492,10 +13838,7 @@
             "__joss_dispose_socket"
           ],
           "references": [
-            "joss_socket_release",
-            "joss_tls_free",
-            "joss_tls_free_context",
-            "joss_tls_shutdown"
+            "joss_socket_release"
           ]
         }
       ]
@@ -17978,16 +17321,19 @@
       "callers": [
         "std/net/socket_object.joss:__joss_accept_socket",
         "std/net/socket_object.joss:__joss_close_socket",
-        "std/net/socket_object.joss:__joss_close_tls_socket",
         "std/net/socket_object.joss:__joss_socket_io_address",
-        "std/net/socket_object.joss:__joss_tls_socket",
+        "std/net/socket_object.joss:__joss_socket_set_tls_id",
+        "std/net/socket_object.joss:__joss_socket_tls_id",
         "symbol:Socket_accept",
         "symbol:Socket_close",
-        "symbol:Socket_tls",
         "symbol:__joss_accept_socket",
-        "symbol:__joss_close_tls_socket",
+        "symbol:__joss_close_socket",
+        "symbol:__joss_socket_close_raw",
         "symbol:__joss_socket_io_address",
-        "symbol:__joss_tls_socket",
+        "symbol:__joss_socket_set_tls_id",
+        "symbol:__joss_socket_set_tls_id_raw",
+        "symbol:__joss_socket_tls_id",
+        "symbol:__joss_socket_tls_id_raw",
         "symbol:close"
       ],
       "joss_owners": [
@@ -18063,6 +17409,31 @@
             "__joss_active_arena",
             "__joss_gc_alloc",
             "__joss_managed_alloc"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_socket_close_raw": {
+      "family": "socket",
+      "status": "partial",
+      "callers": [
+        "std/net/socket_buffer.joss:__joss_view_close"
+      ],
+      "joss_owners": [
+        "std/net/socket_object.joss:__joss_close_socket"
+      ],
+      "variants": [
+        {
+          "binding": "runtime",
+          "source": "std/net/socket_object.joss:__joss_close_socket",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_socket_close_raw"
+          ],
+          "references": [
+            "__joss_dispose_socket",
+            "__joss_socket_address"
           ]
         }
       ]
@@ -18278,14 +17649,12 @@
         "std/net/socket_accept.joss:__joss_socket_accept_wait",
         "std/net/socket_accept.joss:__joss_socket_mode",
         "std/net/socket_connect.joss:__joss_socket_connect_wait",
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
         "std/sys/socket_io.darwin.joss:__joss_darwin_send_once",
         "symbol:__joss_darwin_send_once",
         "symbol:__joss_socket_accept_wait",
         "symbol:__joss_socket_connect_wait",
         "symbol:__joss_socket_mode",
-        "symbol:__joss_socket_send_once",
-        "symbol:__joss_socket_tls_wait"
+        "symbol:__joss_socket_send_once"
       ],
       "joss_owners": [
         "std/net/socket_accept.joss:__joss_socket_flags"
@@ -18376,13 +17745,11 @@
       "callers": [
         "std/net/socket_accept.joss:__joss_socket_accept_wait",
         "std/net/socket_connect.joss:__joss_socket_connect_wait",
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
         "std/sys/socket_io.darwin.joss:__joss_darwin_send_once",
         "symbol:__joss_darwin_send_once",
         "symbol:__joss_socket_accept_wait",
         "symbol:__joss_socket_connect_wait",
-        "symbol:__joss_socket_send_once",
-        "symbol:__joss_socket_tls_wait"
+        "symbol:__joss_socket_send_once"
       ],
       "joss_owners": [
         "std/net/socket_accept.joss:__joss_socket_mode"
@@ -18501,11 +17868,9 @@
       "callers": [
         "std/net/socket_accept.joss:__joss_socket_accept_wait",
         "std/net/socket_connect.joss:__joss_socket_connect_wait",
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
         "std/net/socket_transfer.joss:__joss_socket_transfer",
         "symbol:__joss_socket_accept_wait",
         "symbol:__joss_socket_connect_wait",
-        "symbol:__joss_socket_tls_ready",
         "symbol:__joss_socket_transfer"
       ],
       "joss_owners": [
@@ -18579,8 +17944,7 @@
           ],
           "references": [
             "__joss_socket_io_address",
-            "joss_socket_read_platform",
-            "joss_socket_tls_read"
+            "joss_socket_read_platform"
           ]
         }
       ]
@@ -18605,8 +17969,7 @@
           ],
           "references": [
             "__joss_socket_io_address",
-            "joss_socket_read_platform",
-            "joss_socket_tls_read"
+            "joss_socket_read_platform"
           ]
         }
       ]
@@ -18723,8 +18086,7 @@
           ],
           "references": [
             "__joss_socket_io_address",
-            "joss_socket_send_platform",
-            "joss_socket_tls_send"
+            "joss_socket_send_platform"
           ]
         }
       ]
@@ -18795,7 +18157,7 @@
       "status": "partial",
       "callers": [
         "std/net/socket_native.joss:__joss_native_Socket_send",
-        "std/net/socket_native.joss:__joss_tcp_write"
+        "std/net/socket_native.joss:__joss_tcp_write_plain"
       ],
       "joss_owners": [
         "std/net/socket_object.joss:__joss_socket_send_checked"
@@ -18811,281 +18173,97 @@
           ],
           "references": [
             "__joss_socket_io_address",
-            "joss_socket_send_platform",
-            "joss_socket_tls_send"
+            "joss_socket_send_platform"
           ]
         }
       ]
     },
-    "symbol:__joss_socket_tls_ready": {
+    "symbol:__joss_socket_set_tls_id": {
       "family": "socket",
       "status": "partial",
-      "callers": [
-        "std/net/socket_events.windows.joss:__joss_win_socket_perform",
-        "std/net/socket_tls.joss:__joss_socket_tls_retry",
-        "symbol:__joss_socket_tls_retry"
-      ],
       "joss_owners": [
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
-        "std/net/socket_tls.windows.joss:__joss_socket_tls_ready"
+        "std/net/socket_object.joss:__joss_socket_set_tls_id"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
-          "platform": "darwin/amd64",
+          "source": "std/net/socket_object.joss:__joss_socket_set_tls_id",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
-            "__joss_socket_tls_ready"
+            "__joss_socket_set_tls_id"
           ],
           "references": [
-            "__joss_socket_poll"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
-          "platform": "darwin/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_ready"
-          ],
-          "references": [
-            "__joss_socket_poll"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
-          "platform": "linux/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_ready"
-          ],
-          "references": [
-            "__joss_socket_poll"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_ready",
-          "platform": "linux/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_ready"
-          ],
-          "references": [
-            "__joss_socket_poll"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.windows.joss:__joss_socket_tls_ready",
-          "platform": "windows/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_ready"
-          ],
-          "references": [
-            "__joss_win_wait_multiple"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.windows.joss:__joss_socket_tls_ready",
-          "platform": "windows/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_ready"
-          ],
-          "references": [
-            "__joss_win_wait_multiple"
+            "__joss_socket_address"
           ]
         }
       ]
     },
-    "symbol:__joss_socket_tls_retry": {
+    "symbol:__joss_socket_set_tls_id_raw": {
       "family": "socket",
       "status": "partial",
       "callers": [
-        "std/net/socket_events.windows.joss:__joss_worker_tls",
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-        "std/net/socket_tls.windows.joss:__joss_socket_tls_wait",
-        "symbol:__joss_socket_tls_wait"
+        "std/net/socket_buffer.joss:__joss_view_set_tls_id"
       ],
       "joss_owners": [
-        "std/net/socket_tls.joss:__joss_socket_tls_retry"
+        "std/net/socket_object.joss:__joss_socket_set_tls_id"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "darwin/amd64",
+          "source": "std/net/socket_object.joss:__joss_socket_set_tls_id",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
-            "__joss_socket_tls_retry"
+            "__joss_socket_set_tls_id_raw"
           ],
           "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "darwin/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_retry"
-          ],
-          "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "linux/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_retry"
-          ],
-          "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "linux/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_retry"
-          ],
-          "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "windows/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_retry"
-          ],
-          "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.joss:__joss_socket_tls_retry",
-          "platform": "windows/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_retry"
-          ],
-          "references": [
-            "__joss_socket_tls_ready",
-            "fn___joss_tls_step"
+            "__joss_socket_address"
           ]
         }
       ]
     },
-    "symbol:__joss_socket_tls_wait": {
+    "symbol:__joss_socket_tls_id": {
       "family": "socket",
       "status": "partial",
-      "callers": [
-        "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch"
-      ],
       "joss_owners": [
-        "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-        "std/net/socket_tls.windows.joss:__joss_socket_tls_wait"
+        "std/net/socket_object.joss:__joss_socket_tls_id"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-          "platform": "darwin/amd64",
+          "source": "std/net/socket_object.joss:__joss_socket_tls_id",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
-            "__joss_socket_tls_wait"
+            "__joss_socket_tls_id"
           ],
           "references": [
-            "__joss_socket_flags",
-            "__joss_socket_mode",
-            "__joss_socket_tls_retry"
+            "__joss_socket_address"
           ]
-        },
+        }
+      ]
+    },
+    "symbol:__joss_socket_tls_id_raw": {
+      "family": "socket",
+      "status": "partial",
+      "callers": [
+        "std/net/socket_buffer.joss:__joss_view_tls_id"
+      ],
+      "joss_owners": [
+        "std/net/socket_object.joss:__joss_socket_tls_id"
+      ],
+      "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-          "platform": "darwin/arm64",
+          "source": "std/net/socket_object.joss:__joss_socket_tls_id",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
-            "__joss_socket_tls_wait"
+            "__joss_socket_tls_id_raw"
           ],
           "references": [
-            "__joss_socket_flags",
-            "__joss_socket_mode",
-            "__joss_socket_tls_retry"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-          "platform": "linux/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_wait"
-          ],
-          "references": [
-            "__joss_socket_flags",
-            "__joss_socket_mode",
-            "__joss_socket_tls_retry"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.posix.joss:__joss_socket_tls_wait",
-          "platform": "linux/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_wait"
-          ],
-          "references": [
-            "__joss_socket_flags",
-            "__joss_socket_mode",
-            "__joss_socket_tls_retry"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.windows.joss:__joss_socket_tls_wait",
-          "platform": "windows/amd64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_wait"
-          ],
-          "references": [
-            "__joss_socket_tls_retry"
-          ]
-        },
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_tls.windows.joss:__joss_socket_tls_wait",
-          "platform": "windows/arm64",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_socket_tls_wait"
-          ],
-          "references": [
-            "__joss_socket_tls_retry"
+            "__joss_socket_address"
           ]
         }
       ]
@@ -19163,8 +18341,7 @@
       "status": "partial",
       "callers": [
         "std/net/socket_events.windows.joss:__joss_win_socket_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tls"
+        "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch"
       ],
       "joss_owners": [
         "std/net/socket_events.posix.joss:__joss_socket_unwatch"
@@ -19229,8 +18406,7 @@
       "status": "partial",
       "callers": [
         "std/net/socket_events.windows.joss:__joss_win_socket_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
-        "std/net/socket_events.windows.joss:__joss_worker_tls"
+        "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch"
       ],
       "joss_owners": [
         "std/net/socket_events.posix.joss:__joss_socket_watch"
@@ -19301,11 +18477,6 @@
     "symbol:__joss_tcp_socket": {
       "family": "socket",
       "status": "partial",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_socket",
-        "symbol:Socket_tls",
-        "symbol:__joss_tls_socket"
-      ],
       "joss_owners": [
         "std/net/socket_object.joss:__joss_tcp_socket"
       ],
@@ -19446,92 +18617,6 @@
         }
       ]
     },
-    "symbol:__joss_tls_handshake": {
-      "family": "socket",
-      "status": "partial",
-      "callers": [
-        "std/net/socket_object.joss:__joss_tls_socket",
-        "symbol:Socket_tls",
-        "symbol:__joss_tls_socket"
-      ],
-      "joss_owners": [
-        "std/net/socket_object.joss:__joss_tls_handshake"
-      ],
-      "variants": [
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_tls_handshake",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_tls_handshake"
-          ],
-          "references": [
-            "joss_tls_bind",
-            "joss_tls_connect",
-            "joss_tls_context",
-            "joss_tls_fd",
-            "joss_tls_hostname",
-            "joss_tls_method",
-            "joss_tls_session",
-            "joss_tls_sni"
-          ]
-        }
-      ]
-    },
-    "symbol:__joss_tls_socket": {
-      "family": "socket",
-      "status": "partial",
-      "joss_owners": [
-        "std/net/socket_object.joss:__joss_tls_socket"
-      ],
-      "variants": [
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_tls_socket",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_tls_socket"
-          ],
-          "references": [
-            "__joss_close_tls_socket",
-            "__joss_socket_address",
-            "__joss_tcp_socket",
-            "__joss_tls_handshake",
-            "joss_tls_free",
-            "joss_tls_open"
-          ]
-        }
-      ]
-    },
-    "symbol:__joss_tls_step": {
-      "family": "socket",
-      "status": "partial",
-      "callers": [
-        "symbol:__joss_socket_tls_retry"
-      ],
-      "joss_owners": [
-        "std/net/socket_object.joss:__joss_tls_step"
-      ],
-      "variants": [
-        {
-          "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_tls_step",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_tls_step"
-          ],
-          "references": [
-            "joss_tls_error",
-            "joss_tls_try_connect",
-            "joss_tls_try_read",
-            "joss_tls_try_write"
-          ]
-        }
-      ]
-    },
     "symbol:__joss_utf8_length": {
       "family": "system",
       "status": "partial",
@@ -19632,7 +18717,7 @@
         "ir:Lowerer.ensureBoolCond",
         "std/auth/crypto_host.joss:__joss_base64url_decode_str",
         "std/auth/tls_pure_http.joss:__joss_http_request_tls_pure",
-        "std/auth/tls_pure_http.joss:__joss_tls_pure_string_to_bytes",
+        "std/auth/tls_pure_session.joss:JossPureTLSSession_writeString",
         "std/collections/extrema.joss:__joss_extreme_less",
         "std/compiler/native/host/bridge.joss:NativeWireBuffer_fromString",
         "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex",
@@ -19647,6 +18732,7 @@
         "std/net/socket_native.joss:JossTCPBufferedReader_fill",
         "std/net/socket_native.joss:__joss_native_Socket_send",
         "std/net/socket_native.joss:__joss_tcp_write",
+        "std/net/socket_native.joss:__joss_tcp_write_plain",
         "std/storage/storage.joss:OCIStorage_putObject",
         "std/strings/binary_codecs.joss:__joss_builtin_base64_encode",
         "std/strings/binary_codecs.joss:__joss_builtin_rawurlencode",
@@ -20106,6 +19192,8 @@
         "std/http/session_host.joss:JossHTTPContext_input",
         "std/mem/index_present.joss:__joss_index_present",
         "std/mem/value_semantics.joss:__joss_builtin_strict_equal",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_get",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_take",
         "std/system/environment.joss:JossEnvironment_lookup"
       ],
       "joss_owners": [
@@ -20276,12 +19364,12 @@
         "std/system/generator.joss:JossGenerator_produce"
       ],
       "joss_owners": [
-        "std/net/socket_object.joss:__joss_close_tls_socket"
+        "std/net/socket_object.joss:__joss_close_socket"
       ],
       "variants": [
         {
           "binding": "runtime",
-          "source": "std/net/socket_object.joss:__joss_close_tls_socket",
+          "source": "std/net/socket_object.joss:__joss_close_socket",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
@@ -20289,8 +19377,7 @@
           ],
           "references": [
             "__joss_dispose_socket",
-            "__joss_socket_address",
-            "joss_tls_unload"
+            "__joss_socket_address"
           ]
         }
       ]
@@ -20311,6 +19398,7 @@
         "std/auth/aes128_gcm.joss:JossAESGCM_hash",
         "std/auth/aes128_gcm.joss:JossAESGCM_open",
         "std/auth/aes128_gcm.joss:JossAESGCM_tag",
+        "std/auth/ca_bundle_embedded.joss:__joss_embedded_ca_append",
         "std/auth/chacha20.joss:JossChaCha20_apply",
         "std/auth/chacha20_poly1305.joss:JossChaCha20Poly1305_appendPadded",
         "std/auth/chacha20_poly1305.joss:JossChaCha20Poly1305_open",
@@ -20334,7 +19422,10 @@
         "std/auth/hkdf.joss:JossHKDF_expand",
         "std/auth/hkdf.joss:JossHKDF_expandTLS13Label",
         "std/auth/p256.joss:JossP256_decode",
+        "std/auth/p256.joss:JossP256_scalarReduce",
+        "std/auth/p256.joss:JossP256_validBytes",
         "std/auth/p256.joss:JossP256_validScalar",
+        "std/auth/p256.joss:JossP256_verifyECDSASHA256",
         "std/auth/p256_field.joss:JossP256Field_decode",
         "std/auth/poly1305.joss:JossPoly1305_tag",
         "std/auth/random.joss:__joss_builtin_rand",
@@ -20359,16 +19450,25 @@
         "std/auth/rsa_public.joss:JossRsaPublic_encryptEncoded",
         "std/auth/rsa_public.joss:JossRsaPublic_mgf1Sha1",
         "std/auth/rsa_public.joss:JossRsaPublic_mgf1Sha256",
+        "std/auth/rsa_public.joss:JossRsaPublic_montAdd",
+        "std/auth/rsa_public.joss:JossRsaPublic_montMul",
+        "std/auth/rsa_public.joss:JossRsaPublic_montNormalize",
+        "std/auth/rsa_public.joss:JossRsaPublic_montR2",
         "std/auth/rsa_public.joss:JossRsaPublic_oaepEncodeSha1WithSeed",
         "std/auth/rsa_public.joss:JossRsaPublic_randomSeed",
         "std/auth/rsa_public.joss:JossRsaPublic_recoverSignature",
-        "std/auth/rsa_public.joss:JossRsaPublic_rsa2048Modulus",
+        "std/auth/rsa_public.joss:JossRsaPublic_rsaBytes",
+        "std/auth/rsa_public.joss:JossRsaPublic_rsaLimbs",
+        "std/auth/rsa_public.joss:JossRsaPublic_rsaModulus",
         "std/auth/rsa_public.joss:JossRsaPublic_rsaPublicExponent",
         "std/auth/rsa_public.joss:JossRsaPublic_verifyPKCS1SHA256",
         "std/auth/rsa_public.joss:JossRsaPublic_verifyPSSSHA256",
         "std/auth/tls12_connection.joss:JossTLS12Connection_message",
         "std/auth/tls12_connection.joss:JossTLS12Connection_negotiate",
         "std/auth/tls12_connection.joss:JossTLS12Connection_read",
+        "std/auth/tls12_connection.joss:JossTLS12Connection_readApplication",
+        "std/auth/tls12_connection.joss:JossTLS12Connection_readAtMost",
+        "std/auth/tls12_connection.joss:JossTLS12Connection_readAvailable",
         "std/auth/tls12_connection.joss:JossTLS12Connection_write",
         "std/auth/tls12_handshake.joss:JossTLS12Handshake_certificates",
         "std/auth/tls12_handshake.joss:JossTLS12Handshake_clientHello",
@@ -20391,11 +19491,12 @@
         "std/auth/tls12_socket.joss:JossTLS12Socket_writeTCP",
         "std/auth/tls13_connection.joss:JossTLS13Connection_read",
         "std/auth/tls13_connection.joss:JossTLS13Connection_readApplication",
+        "std/auth/tls13_connection.joss:JossTLS13Connection_readAtMost",
         "std/auth/tls13_connection.joss:JossTLS13Connection_readAvailable",
         "std/auth/tls13_connection.joss:JossTLS13Connection_write",
         "std/auth/tls13_handshake.joss:JossTLS13Handshake_certificates",
         "std/auth/tls13_hello.joss:JossTLS13Hello_client",
-        "std/auth/tls13_hello.joss:JossTLS13Hello_serverShare",
+        "std/auth/tls13_hello.joss:JossTLS13Hello_serverHello",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_Init",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_finished",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_traffic",
@@ -20408,18 +19509,24 @@
         "std/auth/tls13_socket.joss:JossTLS13Socket_readServerHello",
         "std/auth/tls13_socket.joss:JossTLS13Socket_writeAll",
         "std/auth/tls_pure_http.joss:__joss_http_request_tls_pure",
+        "std/auth/tls_pure_session.joss:JossPureTLSSession_readAvailableString",
+        "std/auth/tls_pure_session.joss:JossPureTLSSession_writeBytes",
         "std/auth/x25519.joss:JossX25519_sharedSecret",
-        "std/auth/x25519.joss:JossX25519_zeros",
         "std/auth/x509_anchor.joss:JossX509Anchor_decode",
+        "std/auth/x509_ecdsa.joss:JossX509ECDSA_bytesToJossBytes",
+        "std/auth/x509_ecdsa.joss:JossX509ECDSA_parseSignature",
+        "std/auth/x509_ecdsa.joss:JossX509ECDSA_requireOID",
         "std/auth/x509_identity.joss:JossX509Identity_matches",
         "std/auth/x509_identity.joss:JossX509Identity_matchesAddress",
         "std/auth/x509_identity.joss:JossX509Identity_serverName",
         "std/auth/x509_identity.joss:JossX509Identity_validDNS",
         "std/auth/x509_rsa.joss:JossX509RSA_Init",
-        "std/auth/x509_rsa.joss:JossX509RSA_requireOID",
+        "std/auth/x509_rsa.joss:JossX509RSA_matchesOID",
         "std/auth/x509_rsa.joss:JossX509RSA_sameBytes",
         "std/auth/x509_rsa.joss:JossX509RSA_verifyServerChain",
+        "std/auth/x509_rsa.joss:JossX509RSA_verifySignature",
         "std/auth/x509_rsa.joss:JossX509RSA_verifyTLSCertificateVerify",
+        "std/auth/x509_store.joss:JossX509Store_candidateMatchesAnchor",
         "std/auth/x509_store.joss:JossX509Store_count",
         "std/auth/x509_store.joss:JossX509Store_findMatching",
         "std/auth/x509_store.joss:JossX509Store_loadSystemBundle",
@@ -22535,7 +21642,9 @@
         "std/auth/tls13_connection.joss:JossTLS13Connection_receiveHandshake",
         "std/auth/tls13_socket.joss:JossTLS13Socket_readServerHello",
         "std/auth/tls_pure_http.joss:__joss_http_request_tls_pure",
+        "std/auth/tls_pure_session.joss:JossPureTLSSession_dial",
         "std/auth/x509_extensions.joss:JossX509Extensions_oid",
+        "std/auth/x509_store.joss:JossX509Store_defaultStore",
         "std/auth/x509_store.joss:JossX509Store_loadSystemBundle",
         "std/auth/x509_store.joss:JossX509Store_verifyServerChain",
         "std/cli/tester.joss:JossTestRunner_runSuite",
@@ -22813,6 +21922,10 @@
         "std/mem/value_semantics.joss:__joss_builtin_strict_equal",
         "std/net/socket_native.joss:__joss_tcp_connect_system",
         "std/net/socket_native.joss:__joss_tcp_read_bytes",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_get",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_register",
+        "std/net/socket_tls_pure.joss:JossPureTLSRegistry_take",
+        "std/net/socket_tls_pure.joss:__joss_native_Socket_tls",
         "std/storage/storage.joss:OCIStorage_deleteObject",
         "std/storage/storage.joss:OCIStorage_getObject",
         "std/storage/storage.joss:OCIStorage_putObject",

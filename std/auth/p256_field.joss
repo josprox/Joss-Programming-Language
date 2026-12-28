@@ -14,11 +14,11 @@ public class JossP256Field {
     }
 
     public static func select(array<int> $left, array<int> $right, int $mask): array<int> {
-        array<int> $result = []
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $i = 0
         while ($i < 16) {
             int $difference = __joss_bit_xor($left[$i], $right[$i])
-            $result[] = __joss_bit_xor($left[$i], __joss_bit_and($difference, $mask))
+            $result[$i] = __joss_bit_xor($left[$i], __joss_bit_and($difference, $mask))
             $i++
         }
         return $result
@@ -34,41 +34,44 @@ public class JossP256Field {
         return ($any - 1) >> 16
     }
 
-    private static func reduce(array<int> $a, int $carry): array<int> {
-        array<int> $modulus = JossP256Field::$prime
-        array<int> $difference = []
-        int $borrow = 0
-        int $i = 0
-        while ($i < 16) {
-            int $value = $a[$i] - $modulus[$i] + $borrow
-            $difference[] = __joss_bit_and($value, 65535)
-            $borrow = $value >> 16
-            $i++
-        }
-        return self::select($difference, $a, $carry + $borrow)
-    }
-
     public static func add(array<int> $a, array<int> $b): array<int> {
-        array<int> $result = []
+        array<int> $rOne = JossP256Field::$montgomeryOne
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $carry = 0
         int $i = 0
         while ($i < 16) {
             int $value = $a[$i] + $b[$i] + $carry
-            $result[] = __joss_bit_and($value, 65535)
+            $result[$i] = __joss_bit_and($value, 65535)
             $carry = $value >> 16
             $i++
         }
-        return self::reduce($result, $carry)
+        // $montgomeryOne equals 2^256 - p; for 0 <= x < 2p, x >= p iff x + (2^256 - p) >= 2^256.
+        int $addCarry = 0
+        $i = 0
+        while ($i < 16) {
+            $addCarry = ($result[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 16) {
+            int $value = $result[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $result[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+        return $result
     }
 
     public static func subtract(array<int> $a, array<int> $b): array<int> {
         array<int> $modulus = JossP256Field::$prime
-        array<int> $result = []
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $borrow = 0
         int $i = 0
         while ($i < 16) {
             int $value = $a[$i] - $b[$i] + $borrow
-            $result[] = __joss_bit_and($value, 65535)
+            $result[$i] = __joss_bit_and($value, 65535)
             $borrow = $value >> 16
             $i++
         }
@@ -84,55 +87,118 @@ public class JossP256Field {
     }
 
     public static func multiply(array<int> $a, array<int> $b): array<int> {
-        array<int> $modulus = JossP256Field::$prime
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        array<int> $rOne = JossP256Field::$montgomeryOne
+        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        // Max unnormalized limb sum is 16 * 65535^2 (~6.87e10), well within signed 64-bit int.
         int $i = 0
         while ($i < 16) {
-            int $carry = 0
+            int $ai = $a[$i]
             int $j = 0
             while ($j < 16) {
                 int $index = $i + $j
-                int $value = $product[$index] + $a[$i] * $b[$j] + $carry
-                $product[$index] = __joss_bit_and($value, 65535)
-                $carry = $value >> 16
+                $product[$index] = $product[$index] + $ai * $b[$j]
                 $j++
             }
-            $product[$i + 16] = $carry
             $i++
         }
-        // -p[0]^-1 mod 2^16 is one for P-256.
+        // Specialized P-256 Montgomery reduction:
+        // p = 2^256 - 2^224 + 2^192 + 2^96 - 1, and -p[0]^-1 mod 2^16 = 1.
+        // Adding factor * p cancels limb i and updates limbs i+6, i+12, i+14, i+16.
         $i = 0
         while ($i < 16) {
-            int $factor = $product[$i]
-            int $carry = 0
-            int $j = 0
-            while ($j < 16) {
-                int $index = $i + $j
-                int $value = $product[$index] + $factor * $modulus[$j] + $carry
-                $product[$index] = __joss_bit_and($value, 65535)
-                $carry = $value >> 16
-                $j++
-            }
-            int $index = $i + 16
-            while ($index < 33) {
-                int $value = $product[$index] + $carry
-                $product[$index] = __joss_bit_and($value, 65535)
-                $carry = $value >> 16
-                $index++
-            }
+            int $v = $product[$i]
+            int $factor = __joss_bit_and($v, 65535)
+            $product[$i + 1] = $product[$i + 1] + ($v >> 16)
+            $product[$i + 6] = $product[$i + 6] + $factor
+            $product[$i + 12] = $product[$i + 12] + $factor
+            $product[$i + 14] = $product[$i + 14] - $factor
+            $product[$i + 16] = $product[$i + 16] + $factor
             $i++
         }
-        array<int> $result = []
-        $i = 16
-        while ($i < 32) {
-            $result[] = $product[$i]
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        int $carry = 0
+        $i = 0
+        while ($i < 16) {
+            int $value = $product[$i + 16] + $carry
+            $result[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
             $i++
         }
-        return self::reduce($result, $product[32])
+        // Branchless in-place subtraction of p via addition of 2^256 - p ($montgomeryOne).
+        int $addCarry = 0
+        $i = 0
+        while ($i < 16) {
+            $addCarry = ($result[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 16) {
+            int $value = $result[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $result[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+        return $result
     }
 
     public static func square(array<int> $a): array<int> {
-        return self::multiply($a, $a)
+        array<int> $rOne = JossP256Field::$montgomeryOne
+        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        // Symmetric schoolbook squaring: 16 diagonals + 120 doubled off-diagonals.
+        int $i = 0
+        while ($i < 16) {
+            int $ai = $a[$i]
+            int $diag = $i + $i
+            $product[$diag] = $product[$diag] + $ai * $ai
+            int $twoAi = $ai + $ai
+            int $j = $i + 1
+            while ($j < 16) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $twoAi * $a[$j]
+                $j++
+            }
+            $i++
+        }
+        // Specialized P-256 Montgomery reduction: p = 2^256 - 2^224 + 2^192 + 2^96 - 1.
+        $i = 0
+        while ($i < 16) {
+            int $v = $product[$i]
+            int $factor = __joss_bit_and($v, 65535)
+            $product[$i + 1] = $product[$i + 1] + ($v >> 16)
+            $product[$i + 6] = $product[$i + 6] + $factor
+            $product[$i + 12] = $product[$i + 12] + $factor
+            $product[$i + 14] = $product[$i + 14] - $factor
+            $product[$i + 16] = $product[$i + 16] + $factor
+            $i++
+        }
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        int $carry = 0
+        $i = 0
+        while ($i < 16) {
+            int $value = $product[$i + 16] + $carry
+            $result[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
+            $i++
+        }
+        // Branchless in-place subtraction of p via addition of 2^256 - p ($montgomeryOne).
+        int $addCarry = 0
+        $i = 0
+        while ($i < 16) {
+            $addCarry = ($result[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 16) {
+            int $value = $result[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $result[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+        return $result
     }
 
     public static func inverse(array<int> $a): array<int> {
@@ -155,18 +221,20 @@ public class JossP256Field {
         guard ($offset >= 0 && count($bytes) - $offset >= 32) : {
             throw "Truncated P-256 field element"
         }
-        array<int> $normal = []
+        array<int> $normal = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $i = $offset + 30
+        int $j = 0
         int $borrow = 0
-        while ($i >= $offset) {
+        while ($j < 16) {
             int $high = $bytes[$i]
             int $low = $bytes[$i + 1]
             guard ($high >= 0 && $high <= 255 && $low >= 0 && $low <= 255) : {
                 throw "Invalid P-256 coordinate byte"
             }
             int $limb = ($high << 8) + $low
-            $borrow = ($limb - $modulus[count($normal)] + $borrow) >> 16
-            $normal[] = $limb
+            $borrow = ($limb - $modulus[$j] + $borrow) >> 16
+            $normal[$j] = $limb
+            $j++
             $i -= 2
         }
         guard ($borrow == - 1) : {
@@ -177,11 +245,13 @@ public class JossP256Field {
 
     public static func encode(array<int> $a): array<int> {
         array<int> $normal = self::multiply($a, JossP256Field::$normalOne)
-        array<int> $result = []
+        array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $i = 15
+        int $j = 0
         while ($i >= 0) {
-            $result[] = $normal[$i] >> 8
-            $result[] = __joss_bit_and($normal[$i], 255)
+            $result[$j] = $normal[$i] >> 8
+            $result[$j + 1] = __joss_bit_and($normal[$i], 255)
+            $j += 2
             $i--
         }
         return $result

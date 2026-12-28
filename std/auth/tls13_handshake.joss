@@ -44,6 +44,8 @@ public class JossTLS13Messages {
     }
 }
 
+public record JossTLS13CertVerify(int $scheme, array<int> $signature)
+
 public class JossTLS13Handshake {
     public static func readU24(JossBytes $bytes, int $offset): int {
         return ($bytes->readU8($offset) << 16) + $bytes->readU16BE($offset + 1)
@@ -57,6 +59,7 @@ public class JossTLS13Handshake {
         int $offset = 6
         bool $sni = false
         bool $groups = false
+        bool $alpn = false
         while ($offset < $total) {
             guard ($total - $offset >= 4) : {
                 throw "Truncated TLS EncryptedExtensions entry"
@@ -72,6 +75,12 @@ public class JossTLS13Handshake {
                     throw "Invalid TLS server_name acknowledgement"
                 }
                 $sni = true
+            }
+            : ($type == 16) ? {
+                guard (!$alpn && $length >= 4 && $message->readU16BE($offset) == $length - 2 && $message->readU8($offset + 2) >= 1 && $length == 3 + $message->readU8($offset + 2)) : {
+                    throw "Invalid TLS ALPN extension"
+                }
+                $alpn = true
             } : {
                 guard ($type == 10 && !$groups && $length >= 4 && $length % 2 == 0 && $message->readU16BE($offset) == $length - 2) : {
                     throw "Unexpected TLS EncryptedExtensions entry"
@@ -138,11 +147,21 @@ public class JossTLS13Handshake {
         return $certificates
     }
 
-    public static func verifyCertificate(JossBytes $message, JossX509RSA $leaf, array<int> $hash): void {
-        guard ($message->len() == 264 && $message->readU16BE(4) == 2052 && $message->readU16BE(6) == 256) : {
+    public static func parseCertificateVerify(JossBytes $message): JossTLS13CertVerify {
+        guard ($message->len() >= 8) : {
+            throw "Truncated TLS CertificateVerify message"
+        }
+        int $scheme = $message->readU16BE(4)
+        int $sigLen = $message->readU16BE(6)
+        guard ($message->len() == 8 + $sigLen && $sigLen > 0 && ($scheme == 2052 || $scheme == 1027)) : {
             throw "Unsupported TLS CertificateVerify signature scheme"
         }
-        guard ($leaf->verifyTLSCertificateVerify($hash, $message->slice(8, 256)->data)) : {
+        return new JossTLS13CertVerify($scheme, $message->slice(8, $sigLen)->data)
+    }
+
+    public static func verifyCertificate(JossBytes $message, JossX509RSA $leaf, array<int> $hash): void {
+        JossTLS13CertVerify $certVerify = self::parseCertificateVerify($message)
+        guard ($leaf->verifyTLSCertificateVerify($hash, $certVerify->signature, $certVerify->scheme)) : {
             throw "Invalid TLS CertificateVerify signature"
         }
     }

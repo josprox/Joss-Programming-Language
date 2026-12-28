@@ -19,13 +19,13 @@ func TestWindowsTCPEventLifetime(t *testing.T) {
 		t.Fatal("missing Windows socket policy")
 	}
 	source := strings.NewReplacer(
+		"__joss_win_socket_wait_ready(", "probe_ready(",
 		"__joss_win_socket_", "probe_",
 		"__joss_socket_watch(", "probe_watch(",
 		"__joss_socket_unwatch(", "probe_unwatch(",
 		"__joss_socket_wait_read(", "probe_sync_read(",
 		"__joss_wait_windows_read(", "probe_wait_read(",
 		"check_cancellation()", "probe_cancel()",
-		"__joss_socket_tls_ready(", "probe_ready(",
 		"__joss_socket_wait_accept(", "probe_sync_accept(",
 		"__joss_win_CreateEventW(", "probe_create(",
 		"CloseHandle(", "probe_release(",
@@ -101,7 +101,7 @@ private func probe_option(int $fd, int $level, int $name, int $value, int $lengt
 }
 private func probe_error(): int { return Events::$scenario == 13 ? 10061 : 10035 }
 private func probe_reset(int $handle): int { return Events::$scenario == 12 ? 0 : 1 }
-private func probe_ready(int $fd, int $handles, int $flags): int {
+private func probe_ready(int $handles): int {
     Events::$waits = Events::$waits + 1
     guard (Events::$waits == 1) : { throw "unexpected retry" }
     return Events::$scenario == 7 || Events::$scenario == 8 || Events::$scenario == 15 ? 0 : 1
@@ -178,28 +178,6 @@ private func attemptRead(int $work, int $scenario): int {
     guard (Events::$events == 0 && Events::$registered == 0) : { throw "read leak" }
     return $status
 }
-private func attemptTLS(int $work, int $scenario, int $operation, int $result): int {
-    Events::$scenario = $scenario
-    Events::$mask = 0
-    ProbeState::$mode = 1
-    unsafe {
-        explicit *int $fd = $work + 40
-        (*$fd) = 12
-    }
-    int $status = 0
-    try {
-        $status = probe_watch($work, $work + 32, $operation, 100)
-        ($status == 0) ? {
-            guard (Events::$registered == 45 && Events::$mask == 35) : { throw "invalid TLS events" }
-            $status = probe_unwatch($work, $result, $operation, 100)
-        }
-    } catch ($err) {
-        guard ($err == "ExecutionCancelled: task cancelled") : { throw $err }
-        $status = -9
-    }
-    guard (Events::$events == 0 && Events::$registered == 0) : { throw "TLS leak" }
-    return $status
-}
 private func attempt(int $work, int $scenario, int $op): int {
     unsafe {
         explicit *int $slot = $work + 24
@@ -238,15 +216,9 @@ print(attempt($work, 14, 3) == -9 && Events::$tries == 0)
 print(attempt($work, 15, 3) == -9 && Events::$tries == 1)
 print(attempt($work, 16, 1) == 1000 && Events::$closed == 0 && Events::$mask == 40)
 print(attempt($work, 17, 1) == 77 && Events::$mask == 0)
-print(attemptTLS($work, 1, 0, 11) == -1)
-print(attemptTLS($work, 2, 1, 11) == -1)
-print(attemptTLS($work, 3, 0, 11) == -2)
-print(attemptTLS($work, 4, 1, 11) == -1)
-print(attemptTLS($work, 5, 0, 11) == 11)
-print(attemptTLS($work, 6, 0, -2) == -2)
-print(attemptTLS($work, 7, 1, -2) == -9)
-print(attemptTLS($work, 8, 2, 7) == 7)
-print(attemptTLS($work, 9, 2, 7) == -1)
+print(probe_watch($work, 12, 0, 100) == -1 && Events::$events == 0)
+print(probe_watch($work, 12, 1, 100) == -1 && Events::$events == 0)
+print(probe_watch($work, 12, 2, 100) == -1 && Events::$events == 0)
 print(attemptRead($work, 1) == -8 && Events::$tries == 0)
 print(attemptRead($work, 14) == -9 && Events::$tries == 0)
 print(attemptRead($work, 17) == 91 && Events::$tries == 0)
@@ -258,7 +230,7 @@ print(attemptRead($work, 24) == -1 && Events::$waits == 1)
 JossOS::freeRaw($work)
 `
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_events.windows.joss>", source)
-	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 34)) || stderr != "" {
+	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 28)) || stderr != "" {
 		t.Fatalf("Windows event trace stdout=%q stderr=%q", out, stderr)
 	}
 }

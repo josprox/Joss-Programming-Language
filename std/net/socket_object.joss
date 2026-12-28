@@ -1,54 +1,32 @@
-// A Socket owns its descriptor and optional TLS handles. Mark the socket
-// closed before any foreign calls. A later close cannot affect a new socket
-// that has reused the old descriptor.
+// A Socket owns its descriptor and optional pure-Joss TLS session ID. Mark the
+// socket closed before any foreign calls. A later close cannot affect a new
+// socket that has reused the old descriptor.
 extern "C" library "" {
 private func fn___joss_listener_fd(string $host, string $port): int
 private func fn___joss_dial_fd(string $host, string $port): int
-private func joss_tls_open(): int
-private func joss_tls_unload(int $lib): void
-private func joss_tls_bind(int $lib, int $socket): int
-private func joss_tls_method(int $lib): int
-private func joss_tls_context(int $lib, int $method): int
-private func joss_tls_trust(int $lib, int $context): int
-private func joss_tls_verify(int $lib, int $context, int $mode): int
-private func joss_tls_session(int $lib, int $context): int
-private func joss_tls_sni(int $lib, int $ssl, string $host): int
-private func joss_tls_hostname(int $lib, int $ssl, string $host): int
-private func joss_tls_fd(int $lib, int $ssl, int $descriptor): int
-// Unified internal TLS ABI. Connect, read and write select operations 0, 1 and 2.
-private func joss_tls_connect(int $socket, int $address, int $size, int $operation): int
-private func joss_tls_try_connect(int $socket): int
-private func joss_tls_try_read(int $socket, int $address, int $size): int
-private func joss_tls_try_write(int $socket, int $address, int $size): int
-private func joss_tls_error(int $socket, int $result): int
-private func joss_socket_tls_send(int $socket, int $address, int $size, int $operation): int
 private func joss_socket_send_platform(int $fd, int $address, int $size): int
-private func joss_socket_tls_read(int $socket, int $address, int $size, int $operation): int
 private func joss_socket_read_platform(int $fd, int $address, int $size): int
 private func joss_obj_new(int $className, int $bytes): mixed
 private func joss_socket_accept_fd(int $descriptor): int
 private func joss_socket_type_id(): int
 private func joss_socket_release(int $fd): int
-private func joss_tls_shutdown(int $socket, int $ssl): void
-private func joss_tls_free(int $socket, int $ssl): void
-private func joss_tls_free_context(int $socket, int $context): void
 }
 
 // Uniform 96-byte internal Socket ABI layout (12 x 8-byte words).
-// Preserves exact offsets expected by external Win32/POSIX/TLS bindings.
+// Preserves exact offsets expected by external Win32/POSIX socket bindings.
 private struct JossSocketLayout {
     int $classId
     int $fd
-    int $tlsContext
-    int $tlsSession
-    int $reserved0
     int $reserved1
     int $reserved2
+    int $pureTlsId
     int $reserved3
     int $reserved4
     int $reserved5
-    int $tlsLibrary
     int $reserved6
+    int $reserved7
+    int $reserved8
+    int $reserved9
 }
 
 private func __joss_socket_address(mixed $value): int {
@@ -74,9 +52,35 @@ private func __joss_socket_address(mixed $value): int {
     return $socket
 }
 
-// Uniform 96-byte Socket ABI. The allocator zeroes all optional TLS slots.
+// Offset 32 stores the pure-Joss TLS session registry ID (0 for plain TCP).
+private func __joss_socket_tls_id(mixed $value): int {
+    int $socket = __joss_socket_address($value)
+    ($socket == 0) ? {
+        return 0
+    }
+    int $id = 0
+    unsafe {
+        explicit * int $slot = $socket + 32
+        $id = * $slot
+    }
+    return $id
+}
+
+private func __joss_socket_set_tls_id(mixed $value, int $id) : void {
+    int $socket = __joss_socket_address($value)
+    ($socket == 0) ? {
+        return
+    }
+    unsafe {
+        explicit * int $slot = $socket + 32
+        (* $slot) = $id
+    }
+}
+
+// Uniform 96-byte Socket ABI. The allocator zeroes the pure-Joss TLS slot and
+// reserved words.
 // A failed adoption consumes the descriptor just like a successful one.
-private func __joss_socket_adopt_fd(int $fd): mixed {
+private func __joss_socket_adopt_fd(int $fd) : mixed {
     ($fd < 0) ? {
         return null
     }
@@ -141,28 +145,15 @@ private func __joss_dispose_socket(int $socket) : int {
         explicit * int $descriptor = $socket + 8
         int $fd = * $descriptor
         (* $descriptor) = - 1
-        explicit * int $ctx = $socket + 16
-        int $context = * $ctx
-        (* $ctx) = 0
-        explicit * int $session = $socket + 24
-        int $ssl = * $session
-        (* $session) = 0
         ($fd < 0) ? {
             return 0
-        }
-        ($ssl != 0) ? {
-            joss_tls_shutdown($socket, $ssl)
-            joss_tls_free($socket, $ssl)
-        }
-        ($context != 0) ? {
-            joss_tls_free_context($socket, $context)
         }
         $status = joss_socket_release($fd)
     }
     return $status
 }
 
-// All transports share signed 32-bit lengths with Winsock and OpenSSL.
+// All transports share signed 32-bit lengths with Winsock and POSIX sockets.
 private func __joss_socket_io_address(mixed $value, int $address, int $size) : int {
     ($address == 0 || $size <= 0 || $size > 2147483647) ? {
         return 0
@@ -189,13 +180,8 @@ private func __joss_socket_send_checked(mixed $value, int $address, int $size) :
     }
     int $result = 0
     unsafe {
-        explicit * int $session = $socket + 24
-        (* $session != 0) ? {
-            $result = joss_socket_tls_send($socket, $address, $size, 2)
-        } : {
-            explicit * int $descriptor = $socket + 8
-            $result = joss_socket_send_platform(* $descriptor, $address, $size)
-        }
+        explicit * int $descriptor = $socket + 8
+        $result = joss_socket_send_platform(* $descriptor, $address, $size)
     }
     return $result < 0 ? 0 : $result
 }
@@ -207,13 +193,8 @@ private func __joss_socket_read_checked(mixed $value, int $address, int $size) :
     }
     int $result = 0
     unsafe {
-        explicit * int $session = $socket + 24
-        (* $session != 0) ? {
-            $result = joss_socket_tls_read($socket, $address, $size, 1)
-        } : {
-            explicit * int $descriptor = $socket + 8
-            $result = joss_socket_read_platform(* $descriptor, $address, $size)
-        }
+        explicit * int $descriptor = $socket + 8
+        $result = joss_socket_read_platform(* $descriptor, $address, $size)
     }
     return $result
 }
@@ -227,100 +208,6 @@ private func __joss_tcp_socket(string $host, string $port) : mixed {
         throw "ExecutionCancelled: task cancelled"
     }
     return __joss_socket_adopt_fd($fd)
-}
-
-// Store each acquired resource immediately so all failures share one cleanup.
-// A missing verification operation is a failed handshake, never a downgrade.
-private func __joss_tls_handshake(int $lib, int $socket, string $host) : int {
-    int $status = 0
-    unsafe {
-        guard (joss_tls_bind($lib, $socket) == 1) : {
-            return 0
-        }
-        int $method = joss_tls_method($lib)
-        guard ($method != 0) : {
-            return 0
-        }
-        int $context = joss_tls_context($lib, $method)
-        guard ($context != 0) : {
-            return 0
-        }
-        // The verified client SSL_CTX* is cached process-wide; keep $socket+16
-        // zero so per-socket disposal frees only the SSL* session and fd.
-        int $ssl = joss_tls_session($lib, $context)
-        guard ($ssl != 0) : {
-            return 0
-        }
-        explicit * int $session = $socket + 24
-        (* $session) = $ssl
-        guard (joss_tls_sni($lib, $ssl, $host) == 1) : {
-            return 0
-        }
-        guard (joss_tls_hostname($lib, $ssl, $host) == 1) : {
-            return 0
-        }
-        explicit * int $descriptor = $socket + 8
-        guard (joss_tls_fd($lib, $ssl, * $descriptor) == 1) : {
-            return 0
-        }
-        $status = joss_tls_connect($socket, 0, 0, 0)
-    }
-    return $status
-}
-
-private func __joss_close_tls_socket(mixed $value): void {
-    int $socket = __joss_socket_address($value)
-    ($socket == 0) ? {
-        return
-    }
-    int $status = 0
-    unsafe {
-        explicit * int $library = $socket + 80
-        int $lib = * $library
-        (* $library) = 0
-        $status = __joss_dispose_socket($socket)
-        ($lib != 0) ? {
-            joss_tls_unload($lib)
-        }
-    }
-    ($status != 0) ? {
-        throw "Socket::close failed"
-    }
-}
-
-private func __joss_tls_socket(string $host, string $port) : mixed {
-    mixed $value = __joss_tcp_socket($host, $port)
-    int $socket = __joss_socket_address($value)
-    ($socket == 0) ? {
-        return null
-    }
-    int $lib = 0
-    unsafe {
-        $lib = joss_tls_open()
-        explicit * int $library = $socket + 80
-        (* $library) = $lib
-    }
-    int $status = 0
-    ($lib != 0) ? {
-        $status = __joss_tls_handshake($lib, $socket, $host)
-    }
-    ($status == 1) ? {
-        return $value
-    }
-    // SSL_shutdown is only valid after a completed handshake.
-    unsafe {
-        explicit * int $session = $socket + 24
-        int $ssl = * $session
-        (* $session) = 0
-        ($ssl != 0) ? {
-            joss_tls_free($socket, $ssl)
-        }
-    }
-    __joss_close_tls_socket($value)
-    ($status == - 2) ? {
-        throw "ExecutionCancelled: task cancelled"
-    }
-    return null
 }
 
 // Preserve length-bearing strings. A mixed integer must never be treated
@@ -338,52 +225,17 @@ private func __joss_listen_socket(mixed $host, mixed $port) : mixed {
     return __joss_socket_adopt_fd($fd)
 }
 
-// One OpenSSL attempt per wakeup. Keep SSL_get_error on the same thread,
-// immediately after a failed call. Only the platform chooses how to wait.
-// -1 is failure, -2 is reserved for cancellation, -3/-4 request read/write.
-private func __joss_tls_step(int $socket, int $address, int $size, int $operation) : int {
-    int $result = 0
-    int $error = 0
-    unsafe {
-        ($operation == 0) ? {
-            $result = joss_tls_try_connect($socket)
-        }
-        : ($operation == 1) ? {
-            $result = joss_tls_try_read($socket, $address, $size)
-        }
-        : ($operation == 2) ? {
-            $result = joss_tls_try_write($socket, $address, $size)
-        } : {
-            throw "Invalid TLS operation"
-        }
-        ($result > 0) ? {
-            return $result
-        }
-        $error = joss_tls_error($socket, $result)
-    }
-    ($error == 2) ? {
-        return - 3
-    }
-    ($error == 3) ? {
-        return - 4
-    }
-    ($error == 6) ? {
-        return 0
-    }
-    return - 1
-}
-
 // Native socket ABI. These private imports are bound only in this embedded
 // unit. In particular recv/send must never resolve to channel builtins.
 extern "C" library "" {
 private func __joss_sock_getaddrinfo(string $host, string $service, int $hints, int $result) : int
 private func __joss_sock_freeaddrinfo(int $head) : void
 private func __joss_sock_socket(int $family, int $kind, int $protocol) : int
-private func __joss_sock_connect(int $fd, int $address, int $length) : int
-private func __joss_sock_close(int $fd) : int
-private func __joss_sock_bind(int $fd, int $address, int $length) : int
-private func __joss_sock_listen(int $fd, int $backlog) : int
-private func __joss_sock_setsockopt(int $fd, int $level, int $option, int $value, int $length) : int
+private func __joss_sock_connect(int $fd, int $address, int $length): int
+private func __joss_sock_close(int $fd): int
+private func __joss_sock_bind(int $fd, int $address, int $length): int
+private func __joss_sock_listen(int $fd, int $backlog): int
+private func __joss_sock_setsockopt(int $fd, int $level, int $option, int $value, int $length): int
 private func __joss_sock_accept(int $fd, int $address, int $length): int
 private func __joss_sock_recv(int $fd, int $address, int $size, int $flags): int
 private func __joss_sock_send(int $fd, int $address, int $size, int $flags): int

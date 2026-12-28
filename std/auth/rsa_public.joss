@@ -1,5 +1,5 @@
-// RSA-2048 OAEP-SHA1 for a separately authenticated MySQL public key.
-// The modulus is fixed at 2048 bits and the public exponent is 65537.
+// RSA-2048/3072/4096 OAEP-SHA1 encryption and PSS/PKCS#1 v1.5 SHA-256 verification.
+// Supported moduli are 256, 384, or 512 bytes (2048, 3072, or 4096 bits) with public exponent 65537.
 public class JossRsaPublic {
     private static func append(array<int> $dst, array<int> $src): array<int> {
         int $i = 0
@@ -132,7 +132,12 @@ public class JossRsaPublic {
         return self::append($encoded, $maskedDb)
     }
 
-    // Montgomery arithmetic on 128 little-endian limbs in radix 65536.
+    // Supported RSA modulus sizes in bytes: 256 (2048-bit), 384 (3072-bit), 512 (4096-bit).
+    private static func supportedModulusBytes(int $modulusBytes): bool {
+        return $modulusBytes == 256 || $modulusBytes == 384 || $modulusBytes == 512
+    }
+
+    // Montgomery arithmetic on little-endian 16-bit limbs (128, 192, or 256 limbs).
     private static func montInv16(int $a): int {
         // Newton iteration doubles the known precision on each pass.
         int $x = 1
@@ -145,10 +150,11 @@ public class JossRsaPublic {
     }
 
     private static func montNormalize(array<int> $a, int $carry, array<int> $n): array<int> {
+        int $limbs = count($n)
         array<int> $difference = []
         int $borrow = 0
         int $i = 0
-        while ($i < 128) {
+        while ($i < $limbs) {
             int $value = $a[$i] - $n[$i] - $borrow
             $difference[] = __joss_bit_and($value, 65535)
             $borrow = __joss_bit_and($value, 65536) >> 16
@@ -157,7 +163,7 @@ public class JossRsaPublic {
         // Select the subtraction without branching on the encoded message.
         int $mask = 65535 * __joss_bit_or($carry, 1 - $borrow)
         $i = 0
-        while ($i < 128) {
+        while ($i < $limbs) {
             $a[$i] = __joss_bit_and($difference[$i], $mask) + __joss_bit_and($a[$i], 65535 - $mask)
             $i++
         }
@@ -165,25 +171,27 @@ public class JossRsaPublic {
     }
 
     private static func montMul(array<int> $a, array<int> $b, array<int> $n, int $nInv): array<int> {
+        int $limbs = count($n)
+        int $tLen = $limbs * 2 + 1
         array<int> $t = []
         int $z = 0
-        while ($z < 257) {
+        while ($z < $tLen) {
             $t[] = 0;
             $z = $z + 1
         }
         int $i = 0
-        while ($i < 128) {
+        while ($i < $limbs) {
             int $carry = 0
             int $j = 0
-            while ($j < 128) {
+            while ($j < $limbs) {
                 int $k = $i + $j
                 int $v = $t[$k] + $a[$i] * $b[$j] + $carry
                 $t[$k] = __joss_bit_and($v, 65535)
                 $carry = $v >> 16
                 $j = $j + 1
             }
-            int $k = $i + 128
-            while ($k < 257) {
+            int $k = $i + $limbs
+            while ($k < $tLen) {
                 int $v = $t[$k] + $carry;
                 $t[$k] = __joss_bit_and($v, 65535);
                 $carry = $v >> 16;
@@ -192,19 +200,19 @@ public class JossRsaPublic {
             $i = $i + 1
         }
         $i = 0
-        while ($i < 128) {
+        while ($i < $limbs) {
             int $m = __joss_bit_and($t[$i] * $nInv, 65535)
             int $carry = 0
             int $j = 0
-            while ($j < 128) {
+            while ($j < $limbs) {
                 int $k = $i + $j
                 int $v = $t[$k] + $m * $n[$j] + $carry
                 $t[$k] = __joss_bit_and($v, 65535)
                 $carry = $v >> 16
                 $j = $j + 1
             }
-            int $k = $i + 128
-            while ($k < 257) {
+            int $k = $i + $limbs
+            while ($k < $tLen) {
                 int $v = $t[$k] + $carry;
                 $t[$k] = __joss_bit_and($v, 65535);
                 $carry = $v >> 16;
@@ -214,18 +222,19 @@ public class JossRsaPublic {
         }
         array<int> $out = []
         $i = 0
-        while ($i < 128) {
-            $out[] = $t[$i + 128];
+        while ($i < $limbs) {
+            $out[] = $t[$i + $limbs];
             $i = $i + 1
         }
-        return self::montNormalize($out, $t[256], $n)
+        return self::montNormalize($out, $t[$limbs * 2], $n)
     }
 
     private static func montAdd(array<int> $a, array<int> $b, array<int> $n): array<int> {
+        int $limbs = count($n)
         array<int> $out = []
         int $carry = 0
         int $i = 0
-        while ($i < 128) {
+        while ($i < $limbs) {
             int $v = $a[$i] + $b[$i] + $carry;
             $out[] = __joss_bit_and($v, 65535);
             $carry = $v >> 16;
@@ -234,35 +243,50 @@ public class JossRsaPublic {
         return self::montNormalize($out, $carry, $n)
     }
 
-    private static func montOne(array<int> $n): array<int> {
-        array<int> $r = [1]
-        int $i = 1
-        while ($i < 128) {
-            $r[] = 0;
-            $i = $i + 1
+    // Computes R^2 mod n for R = 2^(16*limbs) where 2^(bits-1) < n < 2^bits.
+    // Because bits is 2048, 3072, or 4096, bits/64 = limbs/4 is an exact integer (32, 48, 64).
+    private static func montR2(array<int> $n, int $nInv): array<int> {
+        int $limbs = count($n)
+        // Start with R mod n = 2^bits - n in a single pass.
+        array<int> $r = []
+        int $borrow = 0
+        int $i = 0
+        while ($i < $limbs) {
+            int $value = 0 - $n[$i] - $borrow
+            $r[] = __joss_bit_and($value, 65535)
+            $borrow = __joss_bit_and($value, 65536) >> 16
+            $i++
         }
+        // Shift left by bits/64 to obtain (2^(bits/64) * R) mod n.
+        int $shifts = intval($limbs / 4)
         $i = 0
-        while ($i < 2048) {
-            $r = self::montAdd($r, $r, $n);
-            $i = $i + 1
+        while ($i < $shifts) {
+            $r = self::montAdd($r, $r, $n)
+            $i++
+        }
+        // Six Montgomery squarings multiply the exponent offset by 2^6 = 64 -> R^2 mod n.
+        $i = 0
+        while ($i < 6) {
+            $r = self::montMul($r, $r, $n, $nInv)
+            $i++
         }
         return $r
     }
 
-    private static func rsa2048Modulus(string $hex): array<int> {
-        guard (strlen($hex) == 512) : {
-            throw "RSA-2048 modulus must contain exactly 512 hexadecimal characters"
+    private static func rsaModulus(string $hex, int $modulusBytes): array<int> {
+        guard (self::supportedModulusBytes($modulusBytes) && strlen($hex) == $modulusBytes * 2) : {
+            throw "RSA modulus hex length does not match 2048, 3072, or 4096 bits"
         }
         array<int> $raw = self::hexBytes($hex)
-        guard (count($raw) == 256 && $raw[0] >= 128 && (__joss_bit_and($raw[255], 1) == 1)) : {
-            throw "RSA modulus must be odd and exactly 2048 bits"
+        guard (count($raw) == $modulusBytes && $raw[0] >= 128 && (__joss_bit_and($raw[$modulusBytes - 1], 1) == 1)) : {
+            throw "RSA modulus must be odd and exactly 2048, 3072, or 4096 bits"
         }
-        return self::rsa2048Limbs($raw)
+        return self::rsaLimbs($raw)
     }
 
-    private static func rsa2048Limbs(array<int> $raw): array<int> {
+    private static func rsaLimbs(array<int> $raw): array<int> {
         array<int> $limbs = []
-        int $index = 254
+        int $index = count($raw) - 2
         while ($index >= 0) {
             $limbs[] = $raw[$index] * 256 + $raw[$index + 1]
             $index -= 2
@@ -270,9 +294,9 @@ public class JossRsaPublic {
         return $limbs
     }
 
-    private static func rsa2048Bytes(array<int> $v): array<int> {
+    private static func rsaBytes(array<int> $v): array<int> {
         array<int> $out = []
-        int $i = 127
+        int $i = count($v) - 1
         while ($i >= 0) {
             $out[] = __joss_bit_and($v[$i] >> 8, 255);
             $out[] = __joss_bit_and($v[$i], 255);
@@ -282,22 +306,17 @@ public class JossRsaPublic {
     }
 
     private static func rsaPublicExponent(array<int> $encoded, array<int> $modulus): array<int> {
+        int $limbs = count($modulus)
         int $nInv = self::montInv16($modulus[0])
-        array<int> $r = self::montOne($modulus)
-        array<int> $r2 = $r
-        int $i = 0
-        while ($i < 2048) {
-            $r2 = self::montAdd($r2, $r2, $modulus);
-            $i = $i + 1
-        }
+        array<int> $r2 = self::montR2($modulus, $nInv)
         array<int> $one = [1]
-        while (count($one) < 128) {
+        while (count($one) < $limbs) {
             $one[] = 0
         }
         array<int> $base = self::montMul($encoded, $r2, $modulus, $nInv)
         array<int> $result = $base
         // Fixed public exponent 65537 = 2^16 + 1.
-        $i = 0
+        int $i = 0
         while ($i < 16) {
             $result = self::montMul($result, $result, $modulus, $nInv)
             $i = $i + 1
@@ -307,11 +326,11 @@ public class JossRsaPublic {
     }
 
     private static func encryptEncoded(array<int> $encoded, int $modulusBytes, string $publicKey): array<int> {
-        guard ($modulusBytes == 256 && count($encoded) == 256) : {
-            throw "RSA-OAEP currently requires an RSA-2048 modulus"
+        guard (self::supportedModulusBytes($modulusBytes) && count($encoded) == $modulusBytes) : {
+            throw "RSA-OAEP requires a 2048, 3072, or 4096-bit modulus"
         }
-        array<int> $modulus = self::rsa2048Modulus($publicKey)
-        return self::rsa2048Bytes(self::rsaPublicExponent(self::rsa2048Limbs($encoded), $modulus))
+        array<int> $modulus = self::rsaModulus($publicKey, $modulusBytes)
+        return self::rsaBytes(self::rsaPublicExponent(self::rsaLimbs($encoded), $modulus))
     }
 
     public static func encryptSha1(array<int> $message, int $modulusBytes, string $publicKey): array<int> {
@@ -325,30 +344,35 @@ public class JossRsaPublic {
         return self::encryptEncoded(self::oaepEncodeSha1WithSeed($message, $modulusBytes, $seed), $modulusBytes, $publicKey)
     }
 
-    // The verifier accepts a 2048-bit modulus with public exponent 65537.
+    // The verifier accepts a 2048, 3072, or 4096-bit modulus with public exponent 65537.
     public static func verifyPSSSHA256(array<int> $message, array<int> $signature, array<int> $modulus): bool {
+        int $modLen = count($modulus)
         array<int> $encoded = self::recoverSignature($signature, $modulus)
-        guard (count($encoded) == 256 && $encoded[0] < 128 && $encoded[255] == 188) : {
+        guard (self::supportedModulusBytes($modLen) && count($encoded) == $modLen && $encoded[0] < 128 && $encoded[$modLen - 1] == 188) : {
             return false
         }
+        int $hLen = 32
+        int $saltLen = 32
+        int $dbLen = $modLen - $hLen - 1
+        int $psEnd = $dbLen - $saltLen
         array<int> $hash = []
-        int $index = 223
-        while ($index < 255) {
+        int $index = $dbLen
+        while ($index < $modLen - 1) {
             $hash[] = $encoded[$index]
             $index++
         }
-        array<int> $mask = self::mgf1Sha256($hash, 223)
+        array<int> $mask = self::mgf1Sha256($hash, $dbLen)
         array<int> $digest = __joss_sha256_bytes($message)
         array<int> $input = self::append([0, 0, 0, 0, 0, 0, 0, 0], $digest)
         int $difference = 0
         $index = 0
-        while ($index < 223) {
+        while ($index < $dbLen) {
             int $byte = __joss_bit_xor($encoded[$index], $mask[$index])
             ($index == 0) ? {
                 $byte = __joss_bit_and($byte, 127)
             }
-            ($index < 191) ? {
-                $difference = __joss_bit_or($difference, __joss_bit_xor($byte, ($index == 190) ? 1 : 0))
+            ($index < $psEnd) ? {
+                $difference = __joss_bit_or($difference, __joss_bit_xor($byte, ($index == $psEnd - 1) ? 1 : 0))
             } : {
                 $input[] = $byte
             }
@@ -364,14 +388,18 @@ public class JossRsaPublic {
     }
 
     public static func verifyPKCS1SHA256(array<int> $message, array<int> $signature, array<int> $modulus) : bool {
+        int $modLen = count($modulus)
         array<int> $encoded = self::recoverSignature($signature, $modulus)
-        guard (count($encoded) == 256 && $encoded[0] == 0 && $encoded[1] == 1) : {
+        guard (self::supportedModulusBytes($modLen) && count($encoded) == $modLen && $encoded[0] == 0 && $encoded[1] == 1) : {
             return false
         }
         // DER DigestInfo prefix for SHA-256.
         array<int> $prefix = [48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32]
         array<int> $expected = self::append($prefix, __joss_sha256_bytes($message))
-        int $separator = 255 - count($expected)
+        int $separator = ($modLen - 1) - count($expected)
+        guard ($separator >= 10) : {
+            return false
+        }
         int $difference = $encoded[$separator]
         int $index = 2
         while ($index < $separator) {
@@ -407,12 +435,13 @@ public class JossRsaPublic {
     }
 
     private static func recoverSignature(array<int> $signature, array<int> $modulus): array<int> {
-        guard (count($signature) == 256 && count($modulus) == 256 && $modulus[0] >= 128 && __joss_bit_and($modulus[255], 1) == 1) : {
+        int $modLen = count($modulus)
+        guard (self::supportedModulusBytes($modLen) && count($signature) == $modLen && $modulus[0] >= 128 && __joss_bit_and($modulus[$modLen - 1], 1) == 1) : {
             return[]
         }
         int $index = 0
         int $order = 0
-        while ($index < 256) {
+        while ($index < $modLen) {
             int $s = $signature[$index]
             int $m = $modulus[$index]
             guard ($s >= 0 && $s <= 255 && $m >= 0 && $m <= 255) : {
@@ -426,7 +455,7 @@ public class JossRsaPublic {
         guard ($order < 0) : {
             return[]
         }
-        return self::rsa2048Bytes(self::rsaPublicExponent(self::rsa2048Limbs($signature), self::rsa2048Limbs($modulus)))
+        return self::rsaBytes(self::rsaPublicExponent(self::rsaLimbs($signature), self::rsaLimbs($modulus)))
     }
 
 }

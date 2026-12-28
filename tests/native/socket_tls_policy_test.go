@@ -5,188 +5,169 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	backend "github.com/jossecurity/joss/pkg/backend/native"
 )
 
-func TestNativeSocketTLSPolicy(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "..", "std", "net", "socket_tls.joss"))
+func buildPureTLSFallbackProbeSource(t *testing.T) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "std", "auth", "tls_pure_session.joss"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(body)
-	externEnd := strings.IndexByte(text, '}')
-	if externEnd < 0 {
-		t.Fatal("missing socket TLS extern block")
+	src := strings.ReplaceAll(string(body), "\r\n", "\n")
+	if !strings.Contains(src, "private static func isNoFallbackError(") {
+		t.Fatal("missing isNoFallbackError in std/auth/tls_pure_session.joss")
 	}
-	posix, err := os.ReadFile(filepath.Join("..", "..", "std", "net", "socket_tls.posix.joss"))
-	if err != nil {
-		t.Fatal(err)
+	if !strings.Contains(src, "public static func dial(") {
+		t.Fatal("missing dial in std/auth/tls_pure_session.joss")
 	}
-	text += "\n" + string(posix)
-	policy := strings.NewReplacer("__joss_socket_", "probe_socket_", "fn___joss_tls_step", "probe_tls_step").Replace(text[externEnd+1:])
-	source := policy + `
-public class TLSTrace {
-    public static int $mode = 0
-    public static int $oldFlags = 64
-    public static int $step = 0
-    public static int $polls = 0
-    public static int $flagsCalls = 0
-    public static bool $pollWordOK = true
+	adapted := strings.NewReplacer(
+		"private static func isNoFallbackError(", "public static func isNoFallbackError(",
+		"JossPureTLSSession", "ProbePureTLSSession",
+		"JossTLS13Connection", "ProbeTLS13Connection",
+		"JossTLS12Connection", "ProbeTLS12Connection",
+		"JossX509Store", "ProbeX509Store",
+		"Socket::tcp(", "probe_tcp_connect(",
+	).Replace(src)
+
+	return `
+public class TLSFallbackTrace {
+    public static string $tls13Error = ""
+    public static int $tcpDials = 0
+    public static int $tls13Attempts = 0
+    public static int $tls12Attempts = 0
+    public static int $closedSockets = 0
 }
-private func word(int $address): int {
-    int $value = 0
-    unsafe {
-        explicit * int $slot = $address
-        $value = *$slot
+public class ProbeX509Store {
+    public func Init(): void {}
+    public static func defaultStore(): ProbeX509Store { return new ProbeX509Store() }
+}
+public class ProbeTLS13Connection {
+    public func Init(mixed $sock, string $host, mixed $ignored, ProbeX509Store $store): void {
+        TLSFallbackTrace::$tls13Attempts = TLSFallbackTrace::$tls13Attempts + 1
+        (TLSFallbackTrace::$tls13Error != "") ? {
+            throw TLSFallbackTrace::$tls13Error
+        }
     }
-    return $value
+    public func write(array<int> $bytes): void {}
+    public func readAtMost(int $limit): array<int> { return [] }
+    public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
 }
-private func put(int $address, int $value): void {
-    unsafe {
-        explicit * int $slot = $address
-        (*$slot) = $value
+public class ProbeTLS12Connection {
+    public func Init(mixed $sock, string $host, mixed $ignored, bool $flag, ProbeX509Store $store): void {
+        TLSFallbackTrace::$tls12Attempts = TLSFallbackTrace::$tls12Attempts + 1
     }
+    public func write(array<int> $bytes): void {}
+    public func readAtMost(int $limit): array<int> { return [] }
+    public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
 }
-private func probe_socket_mode(int $fd, int $enabled): int {
-    return TLSTrace::$mode == 5 ? -1 : TLSTrace::$oldFlags
+private func probe_tcp_connect(string $host, string $port): mixed {
+    TLSFallbackTrace::$tcpDials = TLSFallbackTrace::$tcpDials + 1
+    return TLSFallbackTrace::$tcpDials
 }
-private func probe_socket_flags(int $fd, int $cmd, int $flags): int {
-    TLSTrace::$flagsCalls = TLSTrace::$flagsCalls + 1
-    return TLSTrace::$mode == 6 ? -1 : 0
+` + adapted + `
+private func checkBlocked(string $err): bool {
+    TLSFallbackTrace::$tls13Error = $err
+    TLSFallbackTrace::$tcpDials = 0
+    TLSFallbackTrace::$tls13Attempts = 0
+    TLSFallbackTrace::$tls12Attempts = 0
+    bool $classified = ProbePureTLSSession::isNoFallbackError($err)
+    bool $threwSame = false
+    try {
+        ProbePureTLSSession $s = ProbePureTLSSession::dial("example.com", 443, null)
+    } catch ($caught) {
+        $threwSame = (strval($caught) == $err)
+    }
+    return $classified && $threwSame && TLSFallbackTrace::$tcpDials == 1 && TLSFallbackTrace::$tls13Attempts == 1 && TLSFallbackTrace::$tls12Attempts == 0
 }
-private func probe_socket_poll(int $fds): int {
-    TLSTrace::$polls = TLSTrace::$polls + 1
-    int $expected = 1
-    (TLSTrace::$mode == 1 && TLSTrace::$polls == 2) ? { $expected = 4 }
-    TLSTrace::$pollWordOK = TLSTrace::$pollWordOK && word($fds) == 7 + ($expected << 32) && word($fds + 8) == 8080
-    (TLSTrace::$mode == 2) ? { return 0 }
-    return 1
-}
-private func probe_tls_step(int $socket, int $address, int $size, int $operation): int {
-    TLSTrace::$step = TLSTrace::$step + 1
-    (TLSTrace::$mode == 1 && TLSTrace::$step == 1) ? { return -3 }
-    (TLSTrace::$mode == 1 && TLSTrace::$step == 2) ? { return -4 }
-    (TLSTrace::$mode == 2 && TLSTrace::$step == 1) ? { return -3 }
-    (TLSTrace::$mode == 3) ? { return -1 }
-    (TLSTrace::$mode == 4) ? { return 0 }
-    (TLSTrace::$mode == 7 && TLSTrace::$step == 1) ? { return -3 }
-    (TLSTrace::$mode == 7) ? { return 3 }
-    return 7
-}
-private func reset(int $mode, int $socket, int $fds, int $address): void {
-    TLSTrace::$mode = $mode
-    TLSTrace::$oldFlags = 64
-    TLSTrace::$step = 0
-    TLSTrace::$polls = 0
-    TLSTrace::$flagsCalls = 0
-    TLSTrace::$pollWordOK = true
-    put($socket, 1010)
-    put($socket + 8, 7)
-    put($socket + 16, 1616)
-    put($socket + 24, 2424)
-    put($fds, 7)
-    put($fds + 8, 8080)
-    put($address, 9090)
-    put($address + 8, 9191)
-}
-private func intact(int $socket, int $fds, int $address): bool {
-    return word($socket) == 1010 && word($socket + 8) == 7 && word($socket + 16) == 1616 && word($socket + 24) == 2424 && word($fds + 8) == 8080 && word($address) == 9090 && word($address + 8) == 9191
+private func checkAllowed(string $err): bool {
+    TLSFallbackTrace::$tls13Error = $err
+    TLSFallbackTrace::$tcpDials = 0
+    TLSFallbackTrace::$tls13Attempts = 0
+    TLSFallbackTrace::$tls12Attempts = 0
+    bool $classified = ProbePureTLSSession::isNoFallbackError($err)
+    ProbePureTLSSession $s = ProbePureTLSSession::dial("example.com", 443, null)
+    return (!$classified) && $s != null && TLSFallbackTrace::$tcpDials == 2 && TLSFallbackTrace::$tls13Attempts == 1 && TLSFallbackTrace::$tls12Attempts == 1
 }
 
-int $socket = JossOS::allocRaw(32)
-int $fds = JossOS::allocRaw(16)
-int $address = JossOS::allocRaw(16)
+// TLS 1.3 success must not fall back to TLS 1.2.
+TLSFallbackTrace::$tls13Error = ""
+TLSFallbackTrace::$tcpDials = 0
+TLSFallbackTrace::$tls13Attempts = 0
+TLSFallbackTrace::$tls12Attempts = 0
+ProbePureTLSSession $direct = ProbePureTLSSession::dial("example.com", 443, null)
+print($direct != null && TLSFallbackTrace::$tcpDials == 1 && TLSFallbackTrace::$tls13Attempts == 1 && TLSFallbackTrace::$tls12Attempts == 0)
 
-reset(1, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == 7 && TLSTrace::$step == 3 && TLSTrace::$polls == 2 && TLSTrace::$flagsCalls == 1 && TLSTrace::$pollWordOK && intact($socket, $fds, $address))
+// Cancellation and every X.509/certificate/hostname/trust failure must block fallback.
+print(checkBlocked("ExecutionCancelled: task cancelled"))
+print(checkBlocked("Task cancelled while handshaking"))
+print(checkBlocked("X.509 server certificate chain is empty"))
+print(checkBlocked("Certificate verification failed"))
+print(checkBlocked("Missing SAN entry for host"))
+print(checkBlocked("Peer leaf cert EXPIRED"))
+print(checkBlocked("Cert is not yet valid"))
+print(checkBlocked("No trusted anchor verified chain"))
+print(checkBlocked("Untrusted root authority"))
+print(checkBlocked("Invalid SIGNATURE on certificate"))
+print(checkBlocked("Hostname mismatch"))
+print(checkBlocked("Issuer does not match"))
+print(checkBlocked("BASICCONSTRAINTS violation"))
+print(checkBlocked("KeyUsage missing digitalSignature"))
+print(checkBlocked("Invalid TLS server reference name: bad"))
 
-reset(2, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == -2 && TLSTrace::$step == 1 && TLSTrace::$polls == 1 && TLSTrace::$flagsCalls == 1 && TLSTrace::$pollWordOK && intact($socket, $fds, $address))
-
-reset(3, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == -1 && TLSTrace::$step == 1 && TLSTrace::$polls == 0 && TLSTrace::$flagsCalls == 1 && intact($socket, $fds, $address))
-
-reset(4, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == 0 && TLSTrace::$step == 1 && TLSTrace::$polls == 0 && TLSTrace::$flagsCalls == 1 && intact($socket, $fds, $address))
-
-reset(5, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == -1 && TLSTrace::$step == 0 && TLSTrace::$polls == 0 && TLSTrace::$flagsCalls == 0 && intact($socket, $fds, $address))
-
-reset(6, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == -1 && TLSTrace::$step == 1 && TLSTrace::$polls == 0 && TLSTrace::$flagsCalls == 1 && intact($socket, $fds, $address))
-
-reset(7, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 1, $fds) == 3 && TLSTrace::$step == 2 && TLSTrace::$polls == 1 && TLSTrace::$flagsCalls == 1 && TLSTrace::$pollWordOK && intact($socket, $fds, $address))
-
-reset(1, $socket, $fds, $address)
-print(probe_socket_tls_wait($socket, $address, 8, 77, $fds) == -1 && TLSTrace::$step == 0 && TLSTrace::$polls == 0 && TLSTrace::$flagsCalls == 0 && intact($socket, $fds, $address))
-
-JossOS::freeRaw($socket)
-JossOS::freeRaw($fds)
-JossOS::freeRaw($address)
+// Protocol/version errors may safely fall back from TLS 1.3 to TLS 1.2.
+print(checkAllowed("TLS 1.3 not supported by server"))
+print(checkAllowed("protocol_version alert received"))
+print(checkAllowed("ServerHello legacy version mismatch"))
+print(checkAllowed("unexpected handshake message"))
+print(checkAllowed("EOF during ServerHello"))
 `
-	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_tls.joss>", source)
-	want := strings.Repeat("true ", 8)
-	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(want) || stderr != "" {
-		t.Fatalf("socket TLS stdout=%q stderr=%q", out, stderr)
+}
+
+func TestNativeSocketTLSPolicy(t *testing.T) {
+	source := buildPureTLSFallbackProbeSource(t)
+	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/auth/tls_pure_session.joss>", source)
+	want := strings.TrimSpace(strings.Repeat("true ", 21))
+	if strings.Join(strings.Fields(out), " ") != want || stderr != "" {
+		t.Fatalf("pure TLS fallback policy stdout=%q stderr=%q (want %q)", out, stderr, want)
 	}
 }
 
 func TestNativeSocketTLSWindowsPolicy(t *testing.T) {
-	var source string
-	for _, file := range []string{"socket_tls.joss", "socket_tls.windows.joss"} {
-		body, err := os.ReadFile(filepath.Join("..", "..", "std", "net", file))
+	for _, legacy := range []string{"socket_tls.joss", "socket_tls.posix.joss", "socket_tls.windows.joss"} {
+		path := filepath.Join("..", "..", "std", "net", legacy)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("legacy OpenSSL socket file %s must be physically absent (err=%v)", path, err)
+		}
+	}
+	for _, file := range []string{
+		filepath.Join("..", "..", "std", "net", "socket_tls_pure.joss"),
+		filepath.Join("..", "..", "std", "auth", "tls_pure_session.joss"),
+	} {
+		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, policy, ok := strings.Cut(string(body), "}")
-		if !ok {
-			t.Fatal("missing extern block")
+		text := string(data)
+		lower := strings.ToLower(text)
+		for _, forbidden := range []string{`extern "win64"`, `extern "c"`, "ws2_32", "kernel32", "crypt32", "libssl", "libcrypto"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("%s must remain pure Joss without %q", file, forbidden)
+			}
 		}
-		source += policy + "\n"
 	}
-	source = strings.NewReplacer("__joss_socket_", "probe_socket_", "fn___joss_tls_step", "probe_tls_step", "__joss_win_wait_multiple", "probe_wait").Replace(source)
-	source += `
-public class EventTrace {
-    public static int $index = 0
-    public static int $calls = 0
-    public static int $waits = 0
-}
-private func probe_wait(int $handles): int {
-    EventTrace::$waits = EventTrace::$waits + 1
-    return EventTrace::$index
-}
-private func probe_tls_step(int $socket, int $address, int $size, int $operation): int {
-    EventTrace::$calls = EventTrace::$calls + 1
-    (EventTrace::$calls == 1) ? { return -3 }
-    (EventTrace::$calls == 2) ? { return -4 }
-    return 7
-}
-private func attempt(int $pair, int $index): int {
-    EventTrace::$calls = 0
-    EventTrace::$waits = 0
-    EventTrace::$index = $index
-    return probe_socket_tls_wait(1, 2, 8, 1, $pair)
-}
-int $pair = JossOS::allocRaw(16)
-unsafe {
-    explicit * int $net = $pair
-    explicit * int $cancel = $pair + 8
-    (*$net) = 7
-    (*$cancel) = 0
-}
-print(attempt($pair, 0) == -1 && EventTrace::$calls == 0 && EventTrace::$waits == 0)
-unsafe {
-    explicit * int $slot = $pair + 8
-    (*$slot) = 8080
-}
-print(attempt($pair, 0) == 7 && EventTrace::$calls == 3 && EventTrace::$waits == 2)
-print(attempt($pair, 1) == -2 && EventTrace::$calls == 1 && EventTrace::$waits == 1)
-print(attempt($pair, 4294967295) == -1 && EventTrace::$calls == 1 && EventTrace::$waits == 1)
-print(attempt($pair, 2) == -1 && EventTrace::$calls == 1 && EventTrace::$waits == 1)
-JossOS::freeRaw($pair)
-`
-	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_tls.joss>", source)
-	if strings.Join(strings.Fields(out), " ") != "true true true true true" || stderr != "" {
-		t.Fatalf("Windows TLS stdout=%q stderr=%q", out, stderr)
+
+	source := buildPureTLSFallbackProbeSource(t)
+	for _, target := range []backend.Target{
+		{OS: "windows", Arch: "amd64"},
+		{OS: "windows", Arch: "arm64"},
+		{OS: "linux", Arch: "amd64"},
+		{OS: "linux", Arch: "arm64"},
+		{OS: "darwin", Arch: "amd64"},
+		{OS: "darwin", Arch: "arm64"},
+		{OS: "android", Arch: "arm64"},
+	} {
+		_ = lowerTestProgram(t, source, "<std/auth/tls_pure_session.joss>", target, true)
 	}
 }

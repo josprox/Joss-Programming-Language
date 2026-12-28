@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// Guard against reintroducing per-connection dlclose(libssl) or
-// SSL_CTX_free/SSL_CTX_set_default_verify_paths in stdlib TLS owners.
+// Guard that OpenSSL wrapper units remain physically absent and that pure-Joss
+// X.509 store and TLS session registry caching hold mutexes safely without
+// holding locks across blocking I/O.
 func TestStdlibTLSCachingContract(t *testing.T) {
 	read := func(rel string) string {
 		t.Helper()
@@ -18,55 +19,142 @@ func TestStdlibTLSCachingContract(t *testing.T) {
 		}
 		return string(b)
 	}
-
-	posix := read(filepath.Join("sys", "tls_library.posix.joss"))
-	if !strings.Contains(posix, "__JossOpenSSLProvider::$sslModule") {
-		t.Fatal("tls_library.posix.joss must cache libssl handle process-wide")
-	}
-	if !strings.Contains(posix, "joss_sched_event_lock()") {
-		t.Fatal("tls_library.posix.joss must guard cached handle access with joss_sched_event_lock")
-	}
-	_, unloadBody, ok := strings.Cut(posix, "public func __joss_ssl_unload(")
-	if !ok {
-		t.Fatal("missing __joss_ssl_unload in tls_library.posix.joss")
-	}
-	if strings.Contains(unloadBody, "dlclose(") {
-		t.Fatal("__joss_ssl_unload in tls_library.posix.joss must be a no-op (never dlclose per socket)")
+	assertAbsent := func(rel string) {
+		t.Helper()
+		if _, err := os.Stat(rel); !os.IsNotExist(err) {
+			t.Fatalf("legacy OpenSSL file %s must be physically absent (err=%v)", rel, err)
+		}
 	}
 
-	win := read(filepath.Join("sys", "tls_library.windows.joss"))
-	if !strings.Contains(win, "__JossOpenSSLProvider::$sslModule") {
-		t.Fatal("tls_library.windows.joss must cache libssl handle process-wide")
+	if matches, err := filepath.Glob(filepath.Join("sys", "tls_library.*.joss")); err != nil {
+		t.Fatal(err)
+	} else if len(matches) != 0 {
+		t.Fatalf("legacy OpenSSL sys/tls_library.*.joss files must be absent, found %v", matches)
 	}
-	_, winUnloadBody, ok := strings.Cut(win, "public func __joss_ssl_unload(")
-	if !ok {
-		t.Fatal("missing __joss_ssl_unload in tls_library.windows.joss")
+	assertAbsent(filepath.Join("net", "tls_library.joss"))
+
+	if matches, err := filepath.Glob(filepath.Join("net", "socket_tls*.joss")); err != nil {
+		t.Fatal(err)
+	} else if len(matches) != 1 || filepath.ToSlash(matches[0]) != "net/socket_tls_pure.joss" {
+		t.Fatalf("expected only net/socket_tls_pure.joss under net/socket_tls*.joss, found %v", matches)
 	}
-	if strings.Contains(winUnloadBody, "FreeLibrary(") {
-		t.Fatal("__joss_ssl_unload in tls_library.windows.joss must be a no-op (never unload while shared SSL_CTX* lives)")
+	assertAbsent(filepath.Join("auth", "rsa_native.posix.joss"))
+	assertAbsent(filepath.Join("auth", "rsa_native.windows.joss"))
+	if matches, err := filepath.Glob(filepath.Join("auth", "rsa_native.*.joss")); err != nil {
+		t.Fatal(err)
+	} else if len(matches) != 0 {
+		t.Fatalf("legacy platform-specific auth/rsa_native.*.joss files must be absent, found %v", matches)
 	}
 
-	tlsLib := read(filepath.Join("net", "tls_library.joss"))
-	if !strings.Contains(tlsLib, "__JossTLSContextCache::$clientContext") {
-		t.Fatal("std/net/tls_library.joss must cache shared verified client SSL_CTX*")
+	x509Store := read(filepath.Join("auth", "x509_store.joss"))
+	for _, forbidden := range []string{"libssl", "libcrypto", "crypt32", "SSL_CTX"} {
+		if strings.Contains(x509Store, forbidden) {
+			t.Fatalf("std/auth/x509_store.joss must not reference %q", forbidden)
+		}
 	}
-	if !strings.Contains(tlsLib, "joss_sched_event_lock()") {
-		t.Fatal("std/net/tls_library.joss must guard shared SSL_CTX* publication with joss_sched_event_lock")
+	_, defaultTail, ok := strings.Cut(x509Store, "public static func defaultStore()")
+	if !ok {
+		t.Fatal("missing defaultStore() in std/auth/x509_store.joss")
+	}
+	defaultBody, _, ok := strings.Cut(defaultTail, "\n    }")
+	if !ok {
+		t.Fatal("unterminated defaultStore() in std/auth/x509_store.joss")
+	}
+	for _, required := range []string{
+		"JossX509Store::$cachedStore",
+		"JossX509Store::$cachedKey",
+		"fn_Mutex_lock(",
+		"defer {",
+		"fn_Mutex_unlock(",
+		"joss_req_arena_pause()",
+		"joss_req_arena_resume(",
+		"catch ($err)",
+	} {
+		if !strings.Contains(defaultBody, required) {
+			t.Fatalf("JossX509Store::defaultStore() must contain %q", required)
+		}
 	}
 
-	sockObj := read(filepath.Join("net", "socket_object.joss"))
-	_, handshakeTail, ok := strings.Cut(sockObj, "private func __joss_tls_handshake(")
-	if !ok {
-		t.Fatal("missing __joss_tls_handshake in std/net/socket_object.joss")
+	tlsPure := read(filepath.Join("net", "socket_tls_pure.joss"))
+	for _, forbidden := range []string{"libssl", "libcrypto", "crypt32", "dlopen", "dlclose", "FreeLibrary", "SSL_CTX"} {
+		if strings.Contains(tlsPure, forbidden) {
+			t.Fatalf("std/net/socket_tls_pure.joss must not reference %q", forbidden)
+		}
 	}
-	handshakeBody, _, ok := strings.Cut(handshakeTail, "\n}")
-	if !ok {
-		t.Fatal("unterminated __joss_tls_handshake in std/net/socket_object.joss")
+	extractMethod := func(src, startMarker, endMarker, label string) string {
+		t.Helper()
+		_, tail, ok := strings.Cut(src, startMarker)
+		if !ok {
+			t.Fatalf("missing %s in std/net/socket_tls_pure.joss", label)
+		}
+		if endMarker == "" {
+			return tail
+		}
+		body, _, ok := strings.Cut(tail, endMarker)
+		if !ok {
+			t.Fatalf("unterminated %s in std/net/socket_tls_pure.joss", label)
+		}
+		return body
 	}
-	if strings.Contains(handshakeBody, "$socket + 16") {
-		t.Fatal("__joss_tls_handshake must not store shared SSL_CTX* in per-socket slot $socket+16")
+
+	ensureHooksBody := extractMethod(tlsPure, "public static func ensureHooks()", "public static func register(", "ensureHooks()")
+	for _, required := range []string{
+		"fn_Mutex_lock(",
+		"defer fn_Mutex_unlock(",
+		"joss_req_arena_pause()",
+		"defer joss_req_arena_resume(",
+		"JossTLSSocketHooks::$send =",
+		"JossTLSSocketHooks::$receive =",
+		"JossTLSSocketHooks::$close =",
+		"JossPureTLSRegistry::$hooksRegistered = true",
+	} {
+		if !strings.Contains(ensureHooksBody, required) {
+			t.Fatalf("JossPureTLSRegistry::ensureHooks() must contain %q", required)
+		}
 	}
-	if strings.Contains(handshakeBody, "joss_tls_trust(") || strings.Contains(handshakeBody, "joss_tls_verify(") {
-		t.Fatal("__joss_tls_handshake must not mutate shared SSL_CTX* trust/verify per socket")
+	if strings.Contains(ensureHooksBody, "JossPureTLSSession::dial(") {
+		t.Fatal("ensureHooks() must never dial while holding mutex")
+	}
+
+	registerBody := extractMethod(tlsPure, "public static func register(", "public static func get(", "register()")
+	getBody := extractMethod(tlsPure, "public static func get(", "public static func take(", "get()")
+	takeBody := extractMethod(tlsPure, "public static func take(", "public func __joss_native_Socket_tls(", "take()")
+	for _, item := range []struct {
+		name string
+		body string
+	}{
+		{"register()", registerBody},
+		{"get()", getBody},
+		{"take()", takeBody},
+	} {
+		if !strings.Contains(item.body, "fn_Mutex_lock(") || !strings.Contains(item.body, "defer fn_Mutex_unlock(") {
+			t.Fatalf("JossPureTLSRegistry::%s must guard session map with fn_Mutex_lock + defer fn_Mutex_unlock", item.name)
+		}
+		for _, blockingIO := range []string{"dial(", "writeString(", "readAvailableString(", "->close(", "__joss_tcp_close_plain("} {
+			if strings.Contains(item.body, blockingIO) {
+				t.Fatalf("JossPureTLSRegistry::%s must never perform blocking I/O (%q) while holding mutex", item.name, blockingIO)
+			}
+		}
+	}
+	if !strings.Contains(registerBody, "JossPureTLSRegistry::$sessions[$key]") {
+		t.Fatal("JossPureTLSRegistry::register() must cache session in $sessions")
+	}
+	if !strings.Contains(registerBody, "joss_req_arena_pause()") || !strings.Contains(registerBody, "defer joss_req_arena_resume(") {
+		t.Fatal("JossPureTLSRegistry::register() must pause request arena while storing session")
+	}
+
+	socketTLSBody := extractMethod(tlsPure, "public func __joss_native_Socket_tls(", "", "__joss_native_Socket_tls()")
+	if strings.Contains(socketTLSBody, "fn_Mutex_lock(") || strings.Contains(socketTLSBody, "fn_Mutex_unlock(") {
+		t.Fatal("__joss_native_Socket_tls() must not hold registry mutex across JossPureTLSSession::dial()")
+	}
+	for _, required := range []string{
+		"JossPureTLSRegistry::ensureHooks()",
+		"JossPureTLSSession::dial(",
+		"JossPureTLSRegistry::register(",
+		"__joss_view_set_tls_id(",
+	} {
+		if !strings.Contains(socketTLSBody, required) {
+			t.Fatalf("__joss_native_Socket_tls() must contain %q", required)
+		}
 	}
 }

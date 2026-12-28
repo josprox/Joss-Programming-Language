@@ -65,4 +65,14 @@ public class JossTLS13KeySchedule {
             throw "TLS 1.3 Finished verification failed"
         }
     }
+
+    public static func keyLength(int $suite): int {
+        ($suite == 4865) ? {
+            return 16
+        }
+        guard ($suite == 4867) : {
+            throw "Unsupported TLS 1.3 cipher suite"
+        }
+        return 32
+    }
 }

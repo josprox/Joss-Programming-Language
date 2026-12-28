@@ -1,0 +1,124 @@
+// Pure-Joss Socket::tls transport registry backed by JossPureTLSSession.
+// Registers hooks in JossTLSSocketHooks lazily so plain TCP programs never
+// pull std/auth/ into the reachable compilation graph.
+public class JossPureTLSRegistry {
+    private static int $lock = 0
+    private static int $nextId = 1
+    private static bool $hooksRegistered = false
+    private static map<string, JossPureTLSSession> $sessions = {
+}
+
+private static func mutex(): int {
+    (JossPureTLSRegistry::$lock == 0) ? {
+        JossPureTLSRegistry::$lock = fn_Mutex_new()
+    }
+    return JossPureTLSRegistry::$lock
+}
+
+public static func ensureHooks() : void {
+    int $lock = self::mutex()
+    fn_Mutex_lock($lock)
+    defer fn_Mutex_unlock($lock)
+    (JossPureTLSRegistry::$hooksRegistered) ? {
+        return
+    }
+    bool $prevArena = joss_req_arena_pause()
+    defer joss_req_arena_resume($prevArena)
+    JossTLSSocketHooks::$send = func(int $id, string $data) : int {
+        JossPureTLSSession|null $session = JossPureTLSRegistry::get($id)
+        guard ($session != null) : {
+            throw "TLS connection is closed"
+        }
+        return $session->writeString($data)
+    }
+    JossTLSSocketHooks::$receive = func(int $id, int $maxBytes): string {
+        JossPureTLSSession|null $session = JossPureTLSRegistry::get($id)
+        guard ($session != null) : {
+            return ""
+        }
+        int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
+        return $session->readAvailableString($limit)
+    }
+    JossTLSSocketHooks::$close = func(int $id, mixed $socket): void {
+        __joss_view_set_tls_id($socket, 0)
+        JossPureTLSSession|null $session = JossPureTLSRegistry::take($id)
+        ($session != null) ? {
+            $session->close()
+            return
+        }
+        __joss_tcp_close_plain($socket)
+    }
+    JossPureTLSRegistry::$hooksRegistered = true
+}
+
+public static func register(JossPureTLSSession $session) : int {
+    int $lock = self::mutex()
+    fn_Mutex_lock($lock)
+    defer fn_Mutex_unlock($lock)
+    bool $prevArena = joss_req_arena_pause()
+    defer joss_req_arena_resume($prevArena)
+    int $id = JossPureTLSRegistry::$nextId
+    JossPureTLSRegistry::$nextId = $id + 1
+    string $key = strval($id)
+    JossPureTLSRegistry::$sessions[$key] = $session
+    return $id
+}
+
+public static func get(int $id): JossPureTLSSession|null {
+    string $key = strval($id)
+    int $lock = self::mutex()
+    fn_Mutex_lock($lock)
+    defer fn_Mutex_unlock($lock)
+    (!array_key_exists($key, JossPureTLSRegistry::$sessions)) ? {
+        return null
+    }
+    return JossPureTLSRegistry::$sessions[$key]
+}
+
+public static func take(int $id) : JossPureTLSSession|null {
+    string $key = strval($id)
+    int $lock = self::mutex()
+    fn_Mutex_lock($lock)
+    defer fn_Mutex_unlock($lock)
+    (!array_key_exists($key, JossPureTLSRegistry::$sessions)) ? {
+        return null
+    }
+    JossPureTLSSession $session = JossPureTLSRegistry::$sessions[$key]
+    map_delete(JossPureTLSRegistry::$sessions, $key)
+    return $session
+}
+}
+
+public func __joss_native_Socket_tls(string $host, string $port) : mixed {
+    int $portNum = intval($port)
+    guard ($portNum > 0 && $portNum <= 65535) : {
+        return null
+    }
+    JossPureTLSRegistry::ensureHooks()
+    bool $prevArena = joss_req_arena_pause()
+    bool $arenaRestored = false
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    JossPureTLSSession|null $session = null
+    try {
+        $session = JossPureTLSSession::dial($host, $portNum, null)
+    }  catch ($err) {
+        string $lower = strtolower(strval($err))
+        (strpos($lower, "executioncancelled") !== false || strpos($lower, "task cancelled") !== false) ? {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            throw "ExecutionCancelled: task cancelled"
+        }
+        return null
+    }
+    guard ($session != null) : {
+        return null
+    }
+    mixed $sock = $session->socket()
+    int $id = JossPureTLSRegistry::register($session)
+    __joss_view_set_tls_id($sock, $id)
+    return $sock
+}

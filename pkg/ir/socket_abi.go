@@ -115,37 +115,14 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 		if len(selected) == 0 {
 			continue
 		}
-		if graph.LiveFunctions["__joss_ssl_open"] {
-			loader, candidates := tlsLibraryUnits(osName, arch)
-			graph.LiveFiles[loader] = true
-			graph.LiveFiles[candidates] = true
-			graph.LiveFunctions["__joss_ssl_library_name"] = true
-			graph.LiveFunctions["__joss_ssl_address"] = true
-			graph.LiveFunctions["__joss_ssl_trust"] = true
-			graph.LiveFunctions["__joss_ssl_verify"] = true
-			graph.LiveFunctions["__joss_ssl_load_system_store"] = true
-			graph.LiveFunctions["__joss_crypto_open"] = true
-			graph.LiveFunctions["__joss_crypto_library_name"] = true
-			graph.LiveFunctions["__joss_system_cert_store_open"] = true
-			graph.LiveFunctions["__joss_system_cert_store_next"] = true
-			graph.LiveFunctions["__joss_system_cert_store_close"] = true
-			graph.LiveFunctions["__joss_system_cert_scratch_alloc"] = true
-			graph.LiveFunctions["__joss_system_cert_scratch_free"] = true
-		}
 		if graph.LiveFiles[socketWindowsEvents] {
-			if graph.LiveFunctions["__joss_worker_tls"] {
-				graph.LiveFiles[socketTLSSource] = true
-				graph.LiveFunctions["__joss_socket_tls_retry"] = true
-				graph.LiveFunctions["__joss_socket_tls_once"] = true
-			}
-			graph.LiveFiles[socketTLSWindows] = true
 			for _, entry := range entries {
 				if entry.source == socketWindowsEvents && strings.HasPrefix(entry.aliases[0], "__joss_win_") && !graph.LiveFunctions[entry.name] {
 					graph.LiveFunctions[entry.name] = true
 					selected = append(selected, entry)
 				}
 			}
-			for _, name := range []string{"__joss_worker_tcp_dispatch", "__joss_socket_watch", "__joss_socket_unwatch", "__joss_win_socket_perform", "__joss_win_socket_restore", "__joss_socket_tls_ready"} {
+			for _, name := range []string{"__joss_worker_tcp_dispatch", "__joss_socket_watch", "__joss_socket_unwatch", "__joss_win_socket_perform", "__joss_win_socket_restore", "__joss_win_socket_wait_ready"} {
 				graph.LiveFunctions[name] = true
 			}
 		}
@@ -157,10 +134,10 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 					selected = append(selected, entry)
 				}
 			}
-			for _, path := range []string{socketTLSSource, socketTLSPosix, socketTransferSource, socketConnectSource, socketAcceptSource, socketPollSource} {
+			for _, path := range []string{socketTransferSource, socketConnectSource, socketAcceptSource, socketPollSource} {
 				graph.LiveFiles[path] = true
 			}
-			for _, name := range []string{"__joss_socket_poll", "__joss_socket_accept_wait", "__joss_socket_transfer", "__joss_socket_mode", "__joss_socket_flags", "__joss_socket_connect_wait", "__joss_socket_tls_ready", "__joss_socket_tls_retry", "__joss_socket_tls_wait", "__joss_worker_tcp_dispatch", "__joss_platform_would_block", "__joss_platform_connect_pending"} {
+			for _, name := range []string{"__joss_socket_poll", "__joss_socket_accept_wait", "__joss_socket_transfer", "__joss_socket_mode", "__joss_socket_flags", "__joss_socket_connect_wait", "__joss_worker_tcp_dispatch", "__joss_platform_would_block", "__joss_platform_connect_pending"} {
 				graph.LiveFunctions[name] = true
 			}
 		}
@@ -216,38 +193,15 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 			aliases[name] = names
 		}
 	}
-	tlsLoader, tlsCandidates := tlsLibraryUnits(osName, arch)
 	for name, f := range lib.Functions {
-		// Direct TCP and POSIX signing can already have linked these exact
-		// owners. Never reuse a different source unit or ABI.
+		// Direct TCP can already have linked these exact owners. Never reuse
+		// a different source unit or ABI.
 		shared := runtimeEntry{}
 		switch {
 		case osName == "darwin" && name == "__joss_mem_read_u32_le":
 			shared = runtimeEntry{name, "<std/mem/byte_view.joss>", TypeI64, []Type{TypeI64}}
 		case linux && name == "__joss_linux_tcp_close":
 			shared = runtimeEntry{name, f.SourceFile, TypeI64, []Type{TypeI64}}
-		case osName != "windows" && name == "__joss_ssl_library_name":
-			shared = runtimeEntry{name, tlsCandidates, TypeString, []Type{TypeI64}}
-		case osName != "windows" && name == "__joss_crypto_library_name":
-			shared = runtimeEntry{name, tlsCandidates, TypeString, []Type{TypeI64}}
-		case osName != "windows" && name == "__joss_ssl_open":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
-		case osName != "windows" && name == "__joss_crypto_open":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
-		case osName != "windows" && name == "__joss_ssl_address":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64, TypeString}}
-		case osName != "windows" && name == "__joss_ssl_unload":
-			shared = runtimeEntry{name, tlsLoader, TypeVoid, []Type{TypeI64}}
-		case osName != "windows" && name == "__joss_system_cert_store_open":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
-		case osName != "windows" && name == "__joss_system_cert_store_next":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64, TypeI64}}
-		case osName != "windows" && name == "__joss_system_cert_store_close":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, []Type{TypeI64}}
-		case osName != "windows" && name == "__joss_system_cert_scratch_alloc":
-			shared = runtimeEntry{name, tlsLoader, TypeI64, nil}
-		case osName != "windows" && name == "__joss_system_cert_scratch_free":
-			shared = runtimeEntry{name, tlsLoader, TypeVoid, []Type{TypeI64}}
 		}
 		if prog.Functions["fn_"+name] != nil || prog.Functions[name] != nil &&
 			(shared.name == "" || !shared.matches(f) || !shared.matches(prog.Functions[name])) {
@@ -311,23 +265,6 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 		socketABIEntry{runtimeEntry{"__joss_socket_resolve", source, TypeI64, []Type{TypeString, TypeString}}, []string{"joss_dial_resolve"}},
 		socketABIEntry{runtimeEntry{"__joss_socket_free_addresses", source, TypeVoid, []Type{TypeI64}}, []string{"joss_dial_free"}},
 	)
-	loader, _ := tlsLibraryUnits(osName, arch)
-	source = loader
-	bind("__joss_ssl_open", 0, "joss_tls_open")
-	entries = append(entries, socketABIEntry{runtimeEntry{"__joss_ssl_unload", source, TypeVoid, []Type{TypeI64}}, []string{"joss_tls_unload"}})
-	source = "<std/net/tls_library.joss>"
-	for _, op := range []string{"method", "context", "trust", "verify", "session", "fd", "bind", "sni", "hostname"} {
-		args := []Type{TypeI64, TypeI64}
-		switch op {
-		case "method":
-			args = args[:1]
-		case "verify", "fd":
-			args = append(args, TypeI64)
-		case "sni", "hostname":
-			args = append(args, TypeString)
-		}
-		entries = append(entries, socketABIEntry{runtimeEntry{"__joss_ssl_" + op, source, TypeI64, args}, []string{"joss_tls_" + op}})
-	}
 	source = socketObjectSource
 	bind("__joss_socket_class_id", 0, "joss_socket_type_id")
 	bind("__joss_socket_next_address", 1, "joss_dial_next")
@@ -349,7 +286,6 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 	release := []string{"joss_socket_release", "joss_dial_release", "joss_listener_release"}
 	if cancellable && osName != "windows" {
 		source = socketPosixEvents
-		bind("__joss_worker_tcp_dispatch", 4, "joss_socket_tls_read", "joss_socket_tls_send", "joss_tls_connect")
 		bind("__joss_worker_tcp_accept", 1, "joss_socket_accept_fd")
 		bind("__joss_worker_tcp_read", 3, "joss_socket_read_platform")
 		bind("__joss_worker_tcp_send", 3, "joss_socket_send_platform")
@@ -364,7 +300,6 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 		if osName == "windows" && cancellable {
 			bind("__joss_socket_receive_descriptor", 3, "__joss_socket_wait_read")
 			source = socketWindowsEvents
-			bind("__joss_worker_tls", 4, "joss_socket_tls_read", "joss_socket_tls_send", "joss_tls_connect")
 			bind("__joss_worker_tcp_accept", 1, "joss_socket_accept_fd")
 			bind("__joss_worker_tcp_read", 3, "joss_socket_read_platform")
 			bind("__joss_worker_tcp_send", 3, "joss_socket_send_platform")

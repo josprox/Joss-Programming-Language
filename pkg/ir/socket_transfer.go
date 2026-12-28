@@ -11,40 +11,18 @@ import (
 
 const socketPosixEvents = "<std/net/socket_events.posix.joss>"
 const socketWindowsEvents = "<std/net/socket_events.windows.joss>"
-const socketTLSWindows = "<std/net/socket_tls.windows.joss>"
-const socketTLSPosix = "<std/net/socket_tls.posix.joss>"
-const socketTLSSource = "<std/net/socket_tls.joss>"
 const socketConnectSource = "<std/net/socket_connect.joss>"
 const socketAcceptSource = "<std/net/socket_accept.joss>"
 const socketPollSource = "<std/net/socket_poll.joss>"
 const socketTransferSource = "<std/net/socket_transfer.joss>"
 
-func tlsLibraryUnits(osName, arch string) (string, string) {
-	if osName == "windows" {
-		return "<std/sys/tls_library.windows.joss>", "<std/sys/tls_library.windows-" + arch + ".joss>"
-	}
-	if osName == "android" {
-		osName = "linux"
-	}
-	return "<std/sys/tls_library.posix.joss>", "<std/sys/tls_library." + osName + ".joss>"
-}
-
 func socketTransferLibrary(osName, arch string) func() (*analyzer.PreparedProgram, error) {
 	return sync.OnceValues(func() (*analyzer.PreparedProgram, error) {
-		paths := map[string]bool{socketPosixEvents: true, socketPollSource: true, socketTransferSource: true, socketAcceptSource: true, socketConnectSource: true, socketTLSSource: true, socketTLSPosix: true}
+		paths := map[string]bool{socketPosixEvents: true, socketPollSource: true, socketTransferSource: true, socketAcceptSource: true, socketConnectSource: true}
 		env := analyzer.NewEnvironment()
-		loader, candidates := tlsLibraryUnits(osName, arch)
-		addTLS := func() {
-			paths[loader] = true
-			paths[candidates] = true
-			paths["<std/net/tls_library.joss>"] = true
-			paths["<std/mem/scheduler_events.joss>"] = true
-			env.Builtins["__joss_os_alloc_pages"] = analyzer.Callable{Name: "__joss_os_alloc_pages", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
-		}
 		env.Builtins["check_cancellation"] = analyzer.Callable{Name: "check_cancellation", ReturnType: typesystem.Type{Kind: typesystem.Void}}
 		if osName == "windows" {
-			paths = map[string]bool{socketTLSSource: true, socketTLSWindows: true, socketWindowsEvents: true, "<std/sys/win32.joss>": true}
-			addTLS()
+			paths = map[string]bool{socketWindowsEvents: true, "<std/sys/win32.joss>": true}
 			paths["<std/system/events.joss>"] = true
 			paths["<std/mem/byte_view.joss>"] = true
 			env.Builtins["__joss_binary_length"] = analyzer.Callable{Name: "__joss_binary_length", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
@@ -65,7 +43,6 @@ func socketTransferLibrary(osName, arch string) func() (*analyzer.PreparedProgra
 			env.Builtins["__joss_binary_length"] = analyzer.Callable{Name: "__joss_binary_length", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 			env.Builtins["__joss_syscall"] = analyzer.Callable{Name: "__joss_syscall", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 		}
-		addTLS()
 		return prepareEmbeddedUnits("socket transfer", paths, env, std.GetStdlibUnitsForTarget(osName, arch))
 	})
 }
@@ -84,7 +61,6 @@ type socketPolicy uint8
 const (
 	socketFull socketPolicy = iota
 	socketDialOnly
-	socketTLSOnly
 )
 
 // EmitSocketTransfer links only the poll and transfer policy referenced by
@@ -102,13 +78,8 @@ func EmitDarwinDial(prog *Program, arch string, label func(string), emit func(*F
 	return emitSocketPolicy(prog, "darwin", arch, label, emit, socketDialOnly)
 }
 
-// EmitWindowsSocketTLS only links the common retry loop and Winsock events.
-func EmitWindowsSocketTLS(prog *Program, arch string, emit func(*Function) error) error {
-	return emitSocketPolicy(prog, "windows", arch, nil, emit, socketTLSOnly)
-}
-
-// EmitWindowsSocketOperations adds the shared event lifetime, nonblocking
-// transfer loops and cancellation policy to the Windows TLS subset.
+// EmitWindowsSocketOperations links the shared event lifetime, nonblocking
+// transfer loops and cancellation policy for Windows sockets.
 func EmitWindowsSocketOperations(prog *Program, arch string, emit func(*Function) error) error {
 	return emitSocketPolicy(prog, "windows", arch, nil, emit, socketFull)
 }
@@ -131,9 +102,7 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 		arity               int
 	}
 	var owners []owner
-	adapter := socketTLSWindows
 	if osName != "windows" {
-		adapter = socketTLSPosix
 		platform := "<std/sys/socket_io.darwin.joss>"
 		if osName == "linux" {
 			platform = "<std/sys/socket_io.linux-" + arch + ".joss>"
@@ -169,17 +138,10 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 			)
 		}
 	}
-	if !dialOnly {
-		owners = append(owners,
-			owner{"__joss_socket_tls_wait", adapter, "", 5},
-			owner{"__joss_socket_tls_ready", adapter, "", 3},
-			owner{"__joss_socket_tls_retry", socketTLSSource, "", 5},
-		)
-	}
 	// An application must never be able to shadow a physical operation.
 	reserved := []string{"__joss_socket_poll_once", "__joss_socket_recv_once", "__joss_socket_send_once", "__joss_darwin_send_raw",
 		"__joss_socket_connect_once", "__joss_socket_error", "__joss_socket_accept_once", "__joss_socket_fcntl",
-		"__joss_socket_close_fd", "__joss_socket_nonblock_mask", "fn___joss_tls_step", "__joss_win_wait_multiple"}
+		"__joss_socket_close_fd", "__joss_socket_nonblock_mask", "__joss_win_wait_multiple"}
 	if osName != "windows" && !dialOnly {
 		reserved = append(reserved, "__joss_socket_event_pair", "__joss_socket_event_close",
 			"__joss_socket_event_cancelled", "__joss_socket_event_update")
@@ -197,6 +159,7 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 			owner{"__joss_socket_unwatch", socketWindowsEvents, "", 4},
 			owner{"__joss_win_socket_perform", socketWindowsEvents, "", 5},
 			owner{"__joss_win_socket_restore", socketWindowsEvents, "", 2},
+			owner{"__joss_win_socket_wait_ready", socketWindowsEvents, "", 1},
 		)
 		reserved = append(reserved, "__joss_win_socket_update", "__joss_win_socket_send", "__joss_win_socket_connect",
 			"__joss_win_socket_check", "__joss_socket_wait_accept", "__joss_socket_wait_read", "__joss_win_socket_submit", "__joss_wait_windows_read")

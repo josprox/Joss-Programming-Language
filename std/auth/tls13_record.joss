@@ -1,27 +1,33 @@
-// RFC 8446 TLS 1.3 encrypted records for TLS_CHACHA20_POLY1305_SHA256.
+// RFC 8446 TLS 1.3 encrypted records for TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_128_GCM_SHA256.
 // Use one instance per direction and traffic secret.
 public record JossTLS13Plaintext(int $type, array<int> $content)
 
 public class JossTLS13RecordCipher {
     private array<int> $key
     private array<int> $iv
+    private JossAES128GCM|null $gcm = null
     private array<int> $sequence
     private bool $exhausted
     private bool $failed
 
-    public func Init(array<int> $secret): void {
+    public func Init(array<int> $secret, int $suite = 4867): void {
         guard (count($secret) == 32) : {
             throw "TLS 1.3 requires a SHA-256 traffic secret"
         }
+        int $keyLength = JossTLS13KeySchedule::keyLength($suite)
         array<int> $empty = []
-        $this->key = JossHKDF::expandTLS13Label($secret, "key", $empty, 32)
+        $this->key = JossHKDF::expandTLS13Label($secret, "key", $empty, $keyLength)
         $this->iv = JossHKDF::expandTLS13Label($secret, "iv", $empty, 12)
+        $this->gcm = null
+        ($suite == 4865) ? {
+            $this->gcm = new JossAES128GCM($this->key)
+        }
         $this->sequence = [0, 0, 0, 0, 0, 0, 0, 0]
         $this->exhausted = false
         $this->failed = false
     }
 
-    private func nonce(): array<int> {
+    private func nonce() : array<int> {
         guard (!$this->failed) : {
             throw "TLS 1.3 record cipher failed"
         }
@@ -73,7 +79,9 @@ public class JossTLS13RecordCipher {
         $inner[] = $type
         int $size = $length + 17
         array<int> $header = [23, 3, 3, $size >> 8, __joss_bit_and($size, 255)]
-        array<int> $sealed = JossChaCha20Poly1305::seal($this->key, $this->nonce(), $header, $inner)
+        array<int> $nonce = $this->nonce()
+        JossAES128GCM|null $gcm = $this->gcm
+        array<int> $sealed = ($gcm !== null) ? $gcm->seal($nonce, $header, $inner) : JossChaCha20Poly1305::seal($this->key, $nonce, $header, $inner)
         $this->advance()
         foreach ($sealed as $byte) {
             $header[] = $byte
@@ -100,7 +108,8 @@ public class JossTLS13RecordCipher {
             $sealed[] = $record[$index]
             $index++
         }
-        array<int> $inner = JossChaCha20Poly1305::open($this->key, $nonce, $header, $sealed)
+        JossAES128GCM|null $gcm = $this->gcm
+        array<int> $inner = ($gcm !== null) ? $gcm->open($nonce, $header, $sealed) : JossChaCha20Poly1305::open($this->key, $nonce, $header, $sealed)
         guard (count($inner) <= 16385) : {
             throw "TLS 1.3 inner plaintext record exceeds 16385 bytes"
         }

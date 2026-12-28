@@ -24,10 +24,10 @@ JossBytes $client = JossTLS13Hello::client("db.example", $random, $session, $sha
 guard ($client->readU8(0) == 1 && $client->readU16BE(2) == $client->len() - 4 && $client->readU16BE(4) == 771) : {
     throw "Invalid ClientHello handshake header"
 }
-guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(44) == 4867) : {
+guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(42) == 4 && $client->readU16BE(44) == 4867 && $client->readU16BE(46) == 4865) : {
     throw "Invalid ClientHello compatibility fields"
 }
-guard ($client->readU16BE(48) == $client->len() - 50 && $client->readU16BE(50) == 0 && $client->readU16BE(52) == 15 && $client->readU16BE(57) == 10 && $client->readU8(59) == 100) : {
+guard ($client->readU16BE(50) == $client->len() - 52 && $client->readU16BE(52) == 0 && $client->readU16BE(54) == 15 && $client->readU16BE(59) == 10 && $client->readU8(61) == 100) : {
     throw "Invalid ClientHello SNI extension"
 }
 guard ($client->readU16BE($client->len() - 42) == 51 && $client->readU8($client->len() - 32) == 70 && $client->readU8($client->len() - 1) == 101) : {
@@ -54,6 +54,16 @@ while ($i < 32) {
     }
     $i++
 }
+JossTLS13ServerHello $chachaHello = JossTLS13Hello::serverHello($server, $session, false)
+guard ($chachaHello->cipher == 4867 && $chachaHello->group == 29) : {
+    throw "Invalid ServerHello ChaCha20 negotiation"
+}
+$server->writeAt(43, 1)
+JossTLS13ServerHello $aesHello = JossTLS13Hello::serverHello($server, $session, false)
+guard ($aesHello->cipher == 4865 && $aesHello->group == 29) : {
+    throw "Invalid ServerHello AES-128-GCM negotiation"
+}
+$server->writeAt(43, 3)
 $server->writeAt(52, 3)
 bool $rejected = false
 try {

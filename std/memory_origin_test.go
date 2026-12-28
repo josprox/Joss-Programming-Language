@@ -52,7 +52,7 @@ func TestMemoryOriginDiagnosticsContract(t *testing.T) {
 
 	requiredHints := []string{
 		"[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC]",
-		"std/sys/tls_library.*.joss",
+		"std/net/socket_tls_pure.joss",
 		"std/database/sqlite_ffi.joss",
 		"[ORIGEN: LENGUAJE / HEAP JOSS]",
 		"[ORIGEN: LENGUAJE / FRAGMENTACIÓN]",

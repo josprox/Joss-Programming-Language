@@ -1,2 +1,0 @@
-// RSA-SHA256 signing now runs in pure Joss via __joss_rsa_sign_sha256_pure
-// in std/auth/rsa_native.joss. No OpenSSL/POSIX platform FFI is required here.

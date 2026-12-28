@@ -20,28 +20,21 @@ public func __joss_database_tcp_connect(string $host, int $port): mixed {
     return __joss_tcp_connect($host, $port, 0)
 }
 
-// Socket.send performs one write. Protocols requiring the whole payload
-// use __joss_tcp_write, which advances by the number of transmitted bytes.
-public func __joss_native_Socket_send(Socket $socket, string $data): int {
+// Runtime hooks populated lazily by std/net/socket_tls_pure.joss so plain TCP
+// binaries never pull std/auth/ into the reachable compilation graph.
+public class JossTLSSocketHooks {
+    public static mixed $send = null
+    public static mixed $receive = null
+    public static mixed $close = null
+}
+
+public func __joss_tcp_write_plain(Socket $sock, string $data): int {
     int $length = __joss_view_size($data)
     ($length == 0) ? {
         return 0
     }
-    int $sent = __joss_socket_send_raw($socket, __joss_view_base($data), $length)
-    guard ($sent > 0 && $sent <= $length) : {
-        throw "Socket::send failed"
-    }
-    return $sent
-}
-
-public func __joss_tcp_write(mixed $socket, string $data): int {
-    ($socket == null) ? {
-        return - 1
-    }
     int $total = 0
     // Socket results count bytes, even when a write splits a UTF-8 sequence.
-    Socket $sock = $socket
-    int $length = __joss_view_size($data)
     int $base = __joss_view_base($data)
     while ($total < $length) {
         int $remaining = $length - $total
@@ -54,10 +47,105 @@ public func __joss_tcp_write(mixed $socket, string $data): int {
     return $total
 }
 
-// Winsock and SSL_read require a signed 32-bit count with room for NUL.
+public func __joss_tcp_read_plain(Socket $sock, int $maxBytes) : string {
+    int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
+    return __joss_view_receive($sock, $limit)
+}
+
+public func __joss_tcp_close_plain(mixed $socket) : void {
+    ($socket != null) ? {
+        Socket $sock = $socket
+        __joss_view_close($sock)
+    }
+}
+
+// Socket.send performs one write. Protocols requiring the whole payload
+// use __joss_tcp_write, which advances by the number of transmitted bytes.
+public func __joss_native_Socket_send(Socket $socket, string $data) : int {
+    int $length = __joss_view_size($data)
+    ($length == 0) ? {
+        return 0
+    }
+    int $tlsId = __joss_view_tls_id($socket)
+    ($tlsId > 0) ? {
+        mixed $hook = JossTLSSocketHooks::$send
+        guard ($hook != null) : {
+            throw "Pure TLS transport hooks not initialized"
+        }
+        int $tlsSent = $hook($tlsId, $data)
+        guard ($tlsSent > 0 && $tlsSent <= $length) : {
+            throw "Socket::send failed"
+        }
+        return $tlsSent
+    }
+    int $sent = __joss_socket_send_raw($socket, __joss_view_base($data), $length)
+    guard ($sent > 0 && $sent <= $length) : {
+        throw "Socket::send failed"
+    }
+    return $sent
+}
+
+public func __joss_tcp_write(mixed $socket, string $data): int {
+    ($socket == null) ? {
+        return - 1
+    }
+    Socket $sock = $socket
+    int $tlsId = __joss_view_tls_id($sock)
+    ($tlsId > 0) ? {
+        int $length = __joss_view_size($data)
+        ($length == 0) ? {
+            return 0
+        }
+        mixed $hook = JossTLSSocketHooks::$send
+        guard ($hook != null) : {
+            throw "Pure TLS transport hooks not initialized"
+        }
+        int $total = 0
+        while ($total < $length) {
+            int $remaining = $length - $total
+            string $chunk = $data
+            ($total > 0) ? {
+                own<JossBuffer> $tail = new JossBuffer($remaining)
+                $tail->appendSlice($data, $total, $remaining)
+                $chunk = $tail->toString()
+            }
+            int $written = $hook($tlsId, $chunk)
+            ($written <= 0 || $written > $remaining) ? {
+                return - 1
+            }
+            $total = $total + $written
+        }
+        return $total
+    }
+    return __joss_tcp_write_plain($sock, $data)
+}
+
+// Winsock and TLS record readers require a signed 32-bit count.
 public func __joss_native_Socket_receive(Socket $socket, int $maxBytes) : string {
     int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
-    return __joss_view_receive($socket, $limit)
+    int $tlsId = __joss_view_tls_id($socket)
+    ($tlsId > 0) ? {
+        mixed $hook = JossTLSSocketHooks::$receive
+        guard ($hook != null) : {
+            throw "Pure TLS transport hooks not initialized"
+        }
+        string $chunk = $hook($tlsId, $limit)
+        return $chunk
+    }
+    return __joss_tcp_read_plain($socket, $limit)
+}
+
+public func __joss_native_Socket_close(Socket $socket) : void {
+    int $tlsId = __joss_view_tls_id($socket)
+    ($tlsId > 0) ? {
+        mixed $hook = JossTLSSocketHooks::$close
+        guard ($hook != null) : {
+            throw "Pure TLS transport hooks not initialized"
+        }
+        $hook($tlsId, $socket)
+        return
+    }
+    __joss_tcp_close_plain($socket)
 }
 
 public func __joss_socket_recv_bytes(mixed $socket, int $maxBytes) : array<int> {
@@ -91,7 +179,7 @@ public func __joss_tcp_read(mixed $socket, int $n = 4096) : string {
     return __joss_tcp_read_bytes($socket, $n)
 }
 
-public func __joss_tcp_close(mixed $socket): void {
+public func __joss_tcp_close(mixed $socket) : void {
     ($socket != null) ? {
         Socket $sock = $socket
         $sock->close()
@@ -102,7 +190,8 @@ public func __joss_tcp_write_byte_array(mixed $socket, array<int> $bytes) : int 
     return __joss_socket_send_bytes($socket, $bytes)
 }
 
-// Pack once. The shared byte writer retries without rebuilding array tails.
+// Pack once. The plain byte writer retries without rebuilding array tails or
+// recursing through pure TLS socket hooks.
 public func __joss_socket_send_bytes(mixed $socket, array<int> $bytes): int {
     int $length = count($bytes)
     ($length == 0) ? {
@@ -117,7 +206,8 @@ public func __joss_socket_send_bytes(mixed $socket, array<int> $bytes): int {
         $buffer->appendByte($bytes[$index])
         $index++
     }
-    return __joss_tcp_write($socket, $buffer->toString())
+    Socket $sock = $socket
+    return __joss_tcp_write_plain($sock, $buffer->toString())
 }
 
 public func __joss_tcp_read_byte_array(mixed $socket, int $n) : array<int> {
@@ -125,9 +215,10 @@ public func __joss_tcp_read_byte_array(mixed $socket, int $n) : array<int> {
     ($socket == null || $n <= 0) ? {
         return $out
     }
+    Socket $sock = $socket
     while (count($out) < $n) {
         int $left = $n - count($out)
-        array<int> $chunk = __joss_socket_recv_bytes($socket, $left > 65536 ? 65536 : $left)
+        array<int> $chunk = __joss_view_bytes(__joss_tcp_read_plain($sock, $left > 65536 ? 65536 : $left))
         (count($chunk) == $n) ? {
             return $chunk
         }

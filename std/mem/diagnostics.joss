@@ -90,7 +90,7 @@ public class JossMemDiagnostics {
 
     public static func originHint(string $origin, int $httpCount, int $sqlCount, string $route) : string {
         ($origin == "external_c_ffi_or_glibc" && $httpCount > 0) ? {
-            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras HTTP/TLS saliente en " . $route . " -> revisar std/sys/tls_library.*.joss, std/net/tls_library.joss (OpenSSL/dlopen/glibc malloc)"
+            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras HTTP/TLS saliente en " . $route . " -> revisar std/net/socket_tls_pure.joss, std/auth/tls13_connection.joss (TLS puro/glibc malloc)"
         }
         ($origin == "external_c_ffi_or_glibc" && $sqlCount > 0) ? {
             return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras SQL en " . $route . " -> revisar std/database/sqlite_ffi.joss, std/sys/sqlite.*.joss (SQLite/glibc malloc)"

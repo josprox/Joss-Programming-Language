@@ -1,6 +1,8 @@
 // RFC 8446 ClientHello and ServerHello for a full TLS 1.3 handshake.
 public record JossTLS13KeyShare(int $group, array<int> $key)
 
+public record JossTLS13ServerHello(int $cipher, int $group, array<int> $key)
+
 public class JossTLS13Hello {
     private static func writeBytes(JossBytes $target, array<int> $value): void {
         foreach ($value as $byte) {
@@ -52,9 +54,9 @@ public class JossTLS13Hello {
         bool $offerP256 = count($p256) == 65
         self::writeBytes($groups, $offerP256 ? [0, 4, 0, 29, 0, 23] : [0, 2, 0, 29])
         JossBytes $signatures = new JossBytes()
-        self::writeBytes($signatures, [0, 2, 8, 4])
+        self::writeBytes($signatures, [0, 4, 8, 4, 4, 3])
         JossBytes $certificateSignatures = new JossBytes()
-        self::writeBytes($certificateSignatures, [0, 4, 8, 4, 4, 1])
+        self::writeBytes($certificateSignatures, [0, 6, 8, 4, 4, 1, 4, 3])
         JossBytes $key = new JossBytes()
         self::writeBytes($key, [0, $offerP256 ? 105 : 36, 0, 29, 0, 32])
         self::writeBytes($key, $keyShare)
@@ -76,8 +78,8 @@ public class JossTLS13Hello {
         self::writeBytes($body, $random)
         $body->writeU8(count($session))
         self::writeBytes($body, $session)
-        // TLS_CHACHA20_POLY1305_SHA256 and the single null compression method.
-        self::writeBytes($body, [0, 2, 19, 3, 1, 0])
+        // TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256, and the single null compression method.
+        self::writeBytes($body, [0, 4, 19, 3, 19, 1, 1, 0])
         $body->writeU16BE($extensions->len())
         self::writeBytes($body, $extensions->data)
         JossBytes $message = new JossBytes()
@@ -106,6 +108,11 @@ public class JossTLS13Hello {
     }
 
     public static func serverShare(JossBytes $message, array<int> $session, bool $offerP256): JossTLS13KeyShare {
+        JossTLS13ServerHello $hello = self::serverHello($message, $session, $offerP256)
+        return new JossTLS13KeyShare($hello->group, $hello->key)
+    }
+
+    public static func serverHello(JossBytes $message, array<int> $session, bool $offerP256): JossTLS13ServerHello {
         int $total = $message->len()
         guard ($total >= 44 && $message->readU8(0) == 2 && $message->readU32BE(0) - 33554432 == $total - 4 && $message->readU16BE(4) == 771) : {
             throw "Invalid TLS ServerHello header"
@@ -123,7 +130,8 @@ public class JossTLS13Hello {
             $i++
         }
         int $offset = 39 + $sessionLength
-        guard ($message->readU16BE($offset) == 4867 && $message->readU8($offset + 2) == 0) : {
+        int $cipher = $message->readU16BE($offset)
+        guard (($cipher == 4867 || $cipher == 4865) && $message->readU8($offset + 2) == 0) : {
             throw "TLS ServerHello selected an unsupported cipher or compression"
         }
         int $extensionsLength = $message->readU16BE($offset + 3)
@@ -165,6 +173,6 @@ public class JossTLS13Hello {
         guard ($versionSeen && $group != 0) : {
             throw "TLS ServerHello omitted the supported version or key share"
         }
-        return new JossTLS13KeyShare($group, $keyShare)
+        return new JossTLS13ServerHello($cipher, $group, $keyShare)
     }
 }

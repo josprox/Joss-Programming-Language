@@ -908,14 +908,8 @@ func lowerOneWireInst(prog *ir.Program, fn *ir.Function, rawInst ir.Instruction,
 						break
 					}
 				}
-				if concrete.Symbol == "__joss_ssl_invoke" && (fn.SourceFile != "<std/net/tls_library.joss>" || len(concrete.Args) != 5) {
-					return nil, fmt.Errorf("JOSS-WIRE-005: invalid OpenSSL call owner or ABI in %s", fn.Name)
-				}
 				if concrete.Symbol == "__joss_sqlite_invoke" && (fn.SourceFile != "<std/sys/sqlite.linux.joss>" || len(concrete.Args) != 6) {
 					return nil, fmt.Errorf("JOSS-WIRE-005: invalid SQLite call owner or ABI in %s", fn.Name)
-				}
-				if concrete.Symbol == "__joss_crypto_invoke" && (fn.SourceFile != "<std/auth/rsa_native.posix.joss>" || len(concrete.Args) != 6) {
-					return nil, fmt.Errorf("JOSS-WIRE-005: invalid EVP call owner or ABI in %s", fn.Name)
 				}
 				if concrete.Symbol == "joss_timer_wait" && fn.SourceFile == "<std/date/timer.joss>" && prog.Functions["__joss_worker_delay"] != nil {
 					item.op, item.callee, mayThrow = "call", "__joss_worker_delay", true

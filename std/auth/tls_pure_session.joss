@@ -1,0 +1,154 @@
+// Pure-Joss TLS client session supporting TLS 1.3 with safe TLS 1.2 fallback.
+// Never falls back on cancellation, X.509, certificate, hostname, SAN, trust,
+// validity, issuer, or signature failures.
+// Remainder buffering delegates to JossTLS13Connection/JossTLS12Connection so
+// this module requires no raw arena authority.
+public class JossPureTLSSession {
+    private JossTLS13Connection|null $tls13 = null
+    private JossTLS12Connection|null $tls12 = null
+    private mixed $socket = null
+    private bool $closed = false
+
+    public func Init(mixed $socket, JossTLS13Connection|null $tls13 = null, JossTLS12Connection|null $tls12 = null): void {
+        guard ($socket != null) : {
+            throw "TLS session requires an established socket"
+        }
+        guard (($tls13 != null && $tls12 == null) || ($tls13 == null && $tls12 != null)) : {
+            throw "TLS session requires exactly one active protocol connection"
+        }
+        $this->socket = $socket
+        $this->tls13 = $tls13
+        $this->tls12 = $tls12
+        $this->closed = false
+    }
+
+    private static func isNoFallbackError(string $err): bool {
+        string $lower = strtolower($err)
+        return strpos($lower, "executioncancelled") !== false
+        || strpos($lower, "task cancelled") !== false
+        || strpos($lower, "x.509") !== false
+        || strpos($lower, "certificate") !== false
+        || strpos($lower, "san") !== false
+        || strpos($lower, "expired") !== false
+        || strpos($lower, "not yet valid") !== false
+        || strpos($lower, "anchor") !== false
+        || strpos($lower, "trust") !== false
+        || strpos($lower, "signature") !== false
+        || strpos($lower, "hostname") !== false
+        || strpos($lower, "issuer") !== false
+        || strpos($lower, "basicconstraints") !== false
+        || strpos($lower, "keyusage") !== false
+        || strpos($lower, "invalid tls server reference name") !== false
+    }
+
+    public static func dial(string $host, int $port, JossX509Store? $store = null): JossPureTLSSession {
+        JossX509Store $trust = ($store != null) ? $store : JossX509Store::defaultStore()
+        var $sock1 = Socket::tcp($host, strval($port))
+        guard ($sock1 != null) : {
+            throw "connect failed for " . $host . ":" . strval($port)
+        }
+        JossTLS13Connection|null $conn13 = null
+        try {
+            $conn13 = new JossTLS13Connection($sock1, $host, null, $trust)
+        }  catch ($err) {
+            string $msg = strval($err)
+            (self::isNoFallbackError($msg)) ? {
+                throw $msg
+            }
+        }
+        ($conn13 != null) ? {
+            return new JossPureTLSSession($sock1, $conn13, null)
+        }
+        var $sock2 = Socket::tcp($host, strval($port))
+        guard ($sock2 != null) : {
+            throw "connect failed for " . $host . ":" . strval($port)
+        }
+        JossTLS12Connection $conn12 = new JossTLS12Connection($sock2, $host, null, false, $trust)
+        return new JossPureTLSSession($sock2, null, $conn12)
+    }
+
+    public func socket() : mixed {
+        return $this->socket
+    }
+
+    public func writeBytes(array<int> $bytes): int {
+        guard (!$this->closed) : {
+            throw "TLS connection is closed"
+        }
+        int $size = count($bytes)
+        ($size == 0) ? {
+            return 0
+        }
+        JossTLS13Connection|null $c13 = $this->tls13
+        ($c13 != null) ? {
+            $c13->write($bytes)
+            return $size
+        }
+        JossTLS12Connection|null $c12 = $this->tls12
+        ($c12 != null) ? {
+            $c12->write($bytes)
+            return $size
+        }
+        throw "TLS connection is closed"
+    }
+
+    public func writeString(string $data) : int {
+        guard (!$this->closed) : {
+            throw "TLS connection is closed"
+        }
+        int $size = __joss_view_size($data)
+        ($size == 0) ? {
+            return 0
+        }
+        return $this->writeBytes(__joss_view_bytes($data))
+    }
+
+    public func readAvailableBytes(int $maxBytes) : array<int> {
+        ($this->closed) ? {
+            return[]
+        }
+        int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
+        JossTLS13Connection|null $c13 = $this->tls13
+        ($c13 != null) ? {
+            return $c13->readAtMost($limit)
+        }
+        JossTLS12Connection|null $c12 = $this->tls12
+        ($c12 != null) ? {
+            return $c12->readAtMost($limit)
+        }
+        return[]
+    }
+
+    public func readAvailableString(int $maxBytes) : string {
+        array<int> $bytes = $this->readAvailableBytes($maxBytes)
+        int $len = count($bytes)
+        ($len == 0) ? {
+            return ""
+        }
+        own<JossBuffer> $buf = new JossBuffer($len)
+        int $i = 0
+        while ($i < $len) {
+            $buf->appendByte($bytes[$i])
+            $i++
+        }
+        return $buf->toString()
+    }
+
+    public func close() : void {
+        ($this->closed) ? {
+            return
+        }
+        $this->closed = true
+        JossTLS13Connection|null $c13 = $this->tls13
+        JossTLS12Connection|null $c12 = $this->tls12
+        $this->tls13 = null
+        $this->tls12 = null
+        ($c13 != null) ? {
+            $c13->close()
+            return
+        }
+        ($c12 != null) ? {
+            $c12->close()
+        }
+    }
+}

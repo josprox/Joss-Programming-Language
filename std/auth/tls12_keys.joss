@@ -60,11 +60,11 @@ public class JossTLS12Keys {
         foreach ($clientRandom as $byte) {
             $seed[] = $byte
         }
-        ($suite == 49199) ? {
+        ($suite == 49199 || $suite == 49195) ? {
             array<int> $aes = self::prf($this->master, "key expansion", $seed, 40)
             return new JossTLS12TrafficKeys(self::bytes($aes, 0, 16), self::bytes($aes, 16, 16), self::bytes($aes, 32, 4), self::bytes($aes, 36, 4))
         }
-        guard ($suite == 52392) : {
+        guard ($suite == 52392 || $suite == 52393) : {
             throw "Unsupported TLS 1.2 cipher suite"
         }
         array<int> $block = self::prf($this->master, "key expansion", $seed, 88)

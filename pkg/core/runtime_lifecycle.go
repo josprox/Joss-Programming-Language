@@ -165,8 +165,6 @@ func isNativeOnlyStdlibUnit(path string) bool {
 		"std/sys/sqlite.darwin+windows.joss",
 		"std/database/mysql_native.joss",
 		"std/auth/rsa_native.joss",
-		"std/auth/rsa_native.windows.joss",
-		"std/auth/rsa_native.posix.joss",
 		"std/date/datetime.joss",
 		"std/database/blueprint.joss",
 		"std/database/model_native.joss",

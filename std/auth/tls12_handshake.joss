@@ -1,4 +1,4 @@
-// TLS 1.2 full handshake with ECDHE-RSA and ChaCha20-Poly1305.
+// TLS 1.2 full handshake with ECDHE-RSA/ECDSA and AES-128-GCM/ChaCha20-Poly1305.
 public record JossTLS12ServerHello(int $suite, array<int> $random)
 
 public record JossTLS12PeerKey(int $group, array<int> $key)
@@ -30,16 +30,16 @@ public class JossTLS12Handshake {
         JossBytes $body = new JossBytes()
         $body->writeU16BE(771)
         self::append($body, $random)
-        // No session resumption. Offer ECDHE-RSA with AES-128-GCM or ChaCha20.
-        self::append($body, [0, 0, 4, 192, 47, 204, 168, 1, 0])
+        // No session resumption. Offer ECDHE-RSA/ECDSA with AES-128-GCM or ChaCha20.
+        self::append($body, [0, 0, 8, 192, 47, 192, 43, 204, 168, 204, 169, 1, 0])
         JossBytes $extensions = new JossBytes()
         JossTLS13Hello::writeServerName($extensions, $sni)
         // supported_groups: X25519, P-256.
         self::append($extensions, [0, 10, 0, 6, 0, 4, 0, 29, 0, 23])
         // ec_point_formats: uncompressed.
         self::append($extensions, [0, 11, 0, 2, 1, 0])
-        // signature_algorithms: RSA-PSS/SHA256, RSA-PKCS1/SHA256.
-        self::append($extensions, [0, 13, 0, 6, 0, 4, 8, 4, 4, 1])
+        // signature_algorithms: RSA-PSS/SHA256, ECDSA-P256/SHA256, RSA-PKCS1/SHA256.
+        self::append($extensions, [0, 13, 0, 8, 0, 6, 8, 4, 4, 3, 4, 1])
         // extended_master_secret and renegotiation_info.
         self::append($extensions, [0, 23, 0, 0, 255, 1, 0, 1, 0])
         $body->writeU16BE($extensions->len())
@@ -104,11 +104,13 @@ public class JossTLS12Handshake {
         }
         int $session = $message->readU8(38)
         int $offset = 39 + $session
-        guard ($session <= 32 && $total - $offset >= 5 && ($message->readU16BE($offset) == 52392 || $message->readU16BE($offset) == 49199) && $message->readU8($offset + 2) == 0 && $message->readU16BE($offset + 3) == $total - $offset - 5) : {
+        int $suite = $message->readU16BE($offset)
+        bool $supportedSuite = ($suite == 52392 || $suite == 49199 || $suite == 52393 || $suite == 49195)
+        guard ($session <= 32 && $total - $offset >= 5 && $supportedSuite && $message->readU8($offset + 2) == 0 && $message->readU16BE($offset + 3) == $total - $offset - 5) : {
             throw "Unsupported TLS 1.2 cipher, compression or malformed extensions"
         }
         self::validateServerExtensions($message, $offset + 5)
-        return new JossTLS12ServerHello($message->readU16BE($offset), $message->slice(6, 32)->data)
+        return new JossTLS12ServerHello($suite, $message->slice(6, 32)->data)
     }
 
     public static func certificates(JossBytes $message): array<JossX509RSA> {
@@ -133,7 +135,7 @@ public class JossTLS12Handshake {
         return $certificates
     }
 
-    public static func peerKey(JossBytes $message, JossX509RSA $leaf, array<int> $clientRandom, array<int> $serverRandom): JossTLS12PeerKey {
+    public static func peerKey(JossBytes $message, JossX509RSA $leaf, array<int> $clientRandom, array<int> $serverRandom, int $suite = 0): JossTLS12PeerKey {
         int $total = $message->len()
         guard ($total >= 12 && $message->readU8(4) == 3) : {
             throw "Invalid TLS 1.2 named curve key exchange"
@@ -141,15 +143,29 @@ public class JossTLS12Handshake {
         int $group = $message->readU16BE(5)
         int $length = $message->readU8(7)
         int $offset = 8 + $length
-        guard ((($group == 29 && $length == 32) || ($group == 23 && $length == 65)) && $total - $offset == 260 && $message->readU16BE($offset + 2) == 256) : {
+        guard ((($group == 29 && $length == 32) || ($group == 23 && $length == 65)) && $total - $offset >= 4) : {
             throw "Unsupported TLS 1.2 key exchange group or signature length"
+        }
+        int $algorithm = $message->readU16BE($offset)
+        int $sigLen = $message->readU16BE($offset + 2)
+        guard ($total - $offset == 4 + $sigLen && $sigLen > 0) : {
+            throw "Unsupported TLS 1.2 key exchange group or signature length"
+        }
+        guard ($algorithm == 1027 || $algorithm == 2052 || $algorithm == 1025) : {
+            throw "Unsupported TLS 1.2 ServerKeyExchange signature scheme"
+        }
+        bool $ecdsaKey = ($leaf->keyType == "ecdsa_p256" && $algorithm == 1027)
+        bool $rsaKey = ($leaf->keyType == "rsa" && ($algorithm == 2052 || $algorithm == 1025))
+        bool $ecdsaSuite = ($suite == 49195 || $suite == 52393)
+        bool $rsaSuite = ($suite == 49199 || $suite == 52392)
+        guard (($suite == 0 && ($ecdsaKey || $rsaKey)) || ($ecdsaSuite && $ecdsaKey) || ($rsaSuite && $rsaKey)) : {
+            throw "TLS 1.2 cipher suite does not match certificate key or signature scheme"
         }
         JossBytes $signed = new JossBytes()
         self::append($signed, $clientRandom)
         self::append($signed, $serverRandom)
         self::append($signed, $message->slice(4, $offset - 4)->data)
-        int $algorithm = $message->readU16BE($offset)
-        guard ($leaf->verifyTLS12Signature($algorithm, $signed->data, $message->slice($offset + 4, 256)->data)) : {
+        guard ($leaf->verifyTLS12Signature($algorithm, $signed->data, $message->slice($offset + 4, $sigLen)->data)) : {
             throw "Invalid TLS 1.2 ServerKeyExchange signature"
         }
         return new JossTLS12PeerKey($group, $message->slice(8, $length)->data)

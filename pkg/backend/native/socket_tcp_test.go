@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jossecurity/joss/pkg/analyzer"
+	"github.com/jossecurity/joss/pkg/core"
 	"github.com/jossecurity/joss/pkg/ir"
+	"github.com/jossecurity/joss/pkg/parser"
 )
 
 // Inspect the resolved Joss function in the same image that produced the
@@ -175,16 +178,33 @@ func TestARM64SocketTCPEmitsResolverAndConnectPerPlatform(t *testing.T) {
 	}
 }
 
+func lowerPureSocketTLS(t *testing.T, target Target, host, port string) *ir.Program {
+	t.Helper()
+	source := "var $sock = Socket::tls(\"" + host + "\", \"" + port + "\")\n($sock != null) ? {\n\t$sock->close()\n}\n"
+	p := parser.NewParser(parser.NewLexer(source))
+	astProg := p.ParseProgram()
+	if len(p.Errors()) > 0 {
+		t.Fatalf("parse %s Socket::tls probe: %v", target, p.Errors())
+	}
+	report := core.AnalyzeSourceUnitsForTarget([]analyzer.SourceUnit{{Path: "socket_tls_probe.joss", Program: astProg}}, target.OS, target.Arch)
+	if report.Prepared == nil || report.Prepared.HasErrors() {
+		t.Fatalf("analyze %s Socket::tls probe: %v", target, report.Diagnostics)
+	}
+	graph := analyzer.BuildReachabilityGraph(report.Prepared, analyzer.ReachabilityOptions{Entrypoint: "socket_tls_probe.joss"})
+	program, err := ir.LowerAndVerify(report.Prepared, "socket_tls", graph)
+	if err != nil {
+		t.Fatalf("lower %s Socket::tls probe: %v", target, err)
+	}
+	if program.Functions["__joss_native_Socket_tls"] == nil {
+		t.Fatalf("%s Socket::tls probe did not lower __joss_native_Socket_tls", target)
+	}
+	return program
+}
+
 func TestSocketTLSEmitsDynamicAdapterAcrossAllTargets(t *testing.T) {
-	program := ir.NewProgram("socket_tls")
-	main := ir.NewFunction("main", ir.TypeI64)
-	result := main.NewTemp(ir.TypeI64, "tls_socket")
-	main.EntryBlock.AddInstruction(&ir.CallHostServiceInst{
-		Dest: result, ClassName: "Socket", MethodName: "tls",
-		Args: []ir.Value{ir.NewConstString("example.com"), ir.NewConstString("443")},
-	})
-	main.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: ir.NewConstInt(0, ir.TypeI64)})
-	program.AddFunction(main)
+	forbiddenFolded := []string{"libssl", "libcrypto", "crypt32.dll"}
+	forbiddenExact := []string{"dlopen", "SSL_connect", "SSL_read", "SSL_write"}
+	forbiddenIR := []string{"libssl", "libcrypto", "crypt32.dll", "dlopen", "loadlibrarya", "ssl_connect", "ssl_read", "ssl_write"}
 
 	for _, target := range []Target{
 		{OS: "windows", Arch: "amd64"},
@@ -195,28 +215,57 @@ func TestSocketTLSEmitsDynamicAdapterAcrossAllTargets(t *testing.T) {
 		{OS: "darwin", Arch: "arm64"},
 		{OS: "android", Arch: "arm64"},
 	} {
-		binary, _, err := SelectCodeEmitter(target, false).Compile(program)
-		if err != nil {
-			t.Fatalf("compile %s Socket::tls: %v", target, err)
-		}
-		if target.OS == "windows" {
-			for _, symbol := range []string{"LoadLibraryA\x00", "GetProcAddress\x00"} {
-				if !bytes.Contains(binary, []byte(symbol)) {
-					t.Errorf("%s Socket::tls missing %s import", target, symbol[:len(symbol)-1])
+		t.Run(target.OS+"-"+target.Arch, func(t *testing.T) {
+			program := lowerPureSocketTLS(t, target, "example.com", "443")
+			linked, err := linkImageLibraries(program, target)
+			if err != nil {
+				t.Fatalf("link %s Socket::tls: %v", target, err)
+			}
+			for _, fn := range linked.Functions {
+				for _, block := range fn.Blocks {
+					for _, inst := range block.Instructions {
+						switch c := inst.(type) {
+						case *ir.ExternCallInst:
+							libLow := strings.ToLower(c.LibraryPath)
+							symLow := strings.ToLower(c.Symbol)
+							for _, bad := range forbiddenIR {
+								if strings.Contains(libLow, bad) || strings.Contains(symLow, bad) {
+									t.Errorf("%s IR extern call %s!%s in %s unexpectedly references %q", target, c.LibraryPath, c.Symbol, fn.Name, bad)
+								}
+							}
+						case *ir.CallInst:
+							calleeLow := strings.ToLower(c.Callee)
+							for _, bad := range forbiddenIR {
+								if strings.Contains(calleeLow, bad) {
+									t.Errorf("%s IR call %s in %s unexpectedly references %q", target, c.Callee, fn.Name, bad)
+								}
+							}
+						}
+					}
 				}
 			}
-		} else {
-			for _, symbol := range []string{"dlopen\x00", "dlsym\x00"} {
-				if !bytes.Contains(binary, []byte(symbol)) {
-					t.Errorf("%s Socket::tls missing %s import", target, symbol[:len(symbol)-1])
+			binary, _, err := SelectCodeEmitter(target, false).Compile(program)
+			if err != nil {
+				t.Fatalf("compile %s Socket::tls: %v", target, err)
+			}
+			lower := bytes.ToLower(binary)
+			for _, sym := range forbiddenFolded {
+				if bytes.Contains(lower, []byte(sym)) {
+					t.Errorf("%s Socket::tls binary unexpectedly contains %q", target, sym)
 				}
 			}
-		}
-		for _, tlsSym := range []string{"SSL_connect\x00", "SSL_read\x00", "SSL_write\x00", "SSL_set1_host\x00"} {
-			if !bytes.Contains(binary, []byte(tlsSym)) {
-				t.Errorf("%s Socket::tls missing dynamic TLS symbol %q", target, tlsSym[:len(tlsSym)-1])
+			for _, sym := range forbiddenExact {
+				if bytes.Contains(binary, []byte(sym)) {
+					t.Errorf("%s Socket::tls binary unexpectedly contains %q", target, sym)
+				}
 			}
-		}
+			// Frozen seed emitter std/compiler/native/formats/pe.joss:21 always
+			// emits LoadLibraryA in the base kernel32.dll import table for PE32+;
+			// IR checks above prove Socket::tls never imports or calls it.
+			if target.OS != "windows" && bytes.Contains(binary, []byte("LoadLibraryA")) {
+				t.Errorf("%s Socket::tls binary unexpectedly contains %q", target, "LoadLibraryA")
+			}
+		})
 	}
 }
 
@@ -224,14 +273,7 @@ func TestWindowsAMD64SocketTLSJITExecutesCleanlyOnRefusedPort(t *testing.T) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		t.Skip("requires real Windows AMD64")
 	}
-	program := ir.NewProgram("socket_tls_jit")
-	main := ir.NewFunction("main", ir.TypeI64)
-	main.EntryBlock.AddInstruction(&ir.CallHostServiceInst{
-		ClassName: "Socket", MethodName: "tls",
-		Args: []ir.Value{ir.NewConstString("127.0.0.1"), ir.NewConstString("1")},
-	})
-	main.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: ir.NewConstInt(0, ir.TypeI64)})
-	program.AddFunction(main)
+	program := lowerPureSocketTLS(t, Target{OS: "windows", Arch: "amd64"}, "127.0.0.1", "1")
 
 	executable, err := SelectCodeEmitter(Target{OS: "windows", Arch: "amd64"}, false).CompileInMemory(program)
 	if err != nil {

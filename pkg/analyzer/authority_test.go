@@ -164,11 +164,7 @@ func TestMemoryAuthorityRequiresDirectUnsafeExternCall(t *testing.T) {
 		`unsafe { __joss_linux_accept_once(1) }`,
 		`unsafe { __joss_linux_socket_fcntl(1, 1, 1) }`,
 		`unsafe { __joss_platform_nonblock_mask() }`,
-		`unsafe { fn___joss_tls_step(1, 1, 1, 1) }`,
-		`unsafe { __joss_socket_tls_ready(1, 1, 1) }`,
-		`unsafe { __joss_socket_tls_retry(1, 1, 1, 1, 1) }`,
 		`unsafe { __joss_win_wait_multiple(1) }`,
-		`unsafe { __joss_socket_tls_wait(1, 1, 1, 1, 1) }`,
 		`unsafe { __joss_socket_connect_once(1, 1, 1) }`,
 		`unsafe { __joss_socket_error(1, 1, 1) }`,
 		`unsafe { __joss_socket_connect_wait(1, 1, 1, 1) }`,
@@ -211,12 +207,8 @@ func TestMemoryAuthorityRequiresDirectUnsafeExternCall(t *testing.T) {
 		`unsafe { __joss_timer_remove(1, 2) }`,
 		`unsafe { __joss_timer_take_due(1, 2) }`,
 		`unsafe { joss_channel_event_register(1) }`,
-		`unsafe { joss_socket_tls_send(1, 2, 3) }`,
 		`unsafe { joss_socket_read_platform(1, 2, 3) }`,
-		`unsafe { joss_tls_connect(1, 2) }`,
-		`mixed $f = joss_tls_bind`,
 		`unsafe { __joss_dispose_socket(1) }`,
-		`unsafe { __joss_tls_handshake(1, 2, "localhost") }`,
 	} {
 		if prep := analyzeMemorySnippet(t, src); !hasDiagCode(prep, "JOSS-MEM-006") {
 			t.Errorf("%s: %v", src, prep.Diagnostics)

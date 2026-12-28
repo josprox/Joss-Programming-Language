@@ -109,13 +109,10 @@ array<string> $headerParts = []
     }
 }
 string $headerLines = (count($headerParts) > 0) ? implode("", $headerParts) : ""
-($isHttps && strtolower(trim(env("JOSS_TLS_BACKEND", ""))) == "pure") ? {
-    return __joss_http_request_tls_pure($verb, $host, $port, $path, $authority, $headerLines, $body, $hasContentLength)
-}
 var $sock = $isHttps ? Socket::tls($host, strval($port)) : Socket::tcp($host, strval($port))
 guard ($sock != null) : {
-    return {"status" : 0, "body": "", "headers" : {
-    }, "error": $isHttps ? ("TLS connection failed for " . $host . ":" . strval($port) . " (check OpenSSL library, system CA store, or certificate)") : ("connect failed for " . $host . ":" . strval($port))
+    return {"status": 0, "body": "", "headers" : {
+    }, "error": $isHttps ? ("TLS connection failed for " . $host . ":" . strval($port) . " (check system CA bundle or certificate)") : ("connect failed for " . $host . ":" . strval($port))
 }
 }
 defer {

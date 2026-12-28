@@ -1,5 +1,8 @@
-// RSA-2048/SHA-256 certificate authentication and TLS server verification.
+// X.509 certificate authentication (RSA-2048/3072/4096 and ECDSA P-256 / SHA-256) and TLS server verification.
 public class JossX509RSA {
+    public string $keyType
+    public array<int> $ecPublicKey
+    public string $sigAlg
     private array<int> $signedBody
     private array<int> $signature
     private array<int> $modulus
@@ -9,23 +12,40 @@ public class JossX509RSA {
     private int $notAfter
     private JossX509Extensions $extensions
 
-    private static func signatureAlgorithm(JossBytes $bytes, JossDERReader $parent): void {
-        JossDERReader $algorithm = $parent->children($parent->require(48))
-        self::requireOID($bytes, $algorithm->require(6), [42, 134, 72, 134, 247, 13, 1, 1, 11])
-        self::requireNull($algorithm)
-    }
-
-    private static func requireOID(JossBytes $bytes, JossDERElement $oid, array<int> $expected): void {
+    private static func matchesOID(JossBytes $bytes, JossDERElement $oid, array<int> $expected): bool {
         guard ($oid->end - $oid->value == count($expected)) : {
-            throw "Unsupported X.509 algorithm"
+            return false
         }
         int $index = 0
         while ($index < count($expected)) {
             guard ($bytes->readU8($oid->value + $index) == $expected[$index]) : {
-                throw "Unsupported X.509 algorithm"
+                return false
             }
             $index++
         }
+        return true
+    }
+
+    private static func parseSignatureAlgorithmElement(JossBytes $bytes, JossDERElement $algElem, bool $allowOther): string {
+        JossDERReader $algorithm = new JossDERReader($bytes, $algElem->value, $algElem->end)
+        JossDERElement $oid = $algorithm->require(6)
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 11])) ? {
+            self::requireNull($algorithm)
+            return "rsa_sha256"
+        }
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 206, 61, 4, 3, 2])) ? {
+            guard ($algorithm->done()) : {
+                throw "Invalid X.509 ECDSA signature algorithm parameters"
+            }
+            return "ecdsa_p256_sha256"
+        }
+        guard ($allowOther) : {
+            throw "Unsupported X.509 algorithm"
+        }
+        while (!$algorithm->done()) {
+            $algorithm->next()
+        }
+        return "other"
     }
 
     private static func requireNull(JossDERReader $reader): void {
@@ -42,29 +62,43 @@ public class JossX509RSA {
         return $bytes->slice($element->value + 1, $element->end - $element->value - 1)
     }
 
-    private static func subjectKey(JossBytes $bytes, JossDERReader $body): array<int> {
-        JossDERReader $info = $body->children($body->require(48))
+    private func parseSubjectKey(JossBytes $bytes, JossDERReader $body): void {
+        JossDERElement $spkiElem = $body->require(48)
+        JossDERReader $info = $body->children($spkiElem)
         JossDERReader $algorithm = $info->children($info->require(48))
-        self::requireOID($bytes, $algorithm->require(6), [42, 134, 72, 134, 247, 13, 1, 1, 1])
-        self::requireNull($algorithm)
-        JossBytes $bits = self::bitString($bytes, $info->require(3))
-        guard ($info->done()) : {
-            throw "Trailing data in X.509 subject key"
+        JossDERElement $oid = $algorithm->require(6)
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 1])) ? {
+            self::requireNull($algorithm)
+            JossBytes $bits = self::bitString($bytes, $info->require(3))
+            guard ($info->done()) : {
+                throw "Trailing data in X.509 subject key"
+            }
+            JossDERReader $outer = new JossDERReader($bits, 0, $bits->len())
+            JossDERReader $key = $outer->children($outer->require(48))
+            JossDERElement $modulus = $key->require(2)
+            JossDERElement $exponent = $key->require(2)
+            int $encodedLen = $modulus->end - $modulus->value
+            guard ($outer->done() && $key->done() && ($encodedLen == 257 || $encodedLen == 385 || $encodedLen == 513) && $bits->readU8($modulus->value) == 0 && $bits->readU8($modulus->value + 1) >= 128 && __joss_bit_and($bits->readU8($modulus->end - 1), 1) == 1) : {
+                throw "X.509 requires an odd RSA-2048, RSA-3072, or RSA-4096 modulus"
+            }
+            guard ($exponent->end - $exponent->value == 3 && $bits->readU8($exponent->value) == 1 && $bits->readU16BE($exponent->value + 1) == 1) : {
+                throw "X.509 requires RSA public exponent 65537"
+            }
+            $this->keyType = "rsa"
+            $this->modulus = $bits->slice($modulus->value + 1, $encodedLen - 1)->data
+            $this->ecPublicKey = []
+            return
         }
-        JossDERReader $outer = new JossDERReader($bits, 0, $bits->len())
-        JossDERReader $key = $outer->children($outer->require(48))
-        JossDERElement $modulus = $key->require(2)
-        JossDERElement $exponent = $key->require(2)
-        guard ($outer->done() && $key->done() && $modulus->end - $modulus->value == 257 && $bits->readU8($modulus->value) == 0 && $bits->readU8($modulus->value + 1) >= 128 && __joss_bit_and($bits->readU8($modulus->end - 1), 1) == 1) : {
-            throw "X.509 requires an odd RSA-2048 modulus"
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 206, 61, 2, 1])) ? {
+            $this->keyType = "ecdsa_p256"
+            $this->modulus = []
+            $this->ecPublicKey = JossX509ECDSA::parsePublicKeyElement($bytes, $spkiElem)
+            return
         }
-        guard ($exponent->end - $exponent->value == 3 && $bits->readU8($exponent->value) == 1 && $bits->readU16BE($exponent->value + 1) == 1) : {
-            throw "X.509 requires RSA public exponent 65537"
-        }
-        return $bits->slice($modulus->value + 1, 256)->data
+        throw "Unsupported X.509 algorithm"
     }
 
-    public func Init(JossBytes $bytes): void {
+    public func Init(JossBytes $bytes, bool $allowOtherSigAlg = false) : void {
         JossDERReader $input = new JossDERReader($bytes, 0, $bytes->len())
         JossDERReader $certificate = $input->children($input->require(48))
         JossDERElement $signed = $certificate->require(48)
@@ -80,10 +114,13 @@ public class JossX509RSA {
         JossDERElement $serial = $body->require(2)
         int $serialLength = $serial->end - $serial->value
         int $serialFirst = $bytes->readU8($serial->value)
-        guard ($serialLength >= 1 && $serialLength <= 20 && $serialFirst < 128 && ($serialFirst > 0 || ($serialLength > 1 && $bytes->readU8($serial->value + 1) >= 128))) : {
+        bool $zeroAnchorSerial = $allowOtherSigAlg && $serialLength == 1 && $serialFirst == 0
+        guard ($zeroAnchorSerial || ($serialLength >= 1 && $serialLength <= 20 && $serialFirst < 128 && ($serialFirst > 0 || ($serialLength > 1 && $bytes->readU8($serial->value + 1) >= 128)))) : {
             throw "Invalid X.509 serial number"
         }
-        self::signatureAlgorithm($bytes, $body)
+        JossDERElement $innerAlgElem = $body->require(48)
+        array<int> $innerAlgBytes = $bytes->slice($innerAlgElem->start, $innerAlgElem->end - $innerAlgElem->start)->data
+        string $parsedSigAlg = self::parseSignatureAlgorithmElement($bytes, $innerAlgElem, $allowOtherSigAlg)
         JossDERElement $issuer = $body->require(48)
         $this->issuer = $bytes->slice($issuer->start, $issuer->end - $issuer->start)->data
         JossDERReader $validity = $body->children($body->require(48))
@@ -94,17 +131,37 @@ public class JossX509RSA {
         }
         JossDERElement $subject = $body->require(48)
         $this->subject = $bytes->slice($subject->start, $subject->end - $subject->start)->data
-        $this->modulus = self::subjectKey($bytes, $body)
+        $this->parseSubjectKey($bytes, $body)
         $this->extensions = new JossX509Extensions($bytes, $body, $version3)
-        self::signatureAlgorithm($bytes, $certificate)
+        JossDERElement $outerAlgElem = $certificate->require(48)
+        array<int> $outerAlgBytes = $bytes->slice($outerAlgElem->start, $outerAlgElem->end - $outerAlgElem->start)->data
+        guard (self::sameBytes($innerAlgBytes, $outerAlgBytes)) : {
+            throw "X.509 signature algorithm mismatch"
+        }
+        $this->sigAlg = $parsedSigAlg
         $this->signature = self::bitString($bytes, $certificate->require(3))->data
-        guard ($input->done() && $certificate->done() && count($this->signature) == 256) : {
-            throw "Invalid X.509 RSA certificate envelope"
+        guard ($input->done() && $certificate->done()) : {
+            throw "Invalid X.509 certificate envelope"
+        }
+        int $sigLen = count($this->signature)
+        ($this->sigAlg == "rsa_sha256") ? {
+            guard ($sigLen == 256 || $sigLen == 384 || $sigLen == 512) : {
+                throw "Invalid X.509 RSA certificate envelope"
+            }
+        }
+        : ($this->sigAlg == "ecdsa_p256_sha256") ? {
+            guard ($sigLen >= 8 && $sigLen <= 72) : {
+                throw "Invalid X.509 ECDSA certificate envelope"
+            }
+        } : {
+            guard ($sigLen > 0) : {
+                throw "Invalid X.509 certificate envelope"
+            }
         }
         $this->signedBody = $bytes->slice($signed->start, $signed->end - $signed->start)->data
     }
 
-    private static func sameBytes(array<int> $left, array<int> $right): bool {
+    public static func sameBytes(array<int> $left, array<int> $right): bool {
         guard (count($left) == count($right)) : {
             return false
         }
@@ -116,6 +173,30 @@ public class JossX509RSA {
             $index++
         }
         return true
+    }
+
+    public func issuerBytes(): array<int> {
+        return $this->issuer
+    }
+
+    public func subjectBytes(): array<int> {
+        return $this->subject
+    }
+
+    public func signedBodyBytes(): array<int> {
+        return $this->signedBody
+    }
+
+    public func signatureBytes(): array<int> {
+        return $this->signature
+    }
+
+    public func matchesIssuer(JossX509RSA $issuer): bool {
+        return self::sameBytes($this->issuer, $issuer->subject)
+    }
+
+    public func sameCert(JossX509RSA $other): bool {
+        return self::sameBytes($this->signedBody, $other->signedBody) && self::sameBytes($this->signature, $other->signature)
     }
 
     private func checkValidity(int $now): void {
@@ -137,11 +218,17 @@ public class JossX509RSA {
         guard ($end > 0 && $end <= 8) : {
             throw "Invalid X.509 server certificate chain length"
         }
+        JossX509RSA $leaf = $chain[0]
+        ($end == 1 && self::sameBytes($leaf->signedBody, $anchor->signedBody) && self::sameBytes($leaf->signature, $anchor->signature)) ? {
+            // Per RFC 5280, a trust anchor's self-signature is not verified; TLS CertificateVerify proves key possession.
+            $leaf->checkValidity($now)
+            $leaf->extensions->checkLeaf($host)
+            return $leaf
+        }
         JossX509RSA $last = $chain[$end - 1]
         ($end > 1 && self::sameBytes($last->signedBody, $anchor->signedBody) && self::sameBytes($last->signature, $anchor->signature)) ? {
             $end--
         }
-        JossX509RSA $leaf = $chain[0]
         $leaf->checkValidity($now)
         $leaf->extensions->checkLeaf($host)
         int $index = 1
@@ -168,17 +255,29 @@ public class JossX509RSA {
     }
 
     public func verifySignature(JossX509RSA $issuer) : bool {
-        return JossRsaPublic::verifyPKCS1SHA256($this->signedBody, $this->signature, $issuer->modulus)
-    }
-
-    public func verifyTLS12Signature(int $scheme, array<int> $message, array<int> $signature): bool {
-        ($scheme == 2052) ? {
-            return JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
+        ($this->sigAlg == "rsa_sha256") ? {
+            return $issuer->keyType == "rsa" && count($this->signature) == count($issuer->modulus) && JossRsaPublic::verifyPKCS1SHA256($this->signedBody, $this->signature, $issuer->modulus)
         }
-        return $scheme == 1025 && JossRsaPublic::verifyPKCS1SHA256($message, $signature, $this->modulus)
+        ($this->sigAlg == "ecdsa_p256_sha256") ? {
+            return $issuer->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($this->signedBody, $this->signature, $issuer->ecPublicKey)
+        }
+        return false
     }
 
-    public func verifyTLSCertificateVerify(array<int> $transcriptHash, array<int> $signature) : bool {
+    public func verifyTLS12Signature(int $scheme, array<int> $message, array<int> $signature) : bool {
+        ($scheme == 2052) ? {
+            return $this->keyType == "rsa" && JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
+        }
+        ($scheme == 1025) ? {
+            return $this->keyType == "rsa" && JossRsaPublic::verifyPKCS1SHA256($message, $signature, $this->modulus)
+        }
+        ($scheme == 1027) ? {
+            return $this->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($message, $signature, $this->ecPublicKey)
+        }
+        return false
+    }
+
+    public func verifyTLSCertificateVerify(array<int> $transcriptHash, array<int> $signature, int $scheme = 2052) : bool {
         guard (count($transcriptHash) == 32) : {
             throw "Invalid TLS CertificateVerify transcript hash"
         }
@@ -198,6 +297,12 @@ public class JossX509RSA {
         foreach ($transcriptHash as $byte) {
             $message[] = $byte
         }
-        return JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
+        ($scheme == 2052) ? {
+            return $this->keyType == "rsa" && JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
+        }
+        ($scheme == 1027) ? {
+            return $this->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($message, $signature, $this->ecPublicKey)
+        }
+        return false
     }
 }

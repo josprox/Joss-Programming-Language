@@ -162,18 +162,19 @@ var socketObjectLibrary = sync.OnceValues(func() (*analyzer.PreparedProgram, err
 })
 
 // EmitSocketLifecycle links the same object layout for accept, listen, dial
-// and numeric Linux connections. TLS also closes sockets on failed handshakes.
+// and numeric Linux connections.
 func EmitSocketLifecycle(prog *Program, needs func(...string) bool, label func(string), emit func(*Function) error) error {
 	accept := needs("fn_Socket_accept", "Socket_accept")
-	tls := needs("fn_Socket_tls", "Socket_tls")
-	tcp := tls || needs("fn_Socket_tcp", "Socket_tcp")
-	closeSocket := tls || needs("fn_Socket_close", "Socket_close") || (needs("fn_close") && prog.Functions["close"] == nil)
+	tcp := needs("fn_Socket_tcp", "Socket_tcp")
+	closeSocket := needs("fn_Socket_close", "Socket_close") || (needs("fn_close") && prog.Functions["close"] == nil)
+	closePlain := needs("__joss_socket_close_raw", "fn___joss_socket_close_raw", "__joss_close_socket", "fn___joss_close_socket")
 	listen := needs("fn_Socket_listen", "Socket_listen")
 	adopt := listen || tcp || accept || needs("joss_linux_socket_adopt")
 	send := needs("fn___joss_socket_send_raw")
 	receive := needs("__joss_socket_receive_into")
-	step := needs("fn___joss_tls_step")
-	if !step && !accept && !closeSocket && !adopt && !send && !receive {
+	tlsID := needs("__joss_socket_tls_id_raw", "fn___joss_socket_tls_id_raw", "__joss_socket_tls_id", "fn___joss_socket_tls_id")
+	setTLSID := needs("__joss_socket_set_tls_id_raw", "fn___joss_socket_set_tls_id_raw", "__joss_socket_set_tls_id", "fn___joss_socket_set_tls_id")
+	if !accept && !closeSocket && !closePlain && !adopt && !send && !receive && !tlsID && !setTLSID {
 		return nil
 	}
 	prepared, err := socketObjectLibrary()
@@ -186,6 +187,13 @@ func EmitSocketLifecycle(prog *Program, needs func(...string) bool, label func(s
 	if prog.Functions["close"] == nil {
 		closeNames = append(closeNames, "fn_close")
 	}
+	var closeAliases []string
+	if closeSocket {
+		closeAliases = append(closeAliases, closeNames...)
+	}
+	if closePlain {
+		closeAliases = append(closeAliases, "__joss_socket_close_raw")
+	}
 	entries := []struct {
 		enabled bool
 		name    string
@@ -193,20 +201,18 @@ func EmitSocketLifecycle(prog *Program, needs func(...string) bool, label func(s
 		result  Type
 		aliases []string
 	}{
-		{accept || closeSocket || send || receive, "__joss_socket_address", []Type{TypeMixed}, TypeI64, nil},
+		{accept || closeSocket || closePlain || send || receive || tlsID || setTLSID, "__joss_socket_address", []Type{TypeMixed}, TypeI64, nil},
 		{adopt, "__joss_socket_adopt_fd", []Type{TypeI64}, TypeMixed, []string{"joss_linux_socket_adopt"}},
 		{accept, "__joss_accept_socket", []Type{TypeMixed}, TypeMixed, []string{"fn_Socket_accept", "Socket_accept"}},
-		{closeSocket, "__joss_dispose_socket", []Type{TypeI64}, TypeI64, nil},
-		{closeSocket && !tls, "__joss_close_socket", []Type{TypeMixed}, TypeVoid, closeNames},
+		{closeSocket || closePlain, "__joss_dispose_socket", []Type{TypeI64}, TypeI64, nil},
+		{closeSocket || closePlain, "__joss_close_socket", []Type{TypeMixed}, TypeVoid, closeAliases},
 		{listen, "__joss_listen_socket", []Type{TypeMixed, TypeMixed}, TypeMixed, []string{"fn_Socket_listen", "Socket_listen"}},
 		{tcp, "__joss_tcp_socket", []Type{TypeString, TypeString}, TypeMixed, []string{"fn_Socket_tcp", "Socket_tcp"}},
-		{tls, "__joss_close_tls_socket", []Type{TypeMixed}, TypeVoid, closeNames},
-		{step, "__joss_tls_step", []Type{TypeI64, TypeI64, TypeI64, TypeI64}, TypeI64, nil},
-		{tls, "__joss_tls_handshake", []Type{TypeI64, TypeI64, TypeString}, TypeI64, nil},
-		{tls, "__joss_tls_socket", []Type{TypeString, TypeString}, TypeMixed, []string{"fn_Socket_tls", "Socket_tls"}},
 		{send || receive, "__joss_socket_io_address", []Type{TypeMixed, TypeI64, TypeI64}, TypeI64, nil},
 		{send, "__joss_socket_send_checked", []Type{TypeMixed, TypeI64, TypeI64}, TypeI64, []string{"fn___joss_socket_send_raw"}},
 		{receive, "__joss_socket_read_checked", []Type{TypeMixed, TypeI64, TypeI64}, TypeI64, []string{"__joss_socket_receive_into"}},
+		{tlsID, "__joss_socket_tls_id", []Type{TypeMixed}, TypeI64, []string{"__joss_socket_tls_id_raw"}},
+		{setTLSID, "__joss_socket_set_tls_id", []Type{TypeMixed, TypeI64}, TypeVoid, []string{"__joss_socket_set_tls_id_raw"}},
 	}
 	for _, e := range entries {
 		if !e.enabled {

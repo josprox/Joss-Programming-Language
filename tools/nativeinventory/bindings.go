@@ -111,17 +111,13 @@ func (inv *inventory) scanBindings(owners map[string][]string) error {
 		if err := ir.EmitTimezoneData(prog, osName, label, emit); err != nil {
 			return err
 		}
-		if osName == "android" {
+		if osName == "android" || osName == "windows" {
 			continue
 		}
 		family = "socket"
 		for _, arch := range []string{"amd64", "arm64"} {
 			target = osName + "/" + arch
-			if osName == "windows" {
-				if err := ir.EmitWindowsSocketTLS(prog, arch, emit); err != nil {
-					return err
-				}
-			} else if err := ir.EmitSocketTransfer(prog, osName, arch, label, emit); err != nil {
+			if err := ir.EmitSocketTransfer(prog, osName, arch, label, emit); err != nil {
 				return err
 			}
 		}
