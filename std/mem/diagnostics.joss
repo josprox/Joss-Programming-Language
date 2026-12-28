@@ -155,7 +155,7 @@ public func __joss_host_Memory_gcStats() : map<string, int> {
     "bytes_reserved": $bytesReserved,
     "bytes_reusable": $bytesReusable,
     "bytes_released": $bytesReleased,
-    "slabs_released": JossManagedHeapBins::$slabsReleased,
+    "slabs_released": 0,
     "thread_handles": $threadHandles,
     "active_threads": $activeTasks,
     "parked_threads": $parkedThreads,

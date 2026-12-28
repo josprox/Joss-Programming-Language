@@ -232,14 +232,6 @@ private func __joss_managed_arena_allocate(int $size, int $arena, int $bounds, i
     return $result
 }
 
-public class JossManagedHeapBins {
-    public static int $bin64 = 0
-    public static int $bin256 = 0
-    public static int $bin1024 = 0
-    public static int $bin4096 = 0
-    public static int $slabsReleased = 0
-}
-
 // The first record starts at GCHead and the second at GCBytesAllocated.
 // The backend checks this layout for every target. Each block stores
 // [next, payload bytes, flags] immediately before its aligned payload.
@@ -264,37 +256,34 @@ private func __joss_managed_heap_allocate(int $size, int $state, int $metrics, i
             $bytes = $total - 24
             $flags = 2
         } : {
-            int $cls = ($bytes <= 64) ? 0 : (($bytes <= 256) ? 1 : (($bytes <= 1024) ? 2 : 3))
-            $bytes = ($cls == 0) ? 64 : (($cls == 1) ? 256 : (($cls == 2) ? 1024 : 4096))
-            int $candidate = ($cls == 0) ? JossManagedHeapBins::$bin64 : (($cls == 1) ? JossManagedHeapBins::$bin256 : (($cls == 2) ? JossManagedHeapBins::$bin1024 : JossManagedHeapBins::$bin4096))
-            ($candidate != 0) ? {
-                explicit * int $next = $candidate
-                int $nextHead = * $next
-                ($cls == 0) ? {
-                    JossManagedHeapBins::$bin64 = $nextHead
-                } : {
-                    ($cls == 1) ? {
-                        JossManagedHeapBins::$bin256 = $nextHead
-                    } : {
-                        ($cls == 2) ? {
-                            JossManagedHeapBins::$bin1024 = $nextHead
-                        } : {
-                            JossManagedHeapBins::$bin4096 = $nextHead
-                        }
-                    }
+            int $link = $state + 64
+            int $steps = 256
+            while ($steps > 0) {
+                explicit * int $slot = $link
+                int $candidate = * $slot
+                ($candidate == 0) ? {
+                    break
                 }
                 explicit * int $capacity = $candidate + 8
-                $block = $candidate
-                $bytes = * $capacity
-                (* $reusable) = (* $reusable) - $bytes
-                int $cursor = $block + 24
-                int $end = $cursor + $bytes
-                while ($cursor < $end) {
-                    explicit * int $word = $cursor
-                    (* $word) = 0
-                    $cursor = $cursor + 8
+                ((* $capacity) >= $bytes) ? {
+                    explicit * int $next = $candidate
+                    (* $slot) = * $next
+                    $block = $candidate
+                    $bytes = * $capacity
+                    (* $reusable) = (* $reusable) - $bytes
+                    int $cursor = $block + 24
+                    int $end = $cursor + $bytes
+                    while ($cursor < $end) {
+                        explicit * int $word = $cursor
+                        (* $word) = 0
+                        $cursor = $cursor + 8
+                    }
+                    break
                 }
-            } : {
+                $link = $candidate
+                $steps--
+            }
+            ($block == 0) ? {
                 explicit * int $current = $state + 72
                 explicit * int $limit = $state + 80
                 $block = * $current
@@ -354,10 +343,6 @@ private func __joss_managed_heap_release(int $state) : int {
             (* $word) = 0
             $offset = $offset + 8
         }
-        JossManagedHeapBins::$bin64 = 0
-        JossManagedHeapBins::$bin256 = 0
-        JossManagedHeapBins::$bin1024 = 0
-        JossManagedHeapBins::$bin4096 = 0
     }
     return $ok
 }
@@ -384,32 +369,6 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
         int $slot = $state
         int $block = * $head
         int $free = * $pool
-        while ($free != 0) {
-            explicit * int $fNextPtr = $free
-            int $fNext = * $fNextPtr
-            explicit * int $fSizePtr = $free + 8
-            int $fSize = * $fSizePtr
-            int $fCls = ($fSize <= 64) ? 0 : (($fSize <= 256) ? 1 : (($fSize <= 1024) ? 2 : 3))
-            ($fCls == 0) ? {
-                (* $fNextPtr) = JossManagedHeapBins::$bin64
-                JossManagedHeapBins::$bin64 = $free
-            } : {
-                ($fCls == 1) ? {
-                    (* $fNextPtr) = JossManagedHeapBins::$bin256
-                    JossManagedHeapBins::$bin256 = $free
-                } : {
-                    ($fCls == 2) ? {
-                        (* $fNextPtr) = JossManagedHeapBins::$bin1024
-                        JossManagedHeapBins::$bin1024 = $free
-                    } : {
-                        (* $fNextPtr) = JossManagedHeapBins::$bin4096
-                        JossManagedHeapBins::$bin4096 = $free
-                    }
-                }
-            }
-            $free = $fNext
-        }
-        (* $pool) = 0
         while ($block != 0) {
             explicit * int $next = $block
             int $successor = * $next
@@ -439,24 +398,8 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
                             $zCursor = $zCursor + 8
                         }
                     }
-                    int $cls = ($bytes <= 64) ? 0 : (($bytes <= 256) ? 1 : (($bytes <= 1024) ? 2 : 3))
-                    ($cls == 0) ? {
-                        (* $next) = JossManagedHeapBins::$bin64
-                        JossManagedHeapBins::$bin64 = $block
-                    } : {
-                        ($cls == 1) ? {
-                            (* $next) = JossManagedHeapBins::$bin256
-                            JossManagedHeapBins::$bin256 = $block
-                        } : {
-                            ($cls == 2) ? {
-                                (* $next) = JossManagedHeapBins::$bin1024
-                                JossManagedHeapBins::$bin1024 = $block
-                            } : {
-                                (* $next) = JossManagedHeapBins::$bin4096
-                                JossManagedHeapBins::$bin4096 = $block
-                            }
-                        }
-                    }
+                    (* $next) = $free
+                    $free = $block
                     $recycled = $recycled + $bytes
                 }
                 explicit * int $previous = $slot
@@ -466,6 +409,7 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
             }
             $block = $successor
         }
+        (* $pool) = $free
         (* $objects) = (* $objects) - $removed
         (* $live) = (* $live) - $freed
         (* $total) = (* $total) + $freed
@@ -503,42 +447,31 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
                     $slabEnd = $prevSlabEnd
                     continue
                 }
+                int $pSlot = $state + 64
+                explicit * int $pHead = $state + 64
+                int $pBlock = * $pHead
                 int $droppedReusable = 0
-                // Temporarily detach this slab's free blocks from each size-class bin.
-                // If the platform cannot unmap it, all blocks must remain available for reuse.
+                // Temporarily detach this slab's free list. If the platform
+                // cannot unmap it, all blocks must remain available for reuse.
                 int $detached = 0
-                int $clsIdx = 0
-                while ($clsIdx < 4) {
-                    int $kept = 0
-                    int $pBlock = ($clsIdx == 0) ? JossManagedHeapBins::$bin64 : (($clsIdx == 1) ? JossManagedHeapBins::$bin256 : (($clsIdx == 2) ? JossManagedHeapBins::$bin1024 : JossManagedHeapBins::$bin4096))
-                    while ($pBlock != 0) {
-                        explicit * int $pNextPtr = $pBlock
-                        int $pNext = * $pNextPtr
-                        ($pBlock >= $slabBase && $pBlock < $slabEnd) ? {
-                            explicit * int $pSizePtr = $pBlock + 8
-                            $droppedReusable = $droppedReusable + (* $pSizePtr)
-                            (* $pNextPtr) = $detached
-                            $detached = $pBlock
-                        } : {
-                            (* $pNextPtr) = $kept
-                            $kept = $pBlock
+                int $tail = 0
+                while ($pBlock != 0) {
+                    explicit * int $pNextPtr = $pBlock
+                    int $pNext = * $pNextPtr
+                    ($pBlock >= $slabBase && $pBlock < $slabEnd) ? {
+                        explicit * int $pSizePtr = $pBlock + 8
+                        $droppedReusable = $droppedReusable + (* $pSizePtr)
+                        explicit * int $pPrevPtr = $pSlot
+                        (* $pPrevPtr) = $pNext
+                        ($tail == 0) ? {
+                            $tail = $pBlock
                         }
-                        $pBlock = $pNext
-                    }
-                    ($clsIdx == 0) ? {
-                        JossManagedHeapBins::$bin64 = $kept
+                        (* $pNextPtr) = $detached
+                        $detached = $pBlock
                     } : {
-                        ($clsIdx == 1) ? {
-                            JossManagedHeapBins::$bin256 = $kept
-                        } : {
-                            ($clsIdx == 2) ? {
-                                JossManagedHeapBins::$bin1024 = $kept
-                            } : {
-                                JossManagedHeapBins::$bin4096 = $kept
-                            }
-                        }
+                        $pSlot = $pBlock
                     }
-                    $clsIdx++
+                    $pBlock = $pNext
                 }
                 (__joss_os_free_pages($slabBase, 262144) == 0) ? {
                     (* $reusable) = (* $reusable) - $droppedReusable
@@ -546,32 +479,11 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
                     (* $limitPrev) = $prevSlabEnd
                     (* $reserved) = (* $reserved) - 262144
                     (* $released) = (* $released) + 262144
-                    JossManagedHeapBins::$slabsReleased = JossManagedHeapBins::$slabsReleased + 1
                 } : {
-                    while ($detached != 0) {
-                        explicit * int $dNextPtr = $detached
-                        int $dNext = * $dNextPtr
-                        explicit * int $dSizePtr = $detached + 8
-                        int $dSize = * $dSizePtr
-                        int $dCls = ($dSize <= 64) ? 0 : (($dSize <= 256) ? 1 : (($dSize <= 1024) ? 2 : 3))
-                        ($dCls == 0) ? {
-                            (* $dNextPtr) = JossManagedHeapBins::$bin64
-                            JossManagedHeapBins::$bin64 = $detached
-                        } : {
-                            ($dCls == 1) ? {
-                                (* $dNextPtr) = JossManagedHeapBins::$bin256
-                                JossManagedHeapBins::$bin256 = $detached
-                            } : {
-                                ($dCls == 2) ? {
-                                    (* $dNextPtr) = JossManagedHeapBins::$bin1024
-                                    JossManagedHeapBins::$bin1024 = $detached
-                                } : {
-                                    (* $dNextPtr) = JossManagedHeapBins::$bin4096
-                                    JossManagedHeapBins::$bin4096 = $detached
-                                }
-                            }
-                        }
-                        $detached = $dNext
+                    ($tail != 0) ? {
+                        explicit * int $lastFree = $tail
+                        (* $lastFree) = * $pHead
+                        (* $pHead) = $detached
                     }
                     $limitSlot = $slabEnd
                 }
