@@ -1,5 +1,12 @@
 // Managed language arrays use [tag, length, capacity, items]. Both allocations
 // belong to the active request arena or the collector, never to JossRawVec.
+private struct JossManagedArrayHeader {
+    int tag,
+    int length,
+    int capacity,
+    int items
+}
+
 extern "C" library "" {
 public func joss_unbox_value(int $value): int
 public func __joss_managed_alloc(int $bytes): int

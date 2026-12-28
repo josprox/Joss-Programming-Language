@@ -1,5 +1,16 @@
 // Dynamic objects use [class name, head]. Classes add fixed fields after the head. Structs have no head.
 // The managed allocator owns the header and each [key, value, next] node.
+private struct JossManagedObjectHeader {
+    int className,
+    int head
+}
+
+private struct JossManagedObjectNode {
+    int key,
+    int value,
+    int next
+}
+
 private func __joss_managed_object_new(int $className, int $bytes): int {
     guard ($bytes >= 0 && $bytes <= 4294967295) : {
         throw "JOSS-MEM-007: invalid object size"

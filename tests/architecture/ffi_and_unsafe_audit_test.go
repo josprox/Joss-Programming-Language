@@ -761,9 +761,9 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 //   - native `struct ` declarations >= 6 (Phase 4B and 4D layouts).
 func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	const (
-		maxUnsafeBlocks  = 425
-		maxExplicitDecls = 649
-		minNativeStructs = 6
+		maxUnsafeBlocks  = 420
+		maxExplicitDecls = 644
+		minNativeStructs = 11
 	)
 
 	repoRoot := filepath.Join("..", "..")

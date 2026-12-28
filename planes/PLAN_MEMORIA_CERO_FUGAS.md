@@ -192,8 +192,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | Fase | Subfase | Estado | Evidencia / Commit | Siguiente paso |
 | --- | --- | --- | --- | --- |
 | 1 | 1A, 1B, 1C | Completada | Size-classes exactas (`64..4096`) + best-fit sin clase extra, `slabs_released = bytes_released >> 18`, `tests/architecture` (`116.130s`), `tests/native` 8/8 (`22.216s`) | Avanzar a Fase 2 |
-| 2 | 2A, 2B, 2C, 2D | En curso | — | Auditoría read-only 2A |
-| 3 | 3A, 3B, 3C | Pendiente | — | Espera cierre de Fase 2 |
+| 2 | 2A, 2B, 2C, 2D | Completada | `unsafe=420` (−5), `explicit=644` (−5 vs 649), `struct=11` (+5 nuevos), `std` (`113.724s`), `tests/native` (`67.357s`), `MIGRATION_MATRIX.md` actualizado y `tests/architecture` en verde | Avanzar a Fase 3 |
+| 3 | 3A, 3B, 3C | En curso | — | Ejecutar 3A (`pkg/analyzer/ownership.go`) |
 | 4 | 4A, 4B, 4C | Pendiente | — | Espera cierre de Fase 3 |
 | 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
 

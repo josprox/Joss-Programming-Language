@@ -1,5 +1,12 @@
 // Stable header [JOSSMAP!, count, capacity, data]. The arena or collector
 // owns both blocks. Keys are text or tagged byte strings, values are opaque words.
+private struct JossManagedMapHeader {
+    int magic,
+    int count,
+    int capacity,
+    int data
+}
+
 private func __joss_managed_map_new(): int {
     int $header = __joss_managed_alloc(32)
     guard ($header != 0) : {

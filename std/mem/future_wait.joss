@@ -5,6 +5,14 @@ public func joss_future_wait_unlock(): void
 private func fn___joss_future_report_aborted(): void
 }
 
+// 24-byte stack wait record (3 x 8-byte words) linked into a Future's waiter list.
+// Preserves exact ABI offsets: next (+0), event (+8), backlink (+16).
+private struct JossFutureWaitRecord {
+    int $next
+    int $event
+    int $backlink
+}
+
 // A dynamic await returns null for non-Futures. No unboxing or access to
 // the candidate is safe before checking its identity and allocation kind.
 private func __joss_future_checked(int $candidate): int {

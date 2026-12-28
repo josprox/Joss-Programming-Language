@@ -49,4 +49,4 @@
 | `go.unsafe` | 8 | 8 |
 | `joss.extern` | 390 | 390 |
 | `joss.plugin` | 2 | 2 |
-| `joss.unsafe` | 333 | 425 |
+| `joss.unsafe` | 333 | 420 |
