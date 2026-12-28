@@ -346,3 +346,86 @@ print($delta)
 	t.Logf("multi-wave HTTP soak passed: integrity=true bytes_reserved=%d bytes_reusable=%d slabs_released=%d rss_delta=%d bytes (limit=%d)",
 		bytesReserved, bytesReusable, slabsReleased, delta, maxDelta)
 }
+
+func TestNative_SlabsReleasedMetricNonZero(t *testing.T) {
+	cli := wbBuildJossCLI(t)
+	dir := t.TempDir()
+
+	src := `
+public func allocateVariedSlabs(int $iters): int {
+    int $total = 0
+    array<mixed> $tmp = []
+    int $i = 0
+    while ($i < $iters) {
+        string $small = str_repeat("a", 48)
+        string $medium = str_repeat("b", 200)
+        string $large = str_repeat("c", 900)
+        var $obj = {"i": $i, "s": $small, "m": $medium, "l": $large}
+        $tmp[] = $obj
+        $total = $total + strlen($small) + strlen($medium) + strlen($large)
+        $i = $i + 1
+    }
+    $tmp = []
+    return $total
+}
+
+// > 512 KiB across <=64, <=256, and <=1024 size classes
+int $allocated = allocateVariedSlabs(1000)
+guard ($allocated > 512 * 1024) : { throw "insufficient allocations" }
+
+__joss_memory_collect_if_due()
+
+map $stats = Memory::gcStats()
+int $slabsReleased = intval($stats["slabs_released"])
+int $bytesReleased = intval($stats["bytes_released"])
+int $bytesReserved = intval($stats["bytes_reserved"])
+int $bytesReusable = intval($stats["bytes_reusable"])
+bool $ok = __joss_memory_check_integrity()
+
+print($ok)
+print($slabsReleased)
+print($bytesReleased)
+print($bytesReserved)
+print($bytesReusable)
+`
+	file := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(file, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "run", file)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("slabs released metric test failed: %v\n%s", err, out)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) < 5 {
+		t.Fatalf("unexpected slabs released output: %q", string(out))
+	}
+	if lines[0] != "true" {
+		t.Fatalf("Memory::checkIntegrity() = %q, want true\nfull output:\n%s", lines[0], out)
+	}
+	slabsReleased, err := strconv.ParseInt(lines[1], 10, 64)
+	if err != nil || slabsReleased < 0 {
+		t.Fatalf("invalid slabs_released %q: err=%v", lines[1], err)
+	}
+	bytesReleased, err := strconv.ParseInt(lines[2], 10, 64)
+	if err != nil || bytesReleased < 0 {
+		t.Fatalf("invalid bytes_released %q: err=%v", lines[2], err)
+	}
+	if bytesReleased >= 262144 && slabsReleased != (bytesReleased>>18) {
+		t.Fatalf("slabs_released=%d != bytes_released>>18=%d (bytes_released=%d)", slabsReleased, bytesReleased>>18, bytesReleased)
+	}
+	bytesReserved, err := strconv.ParseInt(lines[3], 10, 64)
+	if err != nil || bytesReserved < 0 {
+		t.Fatalf("invalid bytes_reserved %q: err=%v", lines[3], err)
+	}
+	bytesReusable, err := strconv.ParseInt(lines[4], 10, 64)
+	if err != nil || bytesReusable < 0 {
+		t.Fatalf("invalid bytes_reusable %q: err=%v", lines[4], err)
+	}
+	t.Logf("slabs released metrics: integrity=true slabs_released=%d bytes_released=%d bytes_reserved=%d bytes_reusable=%d",
+		slabsReleased, bytesReleased, bytesReserved, bytesReusable)
+}

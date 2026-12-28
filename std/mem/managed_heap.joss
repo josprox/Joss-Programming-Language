@@ -256,7 +256,30 @@ private func __joss_managed_heap_allocate(int $size, int $state, int $metrics, i
             $bytes = $total - 24
             $flags = 2
         } : {
+            ($bytes <= 64) ? {
+                $bytes = 64
+            }
+            : ($bytes <= 128) ? {
+                $bytes = 128
+            }
+            : ($bytes <= 256) ? {
+                $bytes = 256
+            }
+            : ($bytes <= 512) ? {
+                $bytes = 512
+            }
+            : ($bytes <= 1024) ? {
+                $bytes = 1024
+            }
+            : ($bytes <= 2048) ? {
+                $bytes = 2048
+            } : {
+                $bytes = 4096
+            }
             int $link = $state + 64
+            int $bestLink = 0
+            int $bestCandidate = 0
+            int $bestBytes = 0
             int $steps = 256
             while ($steps > 0) {
                 explicit * int $slot = $link
@@ -265,25 +288,39 @@ private func __joss_managed_heap_allocate(int $size, int $state, int $metrics, i
                     break
                 }
                 explicit * int $capacity = $candidate + 8
-                ((* $capacity) >= $bytes) ? {
+                int $cap = * $capacity
+                ($cap == $bytes) ? {
                     explicit * int $next = $candidate
                     (* $slot) = * $next
                     $block = $candidate
-                    $bytes = * $capacity
-                    (* $reusable) = (* $reusable) - $bytes
-                    int $cursor = $block + 24
-                    int $end = $cursor + $bytes
-                    while ($cursor < $end) {
-                        explicit * int $word = $cursor
-                        (* $word) = 0
-                        $cursor = $cursor + 8
-                    }
+                    $bytes = $cap
                     break
+                }
+                ($cap > $bytes && $bestCandidate == 0) ? {
+                    $bestLink = $link
+                    $bestCandidate = $candidate
+                    $bestBytes = $cap
                 }
                 $link = $candidate
                 $steps--
             }
-            ($block == 0) ? {
+            ($block == 0 && $bestCandidate != 0) ? {
+                explicit * int $bestSlot = $bestLink
+                explicit * int $bestNext = $bestCandidate
+                (* $bestSlot) = * $bestNext
+                $block = $bestCandidate
+                $bytes = $bestBytes
+            }
+            ($block != 0) ? {
+                (* $reusable) = (* $reusable) - $bytes
+                int $cursor = $block + 24
+                int $end = $cursor + $bytes
+                while ($cursor < $end) {
+                    explicit * int $word = $cursor
+                    (* $word) = 0
+                    $cursor = $cursor + 8
+                }
+            } : {
                 explicit * int $current = $state + 72
                 explicit * int $limit = $state + 80
                 $block = * $current
