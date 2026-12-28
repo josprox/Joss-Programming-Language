@@ -93,4 +93,25 @@ public class JossX509Store {
         }
         return false
     }
+
+    public func verifyServerChain(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
+        guard (count($chain) > 0) : {
+            throw "X.509 server certificate chain is empty"
+        }
+        guard (count($this->anchors) > 0) : {
+            throw "No X.509 anchors loaded in trust store"
+        }
+        string $lastErr = ""
+        int $i = 0
+        while ($i < count($this->anchors)) {
+            JossX509RSA $anchor = $this->anchors[$i]
+            $i++
+            try {
+                return JossX509RSA::verifyServerChain($chain, $anchor, $host, $now)
+            }  catch ($err) {
+                $lastErr = strval($err)
+            }
+        }
+        throw "No trusted X.509 anchor verified server chain: " . $lastErr
+    }
 }

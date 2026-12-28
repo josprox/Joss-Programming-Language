@@ -9,14 +9,18 @@ public class JossTLS13Connection {
     private array<int> $pending
     private int $pendingOffset
     private JossTLS13Messages $postHandshake
+    private JossX509Store? $store
+    private string $host
     private bool $closed = false
 
-    public func Init(mixed $socket, string $host, JossX509RSA $anchor): void {
+    public func Init(mixed $socket, string $host, JossX509RSA? $anchor = null, JossX509Store? $store = null): void {
         $this->socket = $socket
         $this->io = new JossTLS13Socket($socket)
         $this->pending = []
         $this->pendingOffset = 0
         $this->postHandshake = new JossTLS13Messages()
+        $this->host = $host
+        $this->store = $store
         try {
             $this->negotiate($host, $anchor)
         }  catch ($error) {
@@ -47,7 +51,7 @@ public class JossTLS13Connection {
         }
     }
 
-    private func negotiate(string $host, JossX509RSA $anchor): void {
+    private func negotiate(string $host, JossX509RSA? $anchor): void {
         string $sni = JossX509Identity::serverName($host)
         array<int> $scalar = __joss_csprng_read32()
         array<int> $p256 = __joss_csprng_read32()
@@ -83,7 +87,11 @@ public class JossTLS13Connection {
         guard ($certificate->readU8(0) == 11) : {
             throw "Expected the TLS server certificate"
         }
-        JossX509RSA $leaf = JossX509RSA::verifyServerChain(JossTLS13Handshake::certificates($certificate), $anchor, $host, time())
+        array<JossX509RSA> $chain = JossTLS13Handshake::certificates($certificate)
+        int $now = time()
+        JossX509RSA $leaf = ($anchor != null) ? JossX509RSA::verifyServerChain($chain, $anchor, $host, $now) : (($this->store != null) ? $this->store->verifyServerChain($chain, $this->host, $now) : {
+            throw "TLS connection requires a root certificate anchor or X.509 trust store"
+        })
         self::appendTranscript($transcript, $certificate)
         JossBytes $verify = $this->receiveHandshake($messages, $serverCipher, 15)
         JossTLS13Handshake::verifyCertificate($verify, $leaf, __joss_sha256_bytes($transcript))
@@ -195,6 +203,19 @@ public class JossTLS13Connection {
             $this->pendingOffset = $offset + 1
         }
         return $output
+    }
+
+    public func readAvailable() : array<int> {
+        array<int> $output = []
+        ($this->pendingOffset < count($this->pending)) ? {
+            while ($this->pendingOffset < count($this->pending)) {
+                int $offset = $this->pendingOffset
+                $output[] = $this->pending[$offset]
+                $this->pendingOffset = $offset + 1
+            }
+            return $output
+        }
+        return $this->readApplication()
     }
 
     public func write(array<int> $data) : void {

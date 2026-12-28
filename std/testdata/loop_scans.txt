@@ -23,6 +23,9 @@
 <std/auth/tls12_keys.joss>.JossTLS12Keys.prf __joss_string_byte_at 1
 <std/auth/tls12_keys.joss>.JossTLS12Keys.prf strlen 1
 <std/auth/tls13_hello.joss>.JossTLS13Hello.writeServerName __joss_string_byte_at 1
+<std/auth/tls_pure_http.joss>.__joss_http_request_tls_pure strlen 1
+<std/auth/tls_pure_http.joss>.__joss_http_request_tls_pure substr 2
+<std/auth/tls_pure_http.joss>.__joss_tls_pure_string_to_bytes __joss_string_byte_at 1
 <std/auth/x509_anchor.joss>.JossX509Anchor.matches __joss_string_byte_at 1
 <std/auth/x509_anchor.joss>.JossX509Anchor.matches strlen 1
 <std/auth/x509_identity.joss>.JossX509Identity.matches strlen 2
