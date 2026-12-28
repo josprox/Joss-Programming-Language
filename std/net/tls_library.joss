@@ -12,6 +12,14 @@ private class __JossTLSContextCache {
     public static int $clientContext = 0
 }
 
+// Returns the backend implemented by this socket transfer library ("openssl").
+// High-level backend selection via JOSS_TLS_BACKEND=pure|openssl lives in
+// std/http and std/auth, keeping OpenSSL as the default for existing HTTPS
+// connections and differential TLS tests until the pure backend is enabled.
+public func __joss_tls_backend_name(): string {
+    return "openssl"
+}
+
 private func __joss_ssl_bind(int $lib, int $socket): int {
     guard ($lib != 0 && $socket != 0) : {
         return 0

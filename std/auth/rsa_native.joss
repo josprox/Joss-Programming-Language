@@ -31,5 +31,5 @@ public func __joss_rsa_b64_encode(array<int> $bytes): string {
 }
 
 public func __joss_builtin_rsa_sign_sha256(string $data, string $pemKey): string {
-    return __joss_platform_rsa_sign($data, $pemKey)
+    return __joss_rsa_sign_sha256_pure($data, $pemKey)
 }

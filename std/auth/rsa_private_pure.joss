@@ -1,0 +1,694 @@
+// Pure Joss RSA-SHA256 PKCS#1 v1.5 signing (RFC 8017 section 9.2).
+// Zero external crypto dependencies (no OpenSSL, no CryptoAPI, no extern "C").
+// Supports both PKCS#1 (RSA PRIVATE KEY) and PKCS#8 (PRIVATE KEY) PEM keys.
+private func __joss_rsa_wipe(array<int> $buf): void {
+    int $i = 0
+    while ($i < count($buf)) {
+        $buf[$i] = 0
+        $i++
+    }
+}
+
+private func __joss_rsa_hex_nibble(int $ch): int {
+    ($ch >= 48 && $ch <= 57) ? {
+        return $ch - 48
+    }
+    ($ch >= 65 && $ch <= 70) ? {
+        return ($ch - 65) + 10
+    }
+    ($ch >= 97 && $ch <= 102) ? {
+        return ($ch - 97) + 10
+    }
+    return - 1
+}
+
+private func __joss_rsa_hex_to_bytes(string $hex) : array<int> {
+    array<int> $out = []
+    int $i = 0
+    while ($i + 1 < strlen($hex)) {
+        int $hi = __joss_rsa_hex_nibble(__joss_string_byte_at($hex, $i))
+        int $lo = __joss_rsa_hex_nibble(__joss_string_byte_at($hex, $i + 1))
+        guard ($hi >= 0 && $lo >= 0) : {
+            return[]
+        }
+        $out[] = __joss_bit_or($hi << 4, $lo)
+        $i = $i + 2
+    }
+    return $out
+}
+
+private func __joss_rsa_pure_b64_encode(array<int> $bytes) : string {
+    string $alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    string $out = ""
+    int $n = count($bytes)
+    int $i = 0
+    while ($i < $n) {
+        int $b0 = $bytes[$i]
+        int $b1 = ($i + 1 < $n) ? $bytes[$i + 1] : 0
+        int $b2 = ($i + 2 < $n) ? $bytes[$i + 2] : 0
+        int $c0 = __joss_bit_and($b0 >> 2, 63)
+        int $c1 = __joss_bit_or((__joss_bit_and($b0, 3) << 4), __joss_bit_and($b1 >> 4, 15))
+        int $c2 = __joss_bit_or((__joss_bit_and($b1, 15) << 2), __joss_bit_and($b2 >> 6, 3))
+        int $c3 = __joss_bit_and($b2, 63)
+        $out = $out . substr($alphabet, $c0, 1) . substr($alphabet, $c1, 1)
+        ($i + 1 < $n) ? {
+            $out = $out . substr($alphabet, $c2, 1)
+        } : {
+            $out = $out . "="
+        }
+        ($i + 2 < $n) ? {
+            $out = $out . substr($alphabet, $c3, 1)
+        } : {
+            $out = $out . "="
+        }
+        $i = $i + 3
+    }
+    return $out
+}
+
+private func __joss_rsa_b64_val(int $ch): int {
+    ($ch >= 65 && $ch <= 90) ? {
+        return $ch - 65
+    }
+    ($ch >= 97 && $ch <= 122) ? {
+        return ($ch - 97) + 26
+    }
+    ($ch >= 48 && $ch <= 57) ? {
+        return ($ch - 48) + 52
+    }
+    ($ch == 43) ? {
+        return 62
+    }
+    ($ch == 47) ? {
+        return 63
+    }
+    return - 1
+}
+
+private func __joss_rsa_b64_decode(string $b64) : array<int> {
+    array<int> $out = []
+    int $len = strlen($b64)
+    int $acc = 0
+    int $bits = 0
+    int $i = 0
+    while ($i < $len) {
+        int $ch = __joss_string_byte_at($b64, $i)
+        $i++
+        // Skip whitespace and padding '='
+        ($ch == 32 || $ch == 9 || $ch == 10 || $ch == 13 || $ch == 61) ? {
+            continue
+        }
+        int $v = __joss_rsa_b64_val($ch)
+        guard ($v >= 0) : {
+            return[]
+        }
+        $acc = ($acc << 6) + $v
+        $bits = $bits + 6
+        ($bits >= 8) ? {
+            $bits = $bits - 8
+            $out[] = __joss_bit_and($acc >> $bits, 255)
+        }
+    }
+    return $out
+}
+
+private func __joss_rsa_pem_decode(string $pem, string $beginMarker, string $endMarker) : array<int> {
+    var $startPos = strpos($pem, $beginMarker)
+    ($startPos === false) ? {
+        return[]
+    }
+    int $start = intval($startPos)
+    int $bodyStart = $start + strlen($beginMarker)
+    var $endPos = strpos($pem, $endMarker)
+    ($endPos === false) ? {
+        return[]
+    }
+    int $end = intval($endPos)
+    guard ($end > $bodyStart) : {
+        return[]
+    }
+    string $body = substr($pem, $bodyStart, $end - $bodyStart)
+    return __joss_rsa_b64_decode($body)
+}
+
+private func __joss_rsa_to_joss_bytes(array<int> $arr) : JossBytes {
+    JossBytes $b = new JossBytes(count($arr))
+    int $i = 0
+    while ($i < count($arr)) {
+        $b->writeU8(__joss_bit_and($arr[$i], 255))
+        $i++
+    }
+    return $b
+}
+
+private func __joss_rsa_der_slice(array<int> $der, JossDERElement $elem) : array<int> {
+    array<int> $out = []
+    int $i = $elem->value
+    while ($i < $elem->end) {
+        $out[] = __joss_bit_and($der[$i], 255)
+        $i++
+    }
+    return $out
+}
+
+// BigInt helpers in little-endian base 2^16 (limbs in 0..65535).
+// Products fit safely in signed int64: 65535 * 65535 < 2^32.
+private func __joss_bi_trim(array<int> $a) : array<int> {
+    int $n = count($a)
+    while ($n > 1 && $a[$n - 1] == 0) {
+        $n--
+    }
+    ($n == count($a)) ? {
+        return $a
+    }
+    array<int> $out = []
+    int $i = 0
+    while ($i < $n) {
+        $out[] = $a[$i]
+        $i++
+    }
+    return $out
+}
+
+private func __joss_bi_from_bytes(array<int> $bytes) : array<int> {
+    int $n = count($bytes)
+    guard ($n > 0) : {
+        return[0]
+    }
+    array<int> $limbs = []
+    int $i = $n - 1
+    while ($i >= 0) {
+        int $lo = __joss_bit_and($bytes[$i], 255)
+        int $hi = ($i - 1 >= 0) ? __joss_bit_and($bytes[$i - 1], 255) : 0
+        $limbs[] = $lo + ($hi << 8)
+        $i = $i - 2
+    }
+    return __joss_bi_trim($limbs)
+}
+
+private func __joss_bi_to_bytes(array<int> $a, int $outLen) : array<int> {
+    array<int> $out = []
+    int $i = 0
+    while ($i < $outLen) {
+        $out[] = 0
+        $i++
+    }
+    int $limbs = count($a)
+    int $pos = $outLen - 1
+    int $j = 0
+    while ($j < $limbs && $pos >= 0) {
+        int $v = $a[$j]
+        $out[$pos] = __joss_bit_and($v, 255)
+        $pos--
+        ($pos >= 0) ? {
+            $out[$pos] = __joss_bit_and($v >> 8, 255)
+            $pos--
+        }
+        $j++
+    }
+    return $out
+}
+
+private func __joss_bi_cmp(array<int> $a, array<int> $b) : int {
+    array<int> $ta = __joss_bi_trim($a)
+    array<int> $tb = __joss_bi_trim($b)
+    int $na = count($ta)
+    int $nb = count($tb)
+    ($na > $nb) ? {
+        return 1
+    }
+    ($na < $nb) ? {
+        return - 1
+    }
+    int $i = $na - 1
+    while ($i >= 0) {
+        ($ta[$i] > $tb[$i]) ? {
+            return 1
+        }
+        ($ta[$i] < $tb[$i]) ? {
+            return - 1
+        }
+        $i--
+    }
+    return 0
+}
+
+private func __joss_bi_add(array<int> $a, array<int> $b) : array<int> {
+    int $na = count($a)
+    int $nb = count($b)
+    int $maxLen = ($na > $nb) ? $na : $nb
+    array<int> $out = []
+    int $carry = 0
+    int $i = 0
+    while ($i < $maxLen || $carry > 0) {
+        int $va = ($i < $na) ? $a[$i] : 0
+        int $vb = ($i < $nb) ? $b[$i] : 0
+        int $s = $va + $vb + $carry
+        $out[] = __joss_bit_and($s, 65535)
+        $carry = $s >> 16
+        $i++
+    }
+    return __joss_bi_trim($out)
+}
+
+private func __joss_bi_sub(array<int> $a, array<int> $b) : array<int> {
+    // Assumes a >= b.
+    int $na = count($a)
+    int $nb = count($b)
+    array<int> $out = []
+    int $borrow = 0
+    int $i = 0
+    while ($i < $na) {
+        int $va = $a[$i]
+        int $vb = ($i < $nb) ? $b[$i] : 0
+        int $d = $va - $vb - $borrow
+        ($d < 0) ? {
+            $d = $d + 65536
+            $borrow = 1
+        } : {
+            $borrow = 0
+        }
+        $out[] = $d
+        $i++
+    }
+    return __joss_bi_trim($out)
+}
+
+private func __joss_bi_mul(array<int> $a, array<int> $b) : array<int> {
+    int $na = count($a)
+    int $nb = count($b)
+    array<int> $out = []
+    int $k = 0
+    while ($k < $na + $nb) {
+        $out[] = 0
+        $k++
+    }
+    int $i = 0
+    while ($i < $na) {
+        int $carry = 0
+        int $ai = $a[$i]
+        int $j = 0
+        while ($j < $nb) {
+            int $cur = $out[$i + $j] + ($ai * $b[$j]) + $carry
+            $out[$i + $j] = __joss_bit_and($cur, 65535)
+            $carry = $cur >> 16
+            $j++
+        }
+        int $pos = $i + $nb
+        while ($carry > 0) {
+            int $cur = $out[$pos] + $carry
+            $out[$pos] = __joss_bit_and($cur, 65535)
+            $carry = $cur >> 16
+            $pos++
+        }
+        $i++
+    }
+    return __joss_bi_trim($out)
+}
+
+private func __joss_bi_shl1(array<int> $a) : array<int> {
+    int $n = count($a)
+    array<int> $out = []
+    int $carry = 0
+    int $i = 0
+    while ($i < $n) {
+        int $v = ($a[$i] << 1) + $carry
+        $out[] = __joss_bit_and($v, 65535)
+        $carry = $v >> 16
+        $i++
+    }
+    ($carry > 0) ? {
+        $out[] = $carry
+    }
+    return __joss_bi_trim($out)
+}
+
+private func __joss_bi_mod(array<int> $a, array<int> $m) : array<int> {
+    array<int> $ta = __joss_bi_trim($a)
+    array<int> $tm = __joss_bi_trim($m)
+    (__joss_bi_cmp($ta, $tm) < 0) ? {
+        return $ta
+    }
+    array<int> $rem = [0]
+    int $i = count($ta) - 1
+    while ($i >= 0) {
+        int $limb = $ta[$i]
+        int $bit = 15
+        while ($bit >= 0) {
+            $rem = __joss_bi_shl1($rem)
+            int $b = __joss_bit_and($limb >> $bit, 1)
+            ($b == 1) ? {
+                $rem[0] = __joss_bit_or($rem[0], 1)
+            }
+            (__joss_bi_cmp($rem, $tm) >= 0) ? {
+                $rem = __joss_bi_sub($rem, $tm)
+            }
+            $bit--
+        }
+        $i--
+    }
+    return __joss_bi_trim($rem)
+}
+
+private func __joss_bi_mulmod(array<int> $a, array<int> $b, array<int> $m) : array<int> {
+    return __joss_bi_mod(__joss_bi_mul($a, $b), $m)
+}
+
+private func __joss_bi_pad(array<int> $a, int $k) : array<int> {
+    array<int> $out = []
+    int $na = count($a)
+    int $i = 0
+    while ($i < $k) {
+        $out[] = ($i < $na) ? $a[$i] : 0
+        $i++
+    }
+    return $out
+}
+
+private func __joss_bi_mont_inv16(int $n0) : int {
+    // Computes -n0^(-1) mod 2^16 for odd n0 via Newton-Raphson.
+    int $inv = 1
+    int $i = 0
+    while ($i < 4) {
+        $inv = __joss_bit_and($inv * (2 - __joss_bit_and($n0 * $inv, 65535)), 65535)
+        $i++
+    }
+    return __joss_bit_and(65536 - $inv, 65535)
+}
+
+private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k): array<int> {
+    // Montgomery CIOS multiplication in base 2^16 (zero divisions).
+    array<int> $t = []
+    int $z = 0
+    while ($z < $k + 2) {
+        $t[] = 0
+        $z++
+    }
+    int $i = 0
+    while ($i < $k) {
+        int $ai = $a[$i]
+        int $carry = 0
+        int $j = 0
+        while ($j < $k) {
+            int $cur = $t[$j] + ($ai * $b[$j]) + $carry
+            $t[$j] = __joss_bit_and($cur, 65535)
+            $carry = $cur >> 16
+            $j++
+        }
+        int $top = $t[$k] + $carry
+        $t[$k] = __joss_bit_and($top, 65535)
+        $t[$k + 1] = $top >> 16
+
+        int $m = __joss_bit_and($t[0] * $m0, 65535)
+        int $c0 = ($t[0] + ($m * $mod[0])) >> 16
+        $carry = $c0
+        $j = 1
+        while ($j < $k) {
+            int $cur = $t[$j] + ($m * $mod[$j]) + $carry
+            $t[$j - 1] = __joss_bit_and($cur, 65535)
+            $carry = $cur >> 16
+            $j++
+        }
+        int $end = $t[$k] + $carry
+        $t[$k - 1] = __joss_bit_and($end, 65535)
+        $t[$k] = $t[$k + 1] + ($end >> 16)
+        $t[$k + 1] = 0
+        $i++
+    }
+
+    // Conditional final subtraction: if t >= mod, t = t - mod.
+    int $ge = ($t[$k] > 0) ? 1 : 0
+    ($ge == 0) ? {
+        int $idx = $k - 1
+        while ($idx >= 0) {
+            ($t[$idx] > $mod[$idx]) ? {
+                $ge = 1
+                break
+            }
+            ($t[$idx] < $mod[$idx]) ? {
+                break
+            }
+            $idx--
+        }
+    }
+
+    array<int> $out = []
+    int $borrow = 0
+    int $p = 0
+    while ($p < $k) {
+        int $val = $t[$p]
+        ($ge == 1) ? {
+            int $d = $val - $mod[$p] - $borrow
+            ($d < 0) ? {
+                $d = $d + 65536
+                $borrow = 1
+            } : {
+                $borrow = 0
+            }
+            $val = $d
+        }
+        $out[] = $val
+        $p++
+    }
+    return $out
+}
+
+private func __joss_bi_mont_r2(array<int> $modPad, int $k) : array<int> {
+    // Computes R^2 mod mod where R = (2^16)^k via 2*k*16 modular doublings.
+    array<int> $r = __joss_bi_pad([1], $k)
+    int $totalBits = 2 * $k * 16
+    int $bit = 0
+    while ($bit < $totalBits) {
+        int $carry = 0
+        int $i = 0
+        while ($i < $k) {
+            int $v = ($r[$i] << 1) + $carry
+            $r[$i] = __joss_bit_and($v, 65535)
+            $carry = $v >> 16
+            $i++
+        }
+        int $ge = ($carry > 0) ? 1 : 0
+        ($ge == 0) ? {
+            int $idx = $k - 1
+            while ($idx >= 0) {
+                ($r[$idx] > $modPad[$idx]) ? {
+                    $ge = 1
+                    break
+                }
+                ($r[$idx] < $modPad[$idx]) ? {
+                    break
+                }
+                $idx--
+            }
+        }
+        ($ge == 1) ? {
+            int $borrow = 0
+            int $j = 0
+            while ($j < $k) {
+                int $d = $r[$j] - $modPad[$j] - $borrow
+                ($d < 0) ? {
+                    $d = $d + 65536
+                    $borrow = 1
+                } : {
+                    $borrow = 0
+                }
+                $r[$j] = $d
+                $j++
+            }
+        }
+        $bit++
+    }
+    return $r
+}
+
+private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod) : array<int> {
+    array<int> $tm = __joss_bi_trim($mod)
+    int $k = count($tm)
+    array<int> $modPad = __joss_bi_pad($tm, $k)
+    int $m0 = __joss_bi_mont_inv16($modPad[0])
+    array<int> $onePad = __joss_bi_pad([1], $k)
+    array<int> $rr = __joss_bi_mont_r2($modPad, $k)
+    array<int> $baseMod = __joss_bi_pad(__joss_bi_mod($base, $tm), $k)
+    array<int> $result = __joss_bi_mont_mul($onePad, $rr, $modPad, $m0, $k)
+    array<int> $b = __joss_bi_mont_mul($baseMod, $rr, $modPad, $m0, $k)
+    int $n = count($exp)
+    int $i = 0
+    while ($i < $n) {
+        int $limb = $exp[$i]
+        int $bit = 0
+        while ($bit < 16) {
+            int $isLast = ($i == $n - 1 && ($limb >> $bit) == 0) ? 1 : 0
+            ($isLast == 1) ? {
+                break
+            }
+            (__joss_bit_and($limb >> $bit, 1) == 1) ? {
+                $result = __joss_bi_mont_mul($result, $b, $modPad, $m0, $k)
+            }
+            $b = __joss_bi_mont_mul($b, $b, $modPad, $m0, $k)
+            $bit++
+        }
+        $i++
+    }
+    array<int> $out = __joss_bi_mont_mul($result, $onePad, $modPad, $m0, $k)
+    return __joss_bi_trim($out)
+}
+
+// Builds EMSA-PKCS1-v1_5 padded message for SHA-256 (RFC 8017 section 9.2).
+// Format: 00 01 FF...FF 00 || DigestInfo(SHA-256) || H(data)
+private func __joss_rsa_emsa_pkcs1_sha256(array<int> $digest, int $k) : array<int> {
+    // DER DigestInfo prefix for SHA-256 (19 bytes)
+    array<int> $prefix = [
+    48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32
+    ]
+    int $tLen = count($prefix) + count($digest)
+    guard ($k >= $tLen + 11) : {
+        return[]
+    }
+    int $psLen = $k - $tLen - 3
+    array<int> $em = [0, 1]
+    int $i = 0
+    while ($i < $psLen) {
+        $em[] = 255
+        $i++
+    }
+    $em[] = 0
+    int $j = 0
+    while ($j < count($prefix)) {
+        $em[] = $prefix[$j]
+        $j++
+    }
+    int $m = 0
+    while ($m < count($digest)) {
+        $em[] = __joss_bit_and($digest[$m], 255)
+        $m++
+    }
+    return $em
+}
+
+// Signs data with RSA-SHA256 PKCS#1 v1.5 using a PEM private key (PKCS#1 or PKCS#8).
+// Returns standard Base64 signature or "" on invalid key/input.
+public func __joss_rsa_sign_sha256_pure(string $data, string $pemKey) : string {
+    guard (strlen($pemKey) > 0) : {
+        return ""
+    }
+
+    array<int> $der = __joss_rsa_pem_decode(
+    $pemKey,
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "-----END RSA PRIVATE KEY-----"
+    )
+
+    // Fallback to PKCS#8 PRIVATE KEY wrapper
+    (count($der) == 0) ? {
+        array<int> $p8 = __joss_rsa_pem_decode(
+        $pemKey,
+        "-----BEGIN PRIVATE KEY-----",
+        "-----END PRIVATE KEY-----"
+        )
+        guard (count($p8) > 0) : {
+            return ""
+        }
+        JossBytes $p8Bytes = __joss_rsa_to_joss_bytes($p8)
+        JossDERReader $p8Reader = new JossDERReader($p8Bytes, 0, count($p8))
+        JossDERElement $p8Seq = $p8Reader->require(48)
+        JossDERReader $p8Fields = $p8Reader->children($p8Seq)
+        $p8Fields->require(2) // version
+        $p8Fields->require(48) // algorithmIdentifier
+        JossDERElement $pkOctet = $p8Fields->require(4)
+        $der = __joss_rsa_der_slice($p8, $pkOctet)
+    }
+
+    guard (count($der) > 0) : {
+        return ""
+    }
+
+    // Parse PKCS#1 RSAPrivateKey SEQUENCE
+    JossBytes $derBytes = __joss_rsa_to_joss_bytes($der)
+    JossDERReader $reader = new JossDERReader($derBytes, 0, count($der))
+    JossDERElement $seq = $reader->require(48)
+    JossDERReader $fields = $reader->children($seq)
+    $fields->require(2) // version
+    array<int> $nBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    $fields->require(2) // e
+    array<int> $dBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    array<int> $pBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    array<int> $qBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    array<int> $dpBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    array<int> $dqBytes = __joss_rsa_der_slice($der, $fields->require(2))
+    array<int> $qInvBytes = __joss_rsa_der_slice($der, $fields->require(2))
+
+    // Strip leading zero byte from modulus n to determine exact byte length k
+    int $nStart = 0
+    while ($nStart < count($nBytes) && $nBytes[$nStart] == 0) {
+        $nStart++
+    }
+    int $k = count($nBytes) - $nStart
+    guard ($k >= 64) : {
+        __joss_rsa_wipe($dBytes)
+        __joss_rsa_wipe($pBytes)
+        __joss_rsa_wipe($qBytes)
+        __joss_rsa_wipe($dpBytes)
+        __joss_rsa_wipe($dqBytes)
+        __joss_rsa_wipe($qInvBytes)
+        return ""
+    }
+
+    array<int> $d = __joss_bi_from_bytes($dBytes)
+    array<int> $p = __joss_bi_from_bytes($pBytes)
+    array<int> $q = __joss_bi_from_bytes($qBytes)
+    array<int> $dP = __joss_bi_from_bytes($dpBytes)
+    array<int> $dQ = __joss_bi_from_bytes($dqBytes)
+    array<int> $qInv = __joss_bi_from_bytes($qInvBytes)
+
+    // Clear raw DER key byte slices immediately
+    __joss_rsa_wipe($dBytes)
+    __joss_rsa_wipe($pBytes)
+    __joss_rsa_wipe($qBytes)
+    __joss_rsa_wipe($dpBytes)
+    __joss_rsa_wipe($dqBytes)
+    __joss_rsa_wipe($qInvBytes)
+
+    array<int> $digest = __joss_rsa_hex_to_bytes(sha256($data))
+    array<int> $em = __joss_rsa_emsa_pkcs1_sha256($digest, $k)
+    array<int> $m = __joss_bi_from_bytes($em)
+    array<int> $m1 = []
+    array<int> $m2 = []
+    array<int> $h = []
+    array<int> $sig = []
+
+    defer {
+        __joss_rsa_wipe($d)
+        __joss_rsa_wipe($p)
+        __joss_rsa_wipe($q)
+        __joss_rsa_wipe($dP)
+        __joss_rsa_wipe($dQ)
+        __joss_rsa_wipe($qInv)
+        __joss_rsa_wipe($em)
+        __joss_rsa_wipe($digest)
+        __joss_rsa_wipe($m)
+        __joss_rsa_wipe($m1)
+        __joss_rsa_wipe($m2)
+        __joss_rsa_wipe($h)
+        __joss_rsa_wipe($sig)
+    }
+
+    guard (count($em) == $k) : {
+        return ""
+    }
+
+    // CRT RSA signing:
+    // m1 = m^dP mod p
+    // m2 = m^dQ mod q
+    // h = ((m1 - m2) mod p) * qInv mod p
+    // s = m2 + h * q
+    $m1 = __joss_bi_modpow($m, $dP, $p)
+    $m2 = __joss_bi_modpow($m, $dQ, $q)
+    array<int> $m2ModP = __joss_bi_mod($m2, $p)
+    array<int> $diff = (__joss_bi_cmp($m1, $m2ModP) >= 0) ? __joss_bi_sub($m1, $m2ModP) : __joss_bi_sub(__joss_bi_add($m1, $p), $m2ModP)
+    $h = __joss_bi_mulmod($diff, $qInv, $p)
+    array<int> $s = __joss_bi_add($m2, __joss_bi_mul($h, $q))
+    $sig = __joss_bi_to_bytes($s, $k)
+    __joss_rsa_wipe($s)
+
+    return __joss_rsa_pure_b64_encode($sig)
+}

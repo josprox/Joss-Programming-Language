@@ -41,19 +41,6 @@
     },
     "joss.extern": {
       "std/auth/crypto_host.joss:joss_csprng_bytes": 1,
-      "std/auth/rsa_native.posix.joss:__joss_crypto_invoke": 1,
-      "std/auth/rsa_native.windows.joss:CryptAcquireContextA": 1,
-      "std/auth/rsa_native.windows.joss:CryptBinaryToStringA": 1,
-      "std/auth/rsa_native.windows.joss:CryptCreateHash": 1,
-      "std/auth/rsa_native.windows.joss:CryptDecodeObjectEx": 1,
-      "std/auth/rsa_native.windows.joss:CryptDestroyHash": 1,
-      "std/auth/rsa_native.windows.joss:CryptDestroyKey": 1,
-      "std/auth/rsa_native.windows.joss:CryptHashData": 1,
-      "std/auth/rsa_native.windows.joss:CryptImportKey": 1,
-      "std/auth/rsa_native.windows.joss:CryptReleaseContext": 1,
-      "std/auth/rsa_native.windows.joss:CryptSignHashA": 1,
-      "std/auth/rsa_native.windows.joss:CryptStringToBinaryA": 1,
-      "std/auth/rsa_native.windows.joss:_strdup": 1,
       "std/database/sqlite_ffi.joss:joss_atomic_i32_load_callback": 1,
       "std/date/posix_clock.joss:clock_gettime": 1,
       "std/date/posix_clock.joss:localtime_r": 1,
@@ -436,10 +423,6 @@
       "std/http/runtime_helpers.joss:__joss_host_Plugin_path": 1
     },
     "joss.unsafe": {
-      "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign": 3,
-      "std/auth/rsa_native.posix.joss:__joss_rsa_evp_digest": 3,
-      "std/auth/rsa_native.windows.joss:__joss_b64_encode_raw": 3,
-      "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign": 14,
       "std/database/db_native.joss:JossDbState_finishRequest": 1,
       "std/database/sqlite_ffi.joss:__joss_db_bind_params": 3,
       "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex": 1,
@@ -1091,215 +1074,6 @@
           ],
           "abi": "win64",
           "library": "KERNEL32.dll"
-        }
-      ]
-    },
-    "extern:CryptAcquireContextA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptAcquireContextA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptAcquireContextA"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptBinaryToStringA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_b64_encode_raw"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptBinaryToStringA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptBinaryToStringA"
-          ],
-          "abi": "C",
-          "library": "crypt32.dll"
-        }
-      ]
-    },
-    "extern:CryptCreateHash": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptCreateHash",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptCreateHash"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptDecodeObjectEx": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptDecodeObjectEx",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptDecodeObjectEx"
-          ],
-          "abi": "C",
-          "library": "crypt32.dll"
-        }
-      ]
-    },
-    "extern:CryptDestroyHash": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptDestroyHash",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptDestroyHash"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptDestroyKey": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptDestroyKey",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptDestroyKey"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptHashData": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptHashData",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptHashData"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptImportKey": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptImportKey",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptImportKey"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptReleaseContext": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptReleaseContext",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptReleaseContext"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptSignHashA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptSignHashA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptSignHashA"
-          ],
-          "abi": "C",
-          "library": "advapi32.dll"
-        }
-      ]
-    },
-    "extern:CryptStringToBinaryA": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:CryptStringToBinaryA",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "CryptStringToBinaryA"
-          ],
-          "abi": "C",
-          "library": "crypt32.dll"
         }
       ]
     },
@@ -2293,25 +2067,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "__joss_alloc_leaf_text"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:__joss_crypto_invoke": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign",
-        "std/auth/rsa_native.posix.joss:__joss_rsa_evp_digest"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.posix.joss:__joss_crypto_invoke",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_crypto_invoke"
           ],
           "abi": "C"
         }
@@ -4113,25 +3868,6 @@
             "__joss_win_wait_process"
           ],
           "abi": "C"
-        }
-      ]
-    },
-    "extern:_strdup": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/auth/rsa_native.windows.joss:__joss_b64_encode_raw"
-      ],
-      "variants": [
-        {
-          "source": "std/auth/rsa_native.windows.joss:_strdup",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "_strdup"
-          ],
-          "abi": "C",
-          "library": "ucrtbase.dll"
         }
       ]
     },
@@ -6396,9 +6132,6 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/auth/rsa_native.posix.joss:__joss_rsa_evp_digest",
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign",
-        "std/auth/rsa_native.windows.joss:__joss_rsa_extract_pkcs1_from_pkcs8",
         "std/database/sqlite_ffi.joss:__joss_cstr_to_string",
         "std/mem/buffer.joss:JossBuffer_get",
         "std/mem/byte_view.joss:__joss_mem_read_u32_le",
@@ -6825,7 +6558,6 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign",
         "std/mem/byte_view.joss:__joss_view_base",
         "std/mem/byte_view.joss:__joss_view_storage",
         "std/mem/channel_owner.joss:__joss_channel_validate",
@@ -19898,9 +19630,6 @@
       "callers": [
         "ir:Lowerer.ensureBoolCond",
         "std/auth/crypto_host.joss:__joss_base64url_decode_str",
-        "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign",
-        "std/auth/rsa_native.posix.joss:__joss_rsa_evp_digest",
-        "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign",
         "std/collections/extrema.joss:__joss_extreme_less",
         "std/compiler/native/host/bridge.joss:NativeWireBuffer_fromString",
         "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex",
@@ -20607,6 +20336,22 @@
         "std/auth/poly1305.joss:JossPoly1305_tag",
         "std/auth/random.joss:__joss_builtin_rand",
         "std/auth/rsa_native.joss:__joss_rsa_b64_encode",
+        "std/auth/rsa_private_pure.joss:__joss_bi_add",
+        "std/auth/rsa_private_pure.joss:__joss_bi_cmp",
+        "std/auth/rsa_private_pure.joss:__joss_bi_from_bytes",
+        "std/auth/rsa_private_pure.joss:__joss_bi_mod",
+        "std/auth/rsa_private_pure.joss:__joss_bi_modpow",
+        "std/auth/rsa_private_pure.joss:__joss_bi_mul",
+        "std/auth/rsa_private_pure.joss:__joss_bi_pad",
+        "std/auth/rsa_private_pure.joss:__joss_bi_shl1",
+        "std/auth/rsa_private_pure.joss:__joss_bi_sub",
+        "std/auth/rsa_private_pure.joss:__joss_bi_to_bytes",
+        "std/auth/rsa_private_pure.joss:__joss_bi_trim",
+        "std/auth/rsa_private_pure.joss:__joss_rsa_emsa_pkcs1_sha256",
+        "std/auth/rsa_private_pure.joss:__joss_rsa_pure_b64_encode",
+        "std/auth/rsa_private_pure.joss:__joss_rsa_sign_sha256_pure",
+        "std/auth/rsa_private_pure.joss:__joss_rsa_to_joss_bytes",
+        "std/auth/rsa_private_pure.joss:__joss_rsa_wipe",
         "std/auth/rsa_public.joss:JossRsaPublic_append",
         "std/auth/rsa_public.joss:JossRsaPublic_encryptEncoded",
         "std/auth/rsa_public.joss:JossRsaPublic_mgf1Sha1",

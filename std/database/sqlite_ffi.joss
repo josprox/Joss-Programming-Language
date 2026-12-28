@@ -26,6 +26,9 @@ private func __joss_sqlite_open(string $path): int {
         }
         return 0
     }
+    ($handle != 0) ? {
+        __joss_sqlite_execute_handle($handle, "PRAGMA cache_size = -2000;", [], false, false)
+    }
     return $handle
 }
 

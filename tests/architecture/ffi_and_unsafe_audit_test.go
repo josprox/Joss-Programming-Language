@@ -761,8 +761,8 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 //   - native `struct ` declarations >= 6 (Phase 4B and 4D layouts).
 func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	const (
-		maxUnsafeBlocks  = 420
-		maxExplicitDecls = 644
+		maxUnsafeBlocks  = 397
+		maxExplicitDecls = 642
 		minNativeStructs = 11
 	)
 
