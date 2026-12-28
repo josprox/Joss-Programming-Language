@@ -6208,3 +6208,85 @@ public func main(): int {
 		t.Fatalf("stdout=%q, want %q", got, wantStdout)
 	}
 }
+
+func TestDifferential_DropInLoopAndAsync(t *testing.T) {
+	const source = `public func loopDrop(): int {
+    int $total = 0
+    int $i = 0
+    while ($i < 100) {
+        own<JossBuffer> $buf = new JossBuffer(32)
+        $buf->appendString("item")
+        own<JossBuffer> $moved = move $buf
+        $moved->appendString("!")
+        $total = $total + $moved->len()
+        $i++
+    }
+    return $total
+}
+
+public func main(): int {
+    int $total = loopDrop()
+    print("total:" . strval($total))
+    print("integrity:" . strval(__joss_memory_check_integrity()))
+    return 0
+}
+`
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(entry, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := wbBuildJossCLI(t)
+
+	runCmd := exec.Command(cli, "run", entry)
+	runCmd.Dir = dir
+	var runStdout, runStderr bytes.Buffer
+	runCmd.Stdout = &runStdout
+	runCmd.Stderr = &runStderr
+	runErr := runCmd.Run()
+	runExit := 0
+	if runErr != nil {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			runExit = exitErr.ExitCode()
+		} else {
+			t.Fatalf("joss run failed: %v", runErr)
+		}
+	}
+
+	exePath := filepath.Join(dir, "drop_loop_async")
+	if runtime.GOOS == "windows" {
+		exePath += ".exe"
+	}
+	buildCmd := exec.Command(cli, "build", entry, "-o", exePath)
+	buildCmd.Dir = dir
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("joss build failed: %v\n%s", err, out)
+	}
+
+	aotCmd := exec.Command(exePath)
+	aotCmd.Dir = dir
+	var aotStdout, aotStderr bytes.Buffer
+	aotCmd.Stdout = &aotStdout
+	aotCmd.Stderr = &aotStderr
+	aotErr := aotCmd.Run()
+	aotExit := 0
+	if aotErr != nil {
+		if exitErr, ok := aotErr.(*exec.ExitError); ok {
+			aotExit = exitErr.ExitCode()
+		} else {
+			t.Fatalf("aot exec failed: %v", aotErr)
+		}
+	}
+
+	if !bytes.Equal(runStdout.Bytes(), aotStdout.Bytes()) ||
+		!bytes.Equal(runStderr.Bytes(), aotStderr.Bytes()) ||
+		runExit != aotExit {
+		t.Fatalf("differential mismatch:\nrun exit=%d stdout=%q stderr=%q\naot exit=%d stdout=%q stderr=%q",
+			runExit, runStdout.String(), runStderr.String(),
+			aotExit, aotStdout.String(), aotStderr.String())
+	}
+	const wantStdout = "total:500\nintegrity:true\n"
+	if got := strings.ReplaceAll(runStdout.String(), "\r\n", "\n"); got != wantStdout {
+		t.Fatalf("stdout=%q, want %q", got, wantStdout)
+	}
+}

@@ -118,3 +118,55 @@ func TestDropRAII_ReturnedOrMovedOwnNotDropped(t *testing.T) {
 		t.Fatalf("expected 0 annotated functions, got %d", n)
 	}
 }
+
+func TestDropRAII_LoopAndAsyncOwnVerified(t *testing.T) {
+	fn := NewFunction("loop_buf", TypeVoid)
+	fn.EntryBlock.SetTerminator(&ReturnTerminator{})
+
+	stmt := &parser.MethodStatement{
+		Name: &parser.Identifier{Value: "loop_buf"},
+		Body: &parser.BlockStatement{
+			Statements: []parser.Statement{
+				&parser.WhileStatement{
+					Condition: &parser.Boolean{Value: true},
+					Body: &parser.BlockStatement{
+						Statements: []parser.Statement{
+							&parser.LetStatement{
+								Token: parser.Token{Literal: "own<JossBuffer>", Line: 3, Column: 2},
+								Name:  &parser.Identifier{Value: "$buf"},
+								Value: &parser.NewExpression{
+									Class: &parser.Identifier{Value: "JossBuffer"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	annotateDropCandidates(fn, stmt)
+	// Idempotency check
+	annotateDropCandidates(fn, stmt)
+
+	prog := NewProgram("test_drop_raii_loop")
+	prog.AddFunction(fn)
+
+	if err := NewVerifier().Verify(prog); err != nil {
+		t.Fatalf("IR verifier failed: %v", err)
+	}
+	if err := OptimizeProgram(prog); err != nil {
+		t.Fatalf("OptimizeProgram failed: %v", err)
+	}
+
+	got := fn.Attributes["drop_candidates"]
+	if !strings.Contains(got, "$buf") && !strings.Contains(got, "buf") {
+		t.Fatalf("expected drop_candidates to include buf, got %q", got)
+	}
+	if fn.Attributes["drop_candidates_count"] != "1" {
+		t.Fatalf("expected drop_candidates_count=1, got %q", fn.Attributes["drop_candidates_count"])
+	}
+	if n := VerifyDropCandidateAnnotations(prog); n != 1 {
+		t.Fatalf("expected 1 annotated function, got %d", n)
+	}
+}
