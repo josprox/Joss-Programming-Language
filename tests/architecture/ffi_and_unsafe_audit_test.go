@@ -821,3 +821,56 @@ func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 		t.Errorf("native struct declaration count too low: got %d, want >= %d", nativeStructs, minNativeStructs)
 	}
 }
+
+// TestArchitecture_ZeroOpenSSLInAuth verifies that no file in std/auth/**/*.joss
+// (excluding comments) references libssl, libcrypto, dlopen, or LoadLibrary.
+func TestArchitecture_ZeroOpenSSLInAuth(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	authDir := filepath.Join(repoRoot, "std", "auth")
+
+	reForbidden := regexp.MustCompile(`libssl|libcrypto|dlopen|LoadLibrary`)
+	var violations []string
+	scanned := 0
+
+	err := filepath.WalkDir(authDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".joss") {
+			return nil
+		}
+		scanned++
+
+		relPath, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(relPath)
+
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		noComments := stripJossCommentsOnly(string(rawBytes))
+
+		for _, m := range reForbidden.FindAllStringIndex(noComments, -1) {
+			line := lineOfOffset(noComments, m[0])
+			match := noComments[m[0]:m[1]]
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: forbidden OpenSSL/dynamic-loader reference %q in std/auth/",
+				relSlash, line, match,
+			))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/auth/: %v", err)
+	}
+
+	t.Logf("scanned %d std/auth/**/*.joss files for OpenSSL/dynamic-loader references", scanned)
+
+	if len(violations) > 0 {
+		t.Fatalf("zero OpenSSL in std/auth check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}

@@ -1,0 +1,96 @@
+// Multi-certificate PEM trust store for X.509 RSA anchors without OpenSSL.
+public class JossX509Store {
+    private array<JossX509RSA> $anchors
+
+    public func Init(): void {
+        $this->anchors = []
+    }
+
+    private static func bytesFromString(string $text): JossBytes {
+        JossBytes $out = new JossBytes()
+        int $i = 0
+        int $len = strlen($text)
+        while ($i < $len) {
+            $out->writeU8(__joss_string_byte_at($text, $i))
+            $i++
+        }
+        return $out
+    }
+
+    public func addPEMBundle(string $pem): int {
+        string $open = "-----BEGIN CERTIFICATE-----"
+        string $close = "-----END CERTIFICATE-----"
+        int $openLen = strlen($open)
+        int $closeLen = strlen($close)
+        string $remaining = $pem
+        int $loaded = 0
+        while (strlen($remaining) > 0) {
+            var $startOpt = strpos($remaining, $open)
+            ($startOpt === false) ? {
+                break
+            }
+            int $start = intval($startOpt)
+            string $afterOpen = substr($remaining, $start + $openLen, strlen($remaining) - ($start + $openLen))
+            var $endRelOpt = strpos($afterOpen, $close)
+            ($endRelOpt === false) ? {
+                break
+            }
+            int $endRel = intval($endRelOpt)
+            int $blockLen = $openLen + $endRel + $closeLen
+            string $block = substr($remaining, $start, $blockLen)
+            int $nextStart = $start + $blockLen
+            $remaining = substr($remaining, $nextStart, strlen($remaining) - $nextStart)
+            try {
+                JossX509RSA $anchor = JossX509Anchor::decode(self::bytesFromString($block))
+                $this->anchors[] = $anchor
+                $loaded++
+            }  catch ($err) {
+                // Ignore certificates whose algorithm is not yet supported by JossX509RSA (e.g. ECDSA).
+            }
+        }
+        return $loaded
+    }
+
+    public func loadSystemBundle() : int {
+        array<string> $candidates = [
+        strval(env("JOSS_CA_BUNDLE", "")),
+        strval(env("SSL_CERT_FILE", "")),
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem"
+        ]
+        int $i = 0
+        while ($i < count($candidates)) {
+            string $path = $candidates[$i]
+            $i++
+            ($path == "" || !file_exists($path)) ? {
+                continue
+            }
+            string $content = file_get_contents($path)
+            ($content != "") ? {
+                return $this->addPEMBundle($content)
+            }
+        }
+        return 0
+    }
+
+    public func count() : int {
+        return count($this->anchors)
+    }
+
+    public func findMatching(string $host, JossX509RSA $leaf) : bool {
+        int $now = time()
+        int $i = 0
+        while ($i < count($this->anchors)) {
+            JossX509RSA $anchor = $this->anchors[$i]
+            $i++
+            try {
+                JossX509RSA::verifyServerChain([$leaf], $anchor, $host, $now)
+                return true
+            }  catch ($err) {
+                // Continue checking remaining anchors in the store.
+            }
+        }
+        return false
+    }
+}

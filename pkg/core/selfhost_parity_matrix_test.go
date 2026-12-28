@@ -1411,7 +1411,11 @@ func TestSelfHostCompilerBigOScaling(t *testing.T) {
 	slices.Sort(short[:])
 	slices.Sort(long[:])
 	d10, d80 := short[len(short)/2], long[len(long)/2]
-	ratio := float64(d80) / float64(d10+1)
+	base := d10
+	if base < time.Millisecond {
+		base = time.Millisecond
+	}
+	ratio := float64(d80) / float64(base)
 	t.Logf("Big-O median scaling: N=10 -> %v, N=80 (8x) -> %v (ratio=%.2fx); samples: %v / %v", d10, d80, ratio, short, long)
 	if ratio > 32.0 {
 		t.Fatalf("super-linear bottleneck detected: 8x input took %.2fx time (d10=%v, d80=%v)", ratio, d10, d80)

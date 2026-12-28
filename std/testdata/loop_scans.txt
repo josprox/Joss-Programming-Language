@@ -31,6 +31,9 @@
 <std/auth/x509_identity.joss>.JossX509Identity.validDNS strlen 2
 <std/auth/x509_rsa.joss>.JossX509RSA.verifyTLSCertificateVerify __joss_string_byte_at 1
 <std/auth/x509_rsa.joss>.JossX509RSA.verifyTLSCertificateVerify strlen 1
+<std/auth/x509_store.joss>.JossX509Store.addPEMBundle strlen 3
+<std/auth/x509_store.joss>.JossX509Store.addPEMBundle substr 3
+<std/auth/x509_store.joss>.JossX509Store.bytesFromString __joss_string_byte_at 1
 <std/collections/builtins_host.joss>.__joss_builtin_is_numeric __joss_string_byte_at 1
 <std/collections/builtins_host.joss>.__joss_builtin_is_numeric substr 2
 <std/collections/extrema.joss>.__joss_extreme_less __joss_view_byte 2
