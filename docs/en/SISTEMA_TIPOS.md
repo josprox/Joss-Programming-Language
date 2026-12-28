@@ -63,6 +63,12 @@ assignable to `Otro*`.
 
 ---
 
+### Conservative escape analysis (`DropCandidate`) and deterministic `drop`
+
+For owning values (`own<T>` and local resources such as `JossBuffer`), the analyzer runs a conservative escape analysis that marks local bindings as drop candidates (`DropCandidate`) when they do not escape through returns, closure captures, fields, global containers, or ownership-transferring calls. When a variable is transferred with `move`, release responsibility passes to the new owner. During IR lowering, non-escaping candidates receive deterministic `drop` instructions on scope exit, including paths with `return`, `throw`/`catch`, `break`, and `continue`. When the analyzer cannot conservatively prove that the value remains local, automatic `drop` is omitted to avoid premature release.
+
+---
+
 ### Fixed-width integers
 
 Use `explicit i8 $x = -128` for locals. Omitting `explicit` produces `JOSS-MEM-005`. You may copy a value of the same type or initialize it with an integer literal in range. `explicit i8 $x = 128` produces `JOSS-TYPE-002`. Invalid reassignments produce `JOSS-TYPE-001`. Strings and conversions from an `int` variable without proof of range are rejected. `i64` retains a distinct identity from `int`.

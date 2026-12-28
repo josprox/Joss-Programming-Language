@@ -436,10 +436,10 @@
       "std/http/runtime_helpers.joss:__joss_host_Plugin_path": 1
     },
     "joss.unsafe": {
-      "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign": 2,
+      "std/auth/rsa_native.posix.joss:__joss_platform_rsa_sign": 3,
       "std/auth/rsa_native.posix.joss:__joss_rsa_evp_digest": 3,
       "std/auth/rsa_native.windows.joss:__joss_b64_encode_raw": 3,
-      "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign": 15,
+      "std/auth/rsa_native.windows.joss:__joss_platform_rsa_sign": 14,
       "std/database/db_native.joss:JossDbState_finishRequest": 1,
       "std/database/sqlite_ffi.joss:__joss_db_bind_params": 3,
       "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex": 1,

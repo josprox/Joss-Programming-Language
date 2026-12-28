@@ -753,3 +753,71 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 			len(violations), strings.Join(violations, "\n  "))
 	}
 }
+
+// TestArchitecture_StdUnsafeAndStructBudget enforces the Phase 4A/4B/4D budget
+// across std/**/*.joss (excluding std/compiler/):
+//   - `unsafe {` blocks <= 425 (Phase 4A baseline).
+//   - `explicit ` declarations <= 649 (Phase 4A baseline).
+//   - native `struct ` declarations >= 6 (Phase 4B and 4D layouts).
+func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
+	const (
+		maxUnsafeBlocks  = 425
+		maxExplicitDecls = 649
+		minNativeStructs = 6
+	)
+
+	repoRoot := filepath.Join("..", "..")
+	stdDir := filepath.Join(repoRoot, "std")
+
+	reUnsafeBlock := regexp.MustCompile(`\bunsafe\s*\{`)
+	reExplicitDecl := regexp.MustCompile(`\bexplicit\s+`)
+	reNativeStruct := regexp.MustCompile(`\bstruct\s+[A-Za-z_][A-Za-z0-9_]*\s*\{`)
+
+	scanned := 0
+	unsafeBlocks := 0
+	explicitDecls := 0
+	nativeStructs := 0
+
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".joss") {
+			return nil
+		}
+		scanned++
+
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		codeOnly := stripJossCommentsAndStrings(string(rawBytes))
+
+		unsafeBlocks += len(reUnsafeBlock.FindAllStringIndex(codeOnly, -1))
+		explicitDecls += len(reExplicitDecl.FindAllStringIndex(codeOnly, -1))
+		nativeStructs += len(reNativeStruct.FindAllStringIndex(codeOnly, -1))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/: %v", err)
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/): unsafe_blocks=%d (max %d), explicit_decls=%d (max %d), native_structs=%d (min %d)",
+		scanned, unsafeBlocks, maxUnsafeBlocks, explicitDecls, maxExplicitDecls, nativeStructs, minNativeStructs)
+
+	if unsafeBlocks > maxUnsafeBlocks {
+		t.Errorf("unsafe { block budget exceeded: got %d, want <= %d", unsafeBlocks, maxUnsafeBlocks)
+	}
+	if explicitDecls > maxExplicitDecls {
+		t.Errorf("explicit declaration budget exceeded: got %d, want <= %d", explicitDecls, maxExplicitDecls)
+	}
+	if nativeStructs < minNativeStructs {
+		t.Errorf("native struct declaration count too low: got %d, want >= %d", nativeStructs, minNativeStructs)
+	}
+}

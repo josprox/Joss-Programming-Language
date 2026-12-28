@@ -1,3 +1,26 @@
+// Native layout mirroring the scheduler queue header (offsets 0..56).
+struct JossWorkerQueue {
+    int pending,
+    int tail,
+    int live,
+    int idle,
+    int workers,
+    int head,
+    int stop,
+    int free
+}
+
+// Native layout mirroring the leading and handshake slots of a worker context page.
+struct JossWorkerContext {
+    int current,
+    int owner,
+    int tls,
+    int handle,
+    int next,
+    int link,
+    int wake
+}
+
 // The queue starts with the four words used by scheduler_submit. The next
 // four words own the workers, idle list, shutdown flag and wait record pool. Contexts
 // remain allocated until their OS thread has joined.

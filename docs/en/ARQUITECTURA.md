@@ -346,6 +346,10 @@ In application `while`, `do while` and `foreach` loops that may allocate memory,
 
 The policy written in Joss adjusts the threshold using the live set, reclaimed bytes, collection time, and the allocation rate between pauses. `bytes_since_collection` and `mutator_interval_ns` expose the latest rate sample. `system_headroom_bytes` reports estimated headroom on Windows and Linux. On macOS, `-3` indicates normal pressure and `-2` indicates elevated pressure. `-1` indicates that no sample is available yet. The runtime queries the operating system during collection and uses the page size as the minimum allocation budget.
 
+### Hybrid memory model, O(1) size-classes, and architecture guards
+
+The native runtime combines three layers: temporary per-request arenas (`JossArena`/`JossOwnedScope`), deterministic ownership with conservative escape analysis (`own<T>`, `DropCandidate`, and scope-exit `drop`), and the Mini-GC for shared values. The Mini-GC uses O(1) size-classes in its free lists and exposes the `slabs_released` metric in `Memory::gcStats()` to count page slabs returned to the operating system. In `std/`, the design budgets 6 native `struct` declarations for low-level structures, while `TestArchitecture_MutexAndArenaPauseUseDefer` and `TestArchitecture_StdUnsafeAndStructBudget` enforce that mutexes and arena pauses always release via `defer` and that the `unsafe` and `struct` budget in `std/` does not grow unchecked.
+
 ### Automatic memoization of recursion
 
 The IR shared by JIT and AOT can memoize global functions that accept one or two `int` parameters, return `int`, operate on local values and can make two recursive calls along one execution path. The check excludes access to global values, I/O and calls to other functions. Each invocation, including those running concurrently, has its own table and records results after computing them.

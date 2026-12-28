@@ -1,3 +1,22 @@
+// Native layout mirroring the timer thread state header (offsets 0..48).
+struct JossTimerState {
+    int head,
+    int thread,
+    int wake,
+    int stop,
+    int clockScratch,
+    int reserved,
+    int tlsKey
+}
+
+// Native layout mirroring a timer registration record (offsets 0..24).
+struct JossTimerRecord {
+    int notify,
+    int failed,
+    int link,
+    int deadline
+}
+
 // One timer thread owns expiry for the entire pool. The scheduler lock
 // serializes insert, expiry and withdrawal. Each caller keeps its record
 // in the thread context until it has withdrawn its registration.

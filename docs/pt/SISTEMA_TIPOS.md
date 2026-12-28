@@ -63,6 +63,12 @@ atribuível a `Otro*`.
 
 ---
 
+### Análise de escape conservadora (`DropCandidate`) e `drop` determinista
+
+Para valores proprietários (`own<T>` e recursos locais como `JossBuffer`), o analisador executa uma análise de escape conservadora que marca como candidatos a liberação (`DropCandidate`) os vínculos locais que não escapam por retorno, captura em closures, campos, contêineres globais ou chamadas que transferem propriedade. Quando uma variável é transferida com `move`, a responsabilidade pela liberação passa ao novo dono. Durante o *lowering* para IR, os candidatos que não escapam recebem instruções `drop` deterministas ao sair de seu escopo, incluindo caminhos com `return`, `throw`/`catch`, `break` e `continue`. Quando não é possível provar de forma conservadora que o valor permanece local, o `drop` automático é omitido para evitar liberações prematuras.
+
+---
+
 ### Inteiros de largura fixa
 
 Em variáveis locais use `explicit i8 $x = -128`. Omitir `explicit` gera `JOSS-MEM-005`. É possível copiar um valor do mesmo tipo ou inicializá-lo com um literal inteiro dentro do intervalo. `explicit i8 $x = 128` gera `JOSS-TYPE-002`. Reatribuições inválidas geram `JOSS-TYPE-001`. Strings e conversões de uma variável `int` sem prova do intervalo são rejeitadas. `i64` mantém uma identidade distinta de `int`.

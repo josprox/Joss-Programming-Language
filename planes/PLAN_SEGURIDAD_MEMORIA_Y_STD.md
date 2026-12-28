@@ -1,6 +1,6 @@
 # Plan Maestro de Seguridad de Memoria y Endurecimiento de `std/`
 
-> **Estado:** Pendiente (listo para Fase 1)
+> **Estado:** Completado (Fases 1–5 en verde en local; CI multiplataforma en validación)
 > **Coordinación:** `main` (sin ramas secundarias según `AGENTS.md`)
 > **Metodología:** Desarrollo ágil en espiral por fases, con subagentes paralelos y puertas de salida verificables
 > **Restricción crítica:** No modificar `std/compiler/native/**` sin regeneración controlada de seeds (`JOSS-SEED-002`).
@@ -233,8 +233,8 @@ go test ./pkg/backend/native ./std ./tests/architecture ./tests/native
 | 1 | 1A, 1B, 1C | Completada | `tests/architecture` (incl. `TestArchitecture_MutexAndArenaPauseUseDefer` y `nativeinventory`) + `tests/native` (`TestUnsafeAudit\|TestNativeHTTP\|TestNativeWebSocket`, 101.499s) en verde | Avanzar a Fase 2 |
 | 2 | 2A, 2B, 2C | Completada | `tests/architecture` (44.389s) + `tests/native` (`HTTP` + `Soak`, incl. `TestNativeHTTPSoakMultiWaveMemoryStats`, 71.358s) en verde | Avanzar a Fase 3 |
 | 3 | 3A, 3B, 3C | Completada | `pkg/ir` (5.465s), `tests/architecture` (67.979s), `TestEscapeDrop` (4/4), `TestDropRAII` (2/2), `TestDifferential_DeterministicDropAndEscape` (6.785s), `-race` parser/typesystem/analyzer/core en verde | Avanzar a Fase 4 |
-| 4 | 4A, 4B, 4C, 4D, 4E | En curso | 4A completada (425 `unsafe`, 649 `explicit`, 0 `struct`) | Ejecutar 4B, 4C, 4D en paralelo |
-| 5 | 5A, 5B, 5C | Pendiente | — | Espera cierre de Fase 4 |
+| 4 | 4A, 4B, 4C, 4D, 4E | Completada | 6 `struct` nativos (`JossSocketLayout`, `JossWorkerQueue`, `JossWorkerContext`, `JossTaskWaitRecord`, `JossTimerState`, `JossTimerRecord`), `defer` + `zeroRaw` en SQLite/RSA, `TestArchitecture_StdUnsafeAndStructBudget` (`unsafe=425`, `explicit=642`, `struct=6`), `std` (87.571s), `tests/architecture` (45.385s), `tests/native` (73.736s) | Avanzar a Fase 5 |
+| 5 | 5A, 5B, 5C | Completada | `memory-safety-ci.yml` con `TestNativeHTTPSoakMultiWaveMemoryStats`, `docs/` + `en`/`pt` + espejo `JosSecurity` (`docsi18n --check` 50x3 OK), checks `AGENTS.md` §7 | Push y monitoreo GitHub Actions |
 
 ---
 

@@ -92,6 +92,8 @@ Unlike generic error messages in older tools, every Joss diagnostic is designed 
 
 In `joss analyze main.joss`, each `[memory]` entry identifies a source operation and its origin `L`. Aliases share an allocation. `?` marks conditional paths, `defer` a scheduled action and `scope-exit` expected automatic cleanup. Collection time is unknown for `GC`. For direct calls to straight-line project functions, analysis tracks newly created buffers and arenas, returned aliases and cleanup through parameters. Discarding the result of a function that creates a manual buffer triggers `JOSS-MEM-008`. Returning it while a `defer` closes it triggers `JOSS-MEM-009`. Keep the result and schedule cleanup in the receiving function. Branches, recursion, indirect calls and fields can prevent the analyzer from determining the resource lifetime. MEM-010 warns. MEM-008, 009, 011 and BINARY-001, 002 block execution and compilation.
 
+Conservative escape analysis classifies as `DropCandidate` any `own<T>` values that remain local to a function and do not escape through return, capture, or external storage; for these values, the IR emits deterministic `drop` on every scope exit (normal, `return`, `throw`/`catch`, `break`, and `continue`), transferring the obligation to the destination when `move` is used.
+
 When you catch `throw new Exception("error", 77)`, you can call `$e->getMessage()` and `$e->getCode()` in `catch ($e)`. If you catch `throw "error"`, the string lacks these methods. Calling them in native code raises `JOSS-MEMBER-001`.
 
 ---

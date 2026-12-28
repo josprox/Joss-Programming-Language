@@ -345,6 +345,10 @@ Nos laços de aplicação `while`, `do while` e `foreach` que podem alocar memó
 
 A política escrita em Joss ajusta o limiar com o conjunto vivo, os bytes recuperados, o tempo de coleta e a taxa de alocação entre pausas. `bytes_since_collection` e `mutator_interval_ns` expõem a última amostra da taxa. `system_headroom_bytes` informa a folga de memória estimada no Windows e no Linux. No macOS, `-3` indica pressão normal e `-2` indica pressão elevada. `-1` indica que ainda não há uma amostra disponível. O runtime consulta o sistema operacional durante a coleta e usa o tamanho de página como margem mínima de alocação.
 
+### Modelo híbrido de memória, *size-classes* O(1) e guardas de arquitetura
+
+O runtime nativo combina três camadas: arenas temporárias por requisição (`JossArena`/`JossOwnedScope`), propriedade determinista com análise de escape conservadora (`own<T>`, `DropCandidate` e `drop` na saída de escopo) e o Mini-GC para valores compartilhados. O Mini-GC usa *size-classes* O(1) em suas listas livres e expõe a métrica `slabs_released` em `Memory::gcStats()` para contabilizar os blocos de páginas devolvidos ao sistema operacional. Em `std/`, o projeto reserva 6 `struct` nativos para estruturas de baixo nível, enquanto `TestArchitecture_MutexAndArenaPauseUseDefer` e `TestArchitecture_StdUnsafeAndStructBudget` garantem que mutexes e pausas de arena sempre liberem com `defer` e que o orçamento de `unsafe` e `struct` em `std/` não cresça sem controle.
+
 ### Memoização automática de recursão
 
 O IR compartilhado por JIT e AOT pode memoizar funções globais que recebem um ou dois parâmetros `int`, retornam `int`, operam sobre valores locais e podem fazer duas chamadas recursivas no mesmo caminho. A verificação exclui acesso a valores globais, E/S e chamadas a outras funções. Cada invocação, inclusive quando executada em paralelo, tem sua própria tabela e registra os resultados depois de calculá-los.

@@ -34,6 +34,23 @@ private func joss_tls_free(int $socket, int $ssl): void
 private func joss_tls_free_context(int $socket, int $context): void
 }
 
+// Uniform 96-byte internal Socket ABI layout (12 x 8-byte words).
+// Preserves exact offsets expected by external Win32/POSIX/TLS bindings.
+private struct JossSocketLayout {
+    int $classId
+    int $fd
+    int $tlsContext
+    int $tlsSession
+    int $reserved0
+    int $reserved1
+    int $reserved2
+    int $reserved3
+    int $reserved4
+    int $reserved5
+    int $tlsLibrary
+    int $reserved6
+}
+
 private func __joss_socket_address(mixed $value): int {
     // Scalar payloads must never become addresses, even for direct IR calls.
     int $kind = __joss_value_kind($value)

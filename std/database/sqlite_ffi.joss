@@ -8,19 +8,16 @@ private func __joss_sqlite_open(string $path): int {
     guard ($out != 0) : {
         return 0
     }
+    defer {
+        JossOS::freeRaw($out)
+    }
     __joss_mem_write_word($out, 0)
     int $rc = 1
-    try {
-        unsafe {
-            // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX.
-            $rc = sqlite3_open_v2($path, $out, 65542, 0)
-        }
-    }  catch ($error) {
-        JossOS::freeRaw($out)
-        throw $error
+    unsafe {
+        // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX.
+        $rc = sqlite3_open_v2($path, $out, 65542, 0)
     }
     int $handle = __joss_mem_read_word($out)
-    JossOS::freeRaw($out)
     guard ($rc == 0) : {
         ($handle != 0) ? {
             unsafe {

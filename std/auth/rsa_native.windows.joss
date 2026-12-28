@@ -76,6 +76,12 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
         return ""
     }
     int $derLenPtr = JossOS::allocRaw(16)
+    guard ($derLenPtr != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::freeRaw($derLenPtr)
+    }
     __joss_mem_write_word($derLenPtr, 0)
     int $ok = 0
     unsafe {
@@ -84,16 +90,20 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
     }
     int $derLen = __joss_bit_and(__joss_mem_read_word($derLenPtr), 4294967295)
     ($ok == 0 || $derLen <= 0 || $derLen > 65536) ? {
-        JossOS::freeRaw($derLenPtr)
         return ""
     }
     int $derBuf = JossOS::allocRaw($derLen + 16)
+    guard ($derBuf != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::zeroRaw($derBuf, $derLen + 16)
+        JossOS::freeRaw($derBuf)
+    }
     unsafe {
         $ok = CryptStringToBinaryA($pemKey, 0, 6, $derBuf, $derLenPtr, 0, 0)
     }
     ($ok == 0) ? {
-        JossOS::freeRaw($derBuf)
-        JossOS::freeRaw($derLenPtr)
         return ""
     }
     int $pkcs1Ptr = $derBuf
@@ -103,33 +113,37 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
         $pkcs1Ptr = intval($ex["ptr"])
         $pkcs1Len = intval($ex["len"])
         guard ($pkcs1Ptr != 0 && $pkcs1Len > 0) : {
-            JossOS::freeRaw($derBuf)
-            JossOS::freeRaw($derLenPtr)
             return ""
         }
     }
     // Decode PKCS#1 RSA private key to Windows PRIVATEKEYBLOB (PKCS_RSA_PRIVATE_KEY = 43)
     int $blobLenPtr = JossOS::allocRaw(16)
+    guard ($blobLenPtr != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::freeRaw($blobLenPtr)
+    }
     __joss_mem_write_word($blobLenPtr, 0)
     unsafe {
         $ok = CryptDecodeObjectEx(1, 43, $pkcs1Ptr, $pkcs1Len, 0, 0, 0, $blobLenPtr)
     }
     int $blobLen = __joss_bit_and(__joss_mem_read_word($blobLenPtr), 4294967295)
     ($ok == 0 || $blobLen <= 0 || $blobLen > 65536) ? {
-        JossOS::freeRaw($blobLenPtr)
-        JossOS::freeRaw($derBuf)
-        JossOS::freeRaw($derLenPtr)
         return ""
     }
     int $blobBuf = JossOS::allocRaw($blobLen + 16)
+    guard ($blobBuf != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::zeroRaw($blobBuf, $blobLen + 16)
+        JossOS::freeRaw($blobBuf)
+    }
     unsafe {
         $ok = CryptDecodeObjectEx(1, 43, $pkcs1Ptr, $pkcs1Len, 0, 0, $blobBuf, $blobLenPtr)
     }
-    JossOS::freeRaw($blobLenPtr)
-    JossOS::freeRaw($derBuf)
-    JossOS::freeRaw($derLenPtr)
     ($ok == 0) ? {
-        JossOS::freeRaw($blobBuf)
         return ""
     }
     // Acquire PROV_RSA_AES (24) with CRYPT_VERIFYCONTEXT (0xF0000000 = 4026531840)
@@ -141,22 +155,27 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
     int $hProv = __joss_mem_read_word($hProvPtr)
     JossOS::freeRaw($hProvPtr)
     ($ok == 0 || $hProv == 0) ? {
-        JossOS::freeRaw($blobBuf)
         return ""
+    }
+    defer {
+        unsafe {
+            CryptReleaseContext($hProv, 0)
+        }
     }
     int $hKeyPtr = JossOS::allocRaw(16)
     __joss_mem_write_word($hKeyPtr, 0)
     unsafe {
         $ok = CryptImportKey($hProv, $blobBuf, $blobLen, 0, 0, $hKeyPtr)
     }
-    JossOS::freeRaw($blobBuf)
     int $hKey = __joss_mem_read_word($hKeyPtr)
     JossOS::freeRaw($hKeyPtr)
     ($ok == 0 || $hKey == 0) ? {
-        unsafe {
-            CryptReleaseContext($hProv, 0)
-        }
         return ""
+    }
+    defer {
+        unsafe {
+            CryptDestroyKey($hKey)
+        }
     }
     // CALG_SHA_256 = 0x800C = 32780
     int $hHashPtr = JossOS::allocRaw(16)
@@ -167,27 +186,32 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
     int $hHash = __joss_mem_read_word($hHashPtr)
     JossOS::freeRaw($hHashPtr)
     ($ok == 0 || $hHash == 0) ? {
-        unsafe {
-            CryptDestroyKey($hKey)
-            CryptReleaseContext($hProv, 0)
-        }
         return ""
+    }
+    defer {
+        unsafe {
+            CryptDestroyHash($hHash)
+        }
     }
     int $dataBuf = JossOS::allocRaw($dataLen)
     guard ($dataBuf != 0) : {
-        unsafe {
-            CryptDestroyHash($hHash)
-            CryptDestroyKey($hKey)
-            CryptReleaseContext($hProv, 0)
-        }
         return ""
+    }
+    defer {
+        JossOS::zeroRaw($dataBuf, $dataLen)
+        JossOS::freeRaw($dataBuf)
     }
     JossOS::copyRaw($dataBuf, __joss_view_base($data), $dataLen)
     unsafe {
         $ok = CryptHashData($hHash, $dataBuf, $dataLen, 0)
     }
-    JossOS::freeRaw($dataBuf)
     int $sigLenPtr = JossOS::allocRaw(16)
+    guard ($sigLenPtr != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::freeRaw($sigLenPtr)
+    }
     __joss_mem_write_word($sigLenPtr, 0)
     // AT_KEYEXCHANGE = 1, AT_SIGNATURE = 2; PKCS_RSA_PRIVATE_KEY decodes as AT_KEYEXCHANGE (1)
     int $keySpec = 1
@@ -218,12 +242,6 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
             $result = __joss_rsa_b64_encode($beBytes)
         }
         JossOS::freeRaw($sigBuf)
-    }
-    JossOS::freeRaw($sigLenPtr)
-    unsafe {
-        CryptDestroyHash($hHash)
-        CryptDestroyKey($hKey)
-        CryptReleaseContext($hProv, 0)
     }
     return $result
 }

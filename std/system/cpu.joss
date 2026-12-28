@@ -352,7 +352,7 @@ public class JossRequestMetrics {
         "rss_delta_kb" : $rssDeltaKb,
         "joss_heap_kb" : intval($jossHeapBytes / 1024),
         "joss_live_kb" : intval($liveBytes / 1024),
-        "external_ffi_kb" : intval($externalBytes / 1024),
+        "external_ffi_kb": intval($externalBytes / 1024),
         "memory_origin": $memoryOrigin,
         "memory_hint": $memoryHint,
         "gc" : {

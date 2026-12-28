@@ -1,3 +1,14 @@
+// Native layout mirroring a parked-task stack range record (offsets 0..48).
+struct JossTaskWaitRecord {
+    int next,
+    int low,
+    int reserved,
+    int future,
+    int reserved2,
+    int contextLow,
+    int contextHigh
+}
+
 extern "C" library "" {
 private func joss_worker_invoke(int $closure, int $ctx): int
 private func joss_worker_frame(): int

@@ -92,6 +92,8 @@ Ao contrário das mensagens de erro genéricas de ferramentas antigas, cada diag
 
 Em `joss analyze main.joss`, cada entrada `[memory]` identifica uma operação no código e sua origem `L`. Os aliases compartilham a alocação. `?` indica caminhos condicionais, `defer` uma operação agendada e `scope-exit` a limpeza automática prevista. O momento da coleta por `GC` é desconhecido. Em chamadas diretas a funções do projeto com fluxo linear, a análise rastreia buffers e arenas criados, aliases retornados e a liberação por parâmetro. Descartar o resultado de uma função que cria um buffer manual gera `JOSS-MEM-008`. Retorná-lo enquanto um `defer` o libera gera `JOSS-MEM-009`. Guarde o resultado e programe a limpeza na função que o recebe. Ramificações, recursão, chamadas indiretas e campos podem impedir a determinação da vida útil do recurso. MEM-010 emite um aviso. MEM-008, 009, 011 e BINARY-001, 002 bloqueiam execução e compilação.
 
+A análise de escape conservadora classifica como `DropCandidate` os valores `own<T>` que permanecem locais na função e não escapam por retorno, captura ou armazenamento externo; sobre eles o IR emite `drop` determinista em todas as saídas do escopo (normal, `return`, `throw`/`catch`, `break` e `continue`), transferindo a obrigação ao destino quando há `move`.
+
 Ao capturar `throw new Exception("error", 77)`, você pode chamar `$e->getMessage()` e `$e->getCode()` em `catch ($e)`. Se capturar `throw "error"`, a string não possui esses métodos. Chamá-los na execução nativa gera `JOSS-MEMBER-001`.
 
 ---

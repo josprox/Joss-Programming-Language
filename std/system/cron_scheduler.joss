@@ -74,7 +74,7 @@ public class JossCronScheduler {
         return count(JossCronScheduler::$exprs)
     }
 
-    public static func count(): int {
+    public static func count() : int {
         return count(JossCronScheduler::$exprs)
     }
 
@@ -101,7 +101,7 @@ public class JossCronScheduler {
         (JossCronScheduler::$stopping) ? {
             return false
         }
-        JossCronScheduler::$jobs[] = {"expr" : $expr, "callback" : $callback, "last_minute": ""
+        JossCronScheduler::$jobs[] = {"expr" : $expr, "callback" : $callback, "last_minute" : ""
     }
     JossCronScheduler::$exprs[] = $expr
     bool $startTicker = !JossCronScheduler::$tickerStarted
@@ -161,7 +161,7 @@ public func __joss_host_Cron_runDue() : int {
     return JossCronScheduler::runDue()
 }
 
-public func __joss_cron_run_scoped(mixed $callback): void {
+public func __joss_cron_run_scoped(mixed $callback) : void {
     bool $ownsArena = !__joss_arena_is_active()
     bool $previousArena = false
     bool $arenaPaused = false

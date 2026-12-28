@@ -41,6 +41,11 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
     guard ($key != 0) : {
         return ""
     }
+    defer {
+        unsafe {
+            __joss_crypto_invoke($keyFree, $key, 0, 0, 0, 0)
+        }
+    }
     string $result = ""
     unsafe {
         // EVP_PKEY_RSA selects PKCS#1 v1.5 for DigestSign.
@@ -51,7 +56,6 @@ public func __joss_platform_rsa_sign(string $data, string $pemKey): string {
                 __joss_crypto_invoke($freeContext, $context, 0, 0, 0, 0)
             }
         }
-        __joss_crypto_invoke($keyFree, $key, 0, 0, 0, 0)
     }
     return $result
 }
@@ -70,15 +74,19 @@ private func __joss_rsa_evp_digest(string $data, int $context, int $key, int $sh
     }
     int $dataLength = __joss_view_size($data)
     int $dataBuffer = JossOS::allocRaw($dataLength)
-    int $lengthPointer = JossOS::allocRaw(8)
-    ($dataBuffer == 0 || $lengthPointer == 0) ? {
-        ($dataBuffer != 0) ? {
-            JossOS::freeRaw($dataBuffer)
-        }
-        ($lengthPointer != 0) ? {
-            JossOS::freeRaw($lengthPointer)
-        }
+    guard ($dataBuffer != 0) : {
         return ""
+    }
+    defer {
+        JossOS::zeroRaw($dataBuffer, $dataLength)
+        JossOS::freeRaw($dataBuffer)
+    }
+    int $lengthPointer = JossOS::allocRaw(8)
+    guard ($lengthPointer != 0) : {
+        return ""
+    }
+    defer {
+        JossOS::freeRaw($lengthPointer)
     }
     JossOS::copyRaw($dataBuffer, __joss_view_base($data), $dataLength)
     __joss_mem_write_word($lengthPointer, 0)
@@ -106,7 +114,5 @@ private func __joss_rsa_evp_digest(string $data, int $context, int $key, int $sh
             JossOS::freeRaw($signature)
         }
     }
-    JossOS::freeRaw($lengthPointer)
-    JossOS::freeRaw($dataBuffer)
     return $result
 }
