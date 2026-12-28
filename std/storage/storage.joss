@@ -115,7 +115,7 @@ public static func putObject(mixed $userId, mixed $objectPath, mixed $content): 
 
     var $date = gmdate("D, d M Y H:i:s") . " GMT"
     var $contentStr = strval($content)
-    var $contentLen = strval(strlen($contentStr))
+    var $contentLen = strval(__joss_view_size($contentStr))
     var $sha256B64 = sha256_base64($contentStr)
     var $contentType = "application/octet-stream"
 
@@ -150,7 +150,8 @@ var $res = Http::request("PUT", $url, {
 }
 var $putStatus = ($res && isset($res["status"])) ? intval($res["status"]) : 0
 var $putErr = ($res && isset($res["error"])) ? strval($res["error"]) : ""
-print("[Storage OCI Error] operation=put user_id=" . strval($userId) . " object=" . strval($objectPath) . " http_status=" . $putStatus . ($putErr != "" ? (" error=" . $putErr) : "") . " reason=object_request_failed\n")
+var $putBody = ($res && isset($res["body"])) ? str_replace("\r", " ", str_replace("\n", " ", substr(strval($res["body"]), 0, 200))) : ""
+print("[Storage OCI Error] operation=put user_id=" . strval($userId) . " object=" . strval($objectPath) . " http_status=" . $putStatus . ($putErr != "" ? (" error=" . $putErr) : "") . ($putBody != "" ? (" body=" . $putBody) : "") . " reason=object_request_failed\n")
 return false
 }
 

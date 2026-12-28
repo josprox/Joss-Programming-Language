@@ -101,26 +101,37 @@ defer {
     $sock->close()
 }
 string $authority = $hostPort
+bool $hasContentLength = false
 array<string> $headerParts = []
 (is_map($hdrs)) ? {
     foreach ($hdrs as $hk => $hv) {
         string $name = strval($hk)
-        (strtolower($name) == "host") ? {
+        string $lowerName = strtolower($name)
+        ($lowerName == "host") ? {
             $authority = strval($hv)
+        }
+        : ($lowerName == "content-length") ? {
+            $hasContentLength = true
         } : {
             $headerParts[] = $name . ": " . strval($hv) . "\r\n"
         }
     }
 }
 string $headerLines = (count($headerParts) > 0) ? implode("", $headerParts) : ""
+int $bodySize = __joss_view_size($body)
 string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nConnection: close\r\n" . $headerLines
-(strlen($body) > 0) ? {
-    $req = $req . "Content-Length: " . strval(__joss_view_size($body)) . "\r\n"
+($bodySize > 0 || $hasContentLength) ? {
+    $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
 }
-$req = $req . "\r\n" . $body
+$req = $req . "\r\n"
 (__joss_tcp_write($sock, $req) < 0) ? {
     return {"status" : 0, "body" : "", "headers" : {
     }, "error": "HTTP request write failed"
+}
+}
+($bodySize > 0 && __joss_tcp_write($sock, $body) < 0) ? {
+    return {"status" : 0, "body": "", "headers" : {
+    }, "error": "HTTP request body write failed"
 }
 }
 Socket $socket = $sock

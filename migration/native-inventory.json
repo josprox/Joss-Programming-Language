@@ -19915,6 +19915,7 @@
         "std/net/socket_native.joss:JossTCPBufferedReader_fill",
         "std/net/socket_native.joss:__joss_native_Socket_send",
         "std/net/socket_native.joss:__joss_tcp_write",
+        "std/storage/storage.joss:OCIStorage_putObject",
         "std/strings/binary_codecs.joss:__joss_builtin_base64_encode",
         "std/strings/binary_codecs.joss:__joss_builtin_rawurlencode",
         "std/strings/utf8.joss:__joss_ascii_case",
