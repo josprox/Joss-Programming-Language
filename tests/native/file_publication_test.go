@@ -113,7 +113,13 @@ print(System::Run("exit 0"))
 		{OS: "android", Arch: "arm64"},
 	} {
 		t.Run(target.DashString(), func(t *testing.T) {
-			p := lowerTestProgram(t, source, "publish", target, true)
+			// Check ownership before the optimizer inlines the POSIX identity
+			// function. Compile the same prepared source with normal optimization.
+			prep, graph := prepareTestInputs(t, source, "publish", target, true)
+			raw := ir.NewLowerer(prep, graph)
+			raw.OptLevel = 0
+			before := lowerVerifiedTestProgram(t, raw, "publish")
+			p := lowerVerifiedTestProgram(t, ir.NewLowerer(prep, graph), "publish")
 			owner, shell := "directory.posix.joss", "environment.posix.joss"
 			if target.OS == "windows" {
 				owner, shell = "file_control.windows.joss", "environment.windows.joss"
@@ -123,8 +129,15 @@ print(System::Run("exit 0"))
 				"__joss_file_install_new": owner,
 				"__joss_process_command":  shell,
 			} {
-				if f := p.Functions[name]; f == nil || f.SourceFile != "<std/sys/"+file+">" {
+				if f := before.Functions[name]; f == nil || f.SourceFile != "<std/sys/"+file+">" {
 					t.Fatalf("%s must belong to %s", name, file)
+				}
+				if target.OS != "windows" && name == "__joss_process_command" {
+					if p.Functions[name] != nil {
+						t.Fatalf("POSIX identity %s survived optimization", name)
+					}
+				} else if f := p.Functions[name]; f == nil || f.SourceFile != before.Functions[name].SourceFile {
+					t.Fatalf("optimized %s must still belong to %s", name, file)
 				}
 			}
 			_, listing, err := backend.SelectCodeEmitter(target, false).Compile(p)
@@ -132,6 +145,9 @@ print(System::Run("exit 0"))
 				t.Fatal(err)
 			}
 			checkIOEventOwners(t, listing, target, false)
+			if target.OS != "windows" && strings.Contains(listing, "fn___joss_process_command:") {
+				t.Fatal("POSIX command identity emitted after inlining")
+			}
 			for _, old := range []string{"joss_file_remove", "joss_file_install_new", "joss_process_mode"} {
 				if strings.Contains(listing, "\n"+old+":") {
 					t.Fatalf("obsolete file adapter %s", old)

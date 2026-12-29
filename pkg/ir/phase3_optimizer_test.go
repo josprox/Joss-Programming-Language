@@ -560,6 +560,24 @@ func TestPhase3_PureLICMAndArrayHeaderSafety(t *testing.T) {
 	})
 }
 
+func TestPhase3_RuntimeTemplateClonePreservesExceptionMetadata(t *testing.T) {
+	fn := NewFunction("guard", TypeVoid)
+	body := NewBasicBlock(1, "try")
+	body.AddInstruction(&ThrowInst{Val: NewConstString("invalid"), SourceLine: 64})
+	body.SetTerminator(&UnreachableTerminator{})
+	fn.EntryBlock.AddInstruction(&TryCatchInst{ID: 7, TryBlocks: []*BasicBlock{body}})
+	fn.EntryBlock.SetTerminator(&ReturnTerminator{})
+	clone, err := cloneFunctionTemplate(fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := clone.EntryBlock.Instructions[0].(*TryCatchInst)
+	thrown := handler.TryBlocks[0].Instructions[0].(*ThrowInst)
+	if handler.ID != 7 || thrown.SourceLine != 64 {
+		t.Fatalf("runtime clone changed handler ID or throw line: got %d, %d; want 7, 64", handler.ID, thrown.SourceLine)
+	}
+}
+
 func TestPhase3_RuntimeTemplateCacheClonesAreIsolated(t *testing.T) {
 	prep, err := scalarLibrary()
 	if err != nil {

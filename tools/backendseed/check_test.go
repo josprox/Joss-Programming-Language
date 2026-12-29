@@ -16,6 +16,26 @@ import (
 	nativeleaf "github.com/jossecurity/joss/std/compiler/native"
 )
 
+func TestSeedRequestStableAfterRuntimeCacheWarmup(t *testing.T) {
+	// The bootstrap host is compiled first. Its request must be identical when
+	// another host has already populated the shared runtime templates.
+	target := native.Target{OS: "windows", Arch: "amd64"}
+	first, err := seedRequest(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedRequest(native.Target{OS: "linux", Arch: "amd64"}); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := seedRequest(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, replay) {
+		t.Fatalf("JNB1 request for %s changed after cache warmup (%d vs %d bytes)", target, len(first), len(replay))
+	}
+}
+
 func TestSeedRequestsAvoidApplicationServices(t *testing.T) {
 	for _, host := range seedTargets {
 		t.Run(host.OS+"_"+host.Arch, func(t *testing.T) {

@@ -328,8 +328,164 @@ func TestPhase4_BranchFusionWideCmpAndFallthrough(t *testing.T) {
 	}
 }
 
+func TestPhase4_LiveInAtFirstCallOfReorderedBlock(t *testing.T) {
+	p := ir.NewProgram("live_in")
+	leaf := ir.NewFunction("leaf", ir.TypeI64)
+	p.AddFunction(leaf)
+	x := leaf.AddParam("x", ir.TypeI64)
+	y := leaf.AddParam("y", ir.TypeI64)
+	z := leaf.NewTemp(ir.TypeI64, "z")
+	leaf.EntryBlock.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: z, Left: x, Right: y})
+	leaf.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: z})
+
+	// The definition dominates the use but comes later in layout order.
+	// At the first instruction of use, kept is live before the call.
+	fn := ir.NewFunction("main", ir.TypeI64)
+	p.AddFunction(fn)
+	use, def := fn.NewBlock("use"), fn.NewBlock("def")
+	fn.EntryBlock.SetTerminator(&ir.JumpTerminator{Target: def})
+	def.Predecessors = []*ir.BasicBlock{fn.EntryBlock}
+	kept := fn.NewTemp(ir.TypeI64, "kept")
+	def.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: kept, Left: ir.NewConstInt(40, ir.TypeI64), Right: ir.NewConstInt(2, ir.TypeI64)})
+	def.SetTerminator(&ir.JumpTerminator{Target: use})
+	use.Predecessors = []*ir.BasicBlock{def}
+	result := fn.NewTemp(ir.TypeI64, "result")
+	use.AddInstruction(&ir.CallInst{Dest: result, Callee: "leaf", Args: []ir.Value{ir.NewConstInt(3, ir.TypeI64), ir.NewConstInt(4, ir.TypeI64)}})
+	total := fn.NewTemp(ir.TypeI64, "total")
+	use.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: total, Left: kept, Right: result})
+	use.SetTerminator(&ir.ReturnTerminator{Val: total})
+	if err := ir.NewVerifier().Verify(p); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := SelectCodeEmitter(HostTarget(), true).CompileInMemory(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exe.Free()
+	if code, err := exe.Execute(); err != nil || code != 49 {
+		t.Fatalf("live-in across call got %d (%v), want 49", code, err)
+	}
+}
+
+func TestPhase4_Win64NonvolatileIndexRegisters(t *testing.T) {
+	p := ir.NewProgram("win64_nonvolatile")
+	fn := ir.NewFunction("main", ir.TypeI64)
+	p.AddFunction(fn)
+	// Nine overlapping values fill the two volatile and seven nonvolatile
+	// registers available to the Win64 allocator.
+	var values []ir.Value
+	for i := int64(0); i < 9; i++ {
+		v := fn.NewTemp(ir.TypeI64, "v")
+		fn.EntryBlock.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: v, Left: ir.NewConstInt(i, ir.TypeI64), Right: ir.NewConstInt(1, ir.TypeI64)})
+		values = append(values, v)
+	}
+	sum := values[0]
+	for _, v := range values[1:] {
+		s := fn.NewTemp(ir.TypeI64, "sum")
+		fn.EntryBlock.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: s, Left: sum, Right: v})
+		sum = s
+	}
+	fn.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: sum})
+	if err := ir.NewVerifier().Verify(p); err != nil {
+		t.Fatal(err)
+	}
+	img, err := NewJossNativeBackend(Target{OS: "windows", Arch: "amd64"}, false).compileViaWire(p, "aot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := phase4BlockBody(t, img, "fn_main")
+	// A store to [rbp + disp8] must have a matching reload from that slot.
+	for reg, modRM := range map[string]byte{"rsi": 0x75, "rdi": 0x7d} {
+		pos := bytes.Index(body, []byte{0x48, 0x89, modRM})
+		if pos < 0 || pos+4 > len(body) || !bytes.Contains(body[pos+4:], []byte{0x48, 0x8b, modRM, body[pos+3]}) {
+			t.Errorf("missing Win64 save/restore of %s in %x", reg, body)
+		}
+	}
+}
+
+func phase4BlockBody(t *testing.T, img *JossBackendImageResult, label string) []byte {
+	t.Helper()
+	start, ok := img.TextSymbols[label]
+	if !ok {
+		t.Fatalf("missing %s in %v", label, img.TextSymbols)
+	}
+	body := img.Text[start:]
+	for _, offset := range img.TextSymbols {
+		if offset > start && offset-start < uint32(len(body)) {
+			body = body[:offset-start]
+		}
+	}
+	return body
+}
+
+func TestPhase4_LoopArgumentDisplacesColdValue(t *testing.T) {
+	p := ir.NewProgram("loop_pressure")
+	leaf := ir.NewFunction("identity", ir.TypeI64)
+	p.AddFunction(leaf)
+	arg := leaf.AddParam("x", ir.TypeI64)
+	leaf.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: arg})
+	fn := ir.NewFunction("main", ir.TypeI64)
+	p.AddFunction(fn)
+	entry := fn.EntryBlock
+	loop, exit := fn.NewBlock("loop"), fn.NewBlock("exit")
+	c := func(n int64) ir.Value { return ir.NewConstInt(n, ir.TypeI64) }
+	slot := fn.NewTemp(ir.PtrType(ir.TypeI64), "counter")
+	entry.AddInstruction(&ir.AllocaInst{Dest: slot, AllocType: ir.TypeI64})
+	entry.AddInstruction(&ir.StoreInst{Ptr: slot, Val: c(0)})
+	// Fill every nonvolatile register before introducing the loop argument.
+	// The cold values have two static uses each, both after the loop.
+	var cold []ir.Value
+	for i := int64(0); i < 10; i++ {
+		v := fn.NewTemp(ir.TypeI64, "cold")
+		entry.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: v, Left: c(i), Right: c(1)})
+		cold = append(cold, v)
+	}
+	step := fn.NewTemp(ir.TypeI64, "step")
+	entry.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: step, Left: c(1), Right: c(2)})
+	entry.SetTerminator(&ir.JumpTerminator{Target: loop})
+	loop.Predecessors = []*ir.BasicBlock{entry, loop}
+	inc, prev, next := fn.NewTemp(ir.TypeI64, "inc"), fn.NewTemp(ir.TypeI64, "prev"), fn.NewTemp(ir.TypeI64, "next")
+	loop.AddInstruction(&ir.CallInst{Dest: inc, Callee: "identity", Args: []ir.Value{step}})
+	loop.AddInstruction(&ir.LoadInst{Dest: prev, Ptr: slot})
+	loop.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: next, Left: prev, Right: inc})
+	loop.AddInstruction(&ir.StoreInst{Ptr: slot, Val: next})
+	again := fn.NewTemp(ir.TypeBool, "again")
+	loop.AddInstruction(&ir.CompareInst{Op: ir.OpCmpLt, Dest: again, Left: next, Right: c(12)})
+	loop.SetTerminator(&ir.BranchTerminator{Cond: again, TrueBlock: loop, FalseBlock: exit})
+	exit.Predecessors = []*ir.BasicBlock{loop}
+	sum := next
+	for _, v := range cold {
+		for j := 0; j < 2; j++ {
+			s := fn.NewTemp(ir.TypeI64, "sum")
+			exit.AddInstruction(&ir.BinaryInst{Op: ir.OpAdd, Dest: s, Left: sum, Right: v})
+			sum = s
+		}
+	}
+	exit.SetTerminator(&ir.ReturnTerminator{Val: sum})
+	if err := ir.NewVerifier().Verify(p); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := SelectCodeEmitter(HostTarget(), true).CompileInMemory(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exe.Free()
+	if code, err := exe.Execute(); err != nil || code != 122 {
+		t.Fatalf("loop pressure got %d (%v), want 122", code, err)
+	}
+	img, err := NewJossNativeBackend(Target{OS: "linux", Arch: "amd64"}, false).compileViaWire(p, "aot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := phase4BlockBody(t, img, "fn_main::"+loop.Label)
+	// A spill reloads the sole call argument into RDI from [rbp+disp8].
+	if bytes.HasPrefix(body, []byte{0x48, 0x8b, 0x7d}) {
+		t.Errorf("loop argument still loaded from the frame: %x", body)
+	}
+}
+
 func TestPhase4_RegisterPressureNestedCallsAndPermutations(t *testing.T) {
-	// Test parameter permutation + 12 live locals across nested calls + loop back-edge.
+	// Test parameter permutation and ten results from successive calls.
 	p := ir.NewProgram("regpress")
 	perm := ir.NewFunction("perm", ir.TypeI64)
 	p.AddFunction(perm)

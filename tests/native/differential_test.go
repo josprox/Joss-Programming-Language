@@ -4488,6 +4488,25 @@ print(StaticCount::$n)
 	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source, "8 9 9 8")
 }
 
+func TestDifferential_ParkedReadPreservesByteCount(t *testing.T) {
+	// A worker publishes its stack around a blocking POSIX read. Removing
+	// the publication must not overwrite the byte count returned by read.
+	dir := t.TempDir()
+	const source = `var $read = async { return base64_encode(file_get_contents("fixture.bin")) }
+print(await($read))
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.bin"), []byte{'a', 0, 0xff, 'b'}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr := jitAndAOTStreams(t, wbBuildJossCLI(t), dir)
+	if out != "YQD/Yg==\n" || stderr != "" {
+		t.Fatalf("parked read stdout=%q stderr=%q", out, stderr)
+	}
+}
+
 func TestDifferential_MissingFileIsNotAStream(t *testing.T) {
 	// Darwin returns ENOENT (2) with carry set. Treating it as a valid
 	// descriptor would let the environment loader read and close stderr.

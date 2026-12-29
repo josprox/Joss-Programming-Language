@@ -50,13 +50,15 @@ public class NativeLinearScanAllocator {
         return false
     }
 
-    public func allocate(array<NativeLiveRange> $ranges) : void {
+    public func allocate(array<NativeLiveRange> $ranges, array<int> $useCost) : void {
         array<int> $calleePool = []
         array<int> $calleeBusy = []
+        array<int> $calleeOwner = []
         foreach ($this->abi->calleeSavedRegs as $r) {
             (!$this->isScratchClobberedReg($r)) ? {
                 $calleePool [] = $r
                 $calleeBusy [] = - 1
+                $calleeOwner [] = - 1
             }
         }
         array<int> $callerPool = []
@@ -138,18 +140,44 @@ public class NativeLinearScanAllocator {
                     ($calleeBusy [$ki] < $cur->startPos) ? {
                         $chosen = $calleePool [$ki]
                         $calleeBusy [$ki] = $cur->endPos
+                        $calleeOwner [$ki] = $cur->vreg
                         break
                     }
                     $ki++
                 }
             }
+            // No instruction has been emitted yet. Evict the entire colder
+            // interval, keeping one location for all of its uses and edges.
+            int $spill = $cur->vreg
+            ($chosen < 0 && $cur->crossesCall) ? {
+                int $victim = - 1
+                int $cost = $useCost [$cur->vreg]
+                int $last = - 1
+                int $k = 0
+                while ($k < count($calleePool)) {
+                    int $other = $useCost [$calleeOwner [$k]]
+                    ($other < $cost || ($victim >= 0 && $other == $cost && $calleeBusy [$k] > $last)) ? {
+                        $victim = $k
+                        $cost = $other
+                        $last = $calleeBusy [$k]
+                    }
+                    $k++
+                }
+                ($victim >= 0) ? {
+                    $chosen = $calleePool [$victim]
+                    $spill = $calleeOwner [$victim]
+                    $calleeOwner [$victim] = $cur->vreg
+                    $calleeBusy [$victim] = $cur->endPos
+                }
+            }
             ($chosen >= 0) ? {
                 $this->locations [$cur->vreg] = new NativeVRegLocation($cur->vreg, true, $chosen, 0)
                 $this->recordIfCalleeSaved($chosen)
-            } : {
+            }
+            ($chosen < 0 || $spill != $cur->vreg) ? {
                 int $slot = $this->nextSlotOffset
                 $this->nextSlotOffset = $slot + 8
-                $this->locations [$cur->vreg] = new NativeVRegLocation($cur->vreg, false, - 1, $slot)
+                $this->locations [$spill] = new NativeVRegLocation($spill, false, - 1, $slot)
             }
             $si++
         }

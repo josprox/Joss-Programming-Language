@@ -29,6 +29,12 @@ func prepareTestProgramForTarget(t *testing.T, source string, name string, targe
 
 func lowerTestProgram(t *testing.T, source string, name string, target backend.Target, reachableOnly bool) *ir.Program {
 	t.Helper()
+	prep, reachability := prepareTestInputs(t, source, name, target, reachableOnly)
+	return lowerVerifiedTestProgram(t, ir.NewLowerer(prep, reachability), name)
+}
+
+func prepareTestInputs(t *testing.T, source, name string, target backend.Target, reachableOnly bool) (*analyzer.PreparedProgram, *analyzer.ReachabilityGraph) {
+	t.Helper()
 	p := parser.NewParser(parser.NewLexer(source))
 	prog := p.ParseProgram()
 	if len(p.Errors()) > 0 {
@@ -52,7 +58,11 @@ func lowerTestProgram(t *testing.T, source string, name string, target backend.T
 	if reachableOnly {
 		reachability = analyzer.BuildReachabilityGraph(prep, analyzer.ReachabilityOptions{Entrypoint: unitPath})
 	}
-	lowerer := ir.NewLowerer(prep, reachability)
+	return prep, reachability
+}
+
+func lowerVerifiedTestProgram(t *testing.T, lowerer *ir.Lowerer, name string) *ir.Program {
+	t.Helper()
 	irProg, err := lowerer.LowerProgram(name)
 	if err != nil {
 		t.Fatalf("lowering failed: %v", err)

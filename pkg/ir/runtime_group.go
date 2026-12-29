@@ -333,7 +333,7 @@ func cloneFunctionTemplate(src *Function) (*Function, error) {
 				case *MapDeleteInst:
 					ci = &MapDeleteInst{Map: remap(i.Map), Key: remap(i.Key)}
 				case *ThrowInst:
-					ci = &ThrowInst{Val: remap(i.Val)}
+					ci = &ThrowInst{Val: remap(i.Val), SourceLine: i.SourceLine}
 				case *TryCatchInst:
 					tb, err := cloneBlocks(i.TryBlocks)
 					if err != nil {
@@ -343,7 +343,7 @@ func cloneFunctionTemplate(src *Function) (*Function, error) {
 					if err != nil {
 						return nil, err
 					}
-					ci = &TryCatchInst{TryBlocks: tb, CatchBlocks: cb, CatchVar: i.CatchVar, CatchVarPtr: remap(i.CatchVarPtr)}
+					ci = &TryCatchInst{ID: i.ID, TryBlocks: tb, CatchBlocks: cb, CatchVar: i.CatchVar, CatchVarPtr: remap(i.CatchVarPtr)}
 				default:
 					return nil, fmt.Errorf("cloneFunctionTemplate: unsupported instruction %T in @%s", inst, src.Name)
 				}

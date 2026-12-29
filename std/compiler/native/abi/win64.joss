@@ -25,5 +25,5 @@ struct NativeABIDescriptor {
 }
 
 public func nativeWin64ABI(): NativeABIDescriptor {
-    return new NativeABIDescriptor("win64", "windows", "amd64", "pe", 8, 16, 4096, 32, 0, 0, 5, 4, [1, 2, 8, 9], [12, 13, 14, 15, 3, 6, 7, 1, 2, 8, 9], [3, 12, 13, 14, 15], [10, 11], true, false, 0, 0, "KERNEL32.dll")
+    return new NativeABIDescriptor("win64", "windows", "amd64", "pe", 8, 16, 4096, 32, 0, 0, 5, 4, [1, 2, 8, 9], [12, 13, 14, 15, 3, 6, 7, 1, 2, 8, 9], [3, 12, 13, 14, 15, 6, 7], [10, 11], true, false, 0, 0, "KERNEL32.dll")
 }

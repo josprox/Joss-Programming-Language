@@ -1,6 +1,6 @@
 # Plan Maestro: Rendimiento Nativo y Eliminación de Código Muerto
 
-> **Estado:** Fase 0 en ejecución · Fases 1 a 8 abiertas hasta reunir evidencia de salida.
+> **Estado** · Fases 0–3 con evidencia previa en Linux AMD64. Fase 4 abierta en Windows AMD64. Fases 5–8 pendientes. Falta validar la revisión corregida en la matriz de CI.
 > **Continuidad:** Extiende [PLAN_CERO_FFI_SOLO_KERNEL.md](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos de [PLAN_MAESTRO.md](PLAN_MAESTRO.md) y `AGENTS.md`.
 > **Metodología:** Espiral estricta por fases (`Análisis → Diseño → Implementación → Pruebas → Gate local → CI 6/6 en verde`) con **orquestador + subagentes** directamente en `main`.
 
@@ -63,11 +63,11 @@ Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejora
 
 | Fase | Nombre | Estado | Estimación | Métrica clave de salida |
 |---|---|---|---:|---|
-| 0 | Benchmarks reproducibles vs Go, Rust y C | 🟡 En ejecución | 0,5–1 sesión | `report.json` limpio, 13 rondas, MAD estable |
-| 1 | Profiler nativo (`joss server start --profile`) | ⬜ Pendiente | 1–2 sesiones | `JOSS PERFORMANCE REPORT` por función + overhead < 3 % off |
-| 2 | Representación eficiente de tipos y colecciones | ⬜ Pendiente | 1–2 sesiones | `array<int>` sin boxing; cero regresiones en `mixed` |
-| 3 | Optimización de IR, SSA, inlining, bucles y compilador | ⬜ Pendiente | 2–3 sesiones | −50 % en bucle indexado; −25 % en compilación JosSecurity |
-| 4 | Optimización de código máquina y registros | ⬜ Pendiente | 2–3 sesiones | Cómputo entero ≤ 1,5× C/Go; 6 semillas reproducidas |
+| 0 | Benchmarks reproducibles vs Go, Rust y C | Evidencia previa Linux AMD64 | 0,5–1 sesión | `report.json` limpio, 13 rondas, MAD estable |
+| 1 | Profiler nativo (`joss server start --profile`) | Evidencia previa Linux AMD64 | 1–2 sesiones | `JOSS PERFORMANCE REPORT` por función + overhead < 3 % off |
+| 2 | Representación eficiente de tipos y colecciones | Evidencia previa Linux AMD64 | 1–2 sesiones | `array<int>` sin boxing; cero regresiones en `mixed` |
+| 3 | Optimización de IR, SSA, inlining, bucles y compilador | Evidencia previa Linux AMD64 | 2–3 sesiones | −50 % en bucle indexado; −25 % en compilación JosSecurity |
+| 4 | Optimización de código máquina y registros | 🟡 En ejecución | 2–3 sesiones | Cómputo entero ≤ 1,5× C/Go; 6 semillas reproducidas |
 | 5 | SIMD y aceleración criptográfica por hardware | ⬜ Pendiente | 2–4 sesiones | RSA-2048 < 10 ms; AES-GCM/PMULL con paridad portable |
 | 6 | HTTP, TLS, SQL y conexiones persistentes | ⬜ Pendiente | 2–3 sesiones | HTTPS 512 KiB < 100 ms; keep-alive + pooling + SQLite E/S |
 | 7 | Memoria, código muerto y reducción de binarios | ⬜ Pendiente | 1–2 sesiones | Medios < 30 MiB RSS; inventario de símbolos retirados |
@@ -439,6 +439,61 @@ Las pruebas nativas de verificación (`TestNativeSQLitePureInterop`, `TestNative
   - `BenchmarkIR_LoweringAndVerification`: mediana `72.891 ns/op` (`38.556 B/op`, **`504 allocs/op`** frente a `543`). `BenchmarkIR_TextualDump`: mediana **`6.894 ns/op`** (`4.385 B/op`, **`93 allocs/op`** frente a `12.697,5 ns/op` y `167 allocs/op`).
   - `--profile-compiler` en `tutorial-web`: `lower 357,67 → 168,91 ms` (**−52,8 %**), `reachability 95,76 → 32,31 ms` (**−66,3 %**), `wire_decode 1,63 → 0,70 ms`, `write_bin 9,95 → 1,15 ms`; permanecen como mayores costes `seed_exec 2.691,28 ms` (53,7 %), `opt 665,72 ms`, `wire_encode 525,39 ms` (`16,3 MB`) y `analyze 514,17 ms`. El tamaño de `tutorial-web` subió temporalmente a `3.260.672 B` por expansión/inlining antes de la asignación real de registros y compresión en fase 4 y poda de raíces en fase 7.
 
+### Fase 4 abierta en Windows AMD64
 
+**29 de diciembre de 2026 · Referencias anteriores a las correcciones.** Se compiló cada CLI con Go 1.27.3 y `go build -trimpath` desde una copia limpia de su revisión. Se comprobó `vcs.revision` y `vcs.modified=false` con `go version -m`. Los ejecutables de referencia locales se conservan en `build/perf/reference-<revisión>.exe`.
 
+| Revisión | SHA-256 de la CLI | Tamaño PE de compute.joss |
+|---|---|---:|
+| `57e0ce90` | `0a4f8495c3fed218c9c7559b9f544369fceaef1b37f970392133381a23418335` | 223.232 B |
+| `a35d59ba` | `4a4350df4dc44989218df502a37d84c61b15cdf3de3d6be95ca79d48120b7bcd` | 194.560 B |
 
+**Desensamblado** · Se usó `objdump -d -M intel --no-show-raw-insn` con el corpus de `tools/perfbench/testdata`. El directorio local `build/perf/phase4A/` contiene las huellas, los listados y `loops.csv` con intervalos de direcciones. Cada fila cuenta las instrucciones del bucle hasta el salto de retorno, sin entrar en las funciones llamadas. Las referencias a pila incluyen accesos a variables locales. Los controles proceden de `_compute-28235441` con fuentes idénticas.
+
+| Bucle | Revisión | Bytes | Instrucciones | Lecturas / escrituras de pila | Llamadas | idiv |
+|---|---|---:|---:|---:|---:|---:|
+| Escalar | `57e0ce90` | 105 | 27 | 4 / 2 | 0 | 1 |
+| Escalar | `a35d59ba` | 99 | 24 | 2 / 2 | 0 | 0 |
+| Escalar | C | 59 | 17 | 0 / 0 | 0 | 0 |
+| Escalar | Go | 72 | 19 | 0 / 0 | 0 | 0 |
+| Escalar, dos iteraciones | Rust | 114 | 33 | 0 / 0 | 0 | 0 |
+| Indexado | `57e0ce90` | 223 | 55 | 6 / 2 | 3 | 1 |
+| Indexado, ruta directa | `a35d59ba` | 361 | 90 | 18 / 8 | 0 | 0 |
+| Indexado, todas las rutas | `a35d59ba` | 442 | 108 | 21 / 10 | 3 | 0 |
+
+La ruta directa evita las tres llamadas, pero la cabecera aún copia dos valores entre posiciones de pila en cada vuelta. Medir el efecto de conservarlos en registros y verificar la presión de registros con llamadas y ramas.
+
+**Carga de medios** · Se compiló el programa de `TestBenchmark_MediaBaseline` con la misma URL local fija en ambas revisiones (`https://127.0.0.1:8443/media`). El PE creció de 823.808 a 967.168 B. Se identificaron los bucles por sus constantes, orden en la función y salto de retorno. Los listados, intervalos y huellas están en `build/perf/phase4A/media/`. El recuento estático incluye las rutas alternativas internas y excluye el cuerpo de las funciones llamadas. No se ejecutaron peticiones ni se midieron tiempos en esta inspección.
+
+| Bucle de medios, de `57e0ce90` a `a35d59ba` | Bytes | Instrucciones | Lecturas / escrituras de pila | Movimientos | Llamadas |
+|---|---:|---:|---:|---:|---:|
+| GHASH, bucle por bit | 649 → 823 | 147 → 140 | 30 / 24 → 51 / 44 | 111 → 108 | 0 → 0 |
+| Montgomery, primer bucle interior | 233 → 680 | 53 → 143 | 8 / 2 → 30 / 12 | 32 → 85 | 3 → 3 |
+| Montgomery, segundo bucle interior | 245 → 842 | 56 → 176 | 8 / 2 → 38 / 11 | 34 → 103 | 3 → 3 |
+
+**Fallos reproducidos antes de regenerar las semillas**
+
+- `TestPhase4_LiveInAtFirstCallOfReorderedBlock` devolvió 11 en lugar de 49 en JIT. El bloque de uso aparece antes que la definición en el orden físico y empieza por una llamada.
+- `TestPhase4_Win64NonvolatileIndexRegisters` detectó que el PE AOT modificaba RSI y RDI sin guardarlos ni restaurarlos bajo presión de registros.
+- En `a35d59ba` pasaron `backendseed --check` y `nativeinventory --check`. La reproducción desde Windows mostró diferencias en `linux_amd64` y `windows_amd64`. Al clonar las plantillas de IR en caché se perdían la línea de `throw` y el identificador del bloque `try`. Dos solicitudes JNB1 para Windows AMD64 diferían en 639 bytes según el orden de compilación.
+
+**Reproducción tras corregir la caché** · Con las fuentes `f2db7f18`, Windows AMD64 generó y reprodujo las seis semillas y confirmó el punto fijo. Pasaron `backendseed --check`, `nativeinventory --check`, `go test ./pkg/ir` y la prueba de orden Windows → Linux → Windows. En WSL Ubuntu 26.04, al invertir el orden en una prueba aislada Linux → Windows → Linux, ambas solicitudes Linux AMD64 midieron 8.092.696 bytes con SHA-256 `05c3ea3b564a42ae35a90a14f67cb74eea546f3e4544331021bdcefaee81baf7`.
+
+**Límite en Linux** · Sigue pendiente ejecutar `--reproduce` desde Linux. El commit `d43bd098` registró la huella Linux `b949ff81…` sin detallar la receta para ese host. Al compilar `296cb7ae` con Go 1.27.3, `-trimpath -buildvcs=false`, GCC 15.2, Clang 21 o CGO desactivado, ninguna variante coincidió. Se conserva la verificación original. Para repetir la prueba hace falta el binario con esa huella o su entorno de compilación exacto. Registros locales en `build/seed-order/f2db7f18/`.
+
+**Tras las correcciones** · Con la huella de fuentes `232c0de59d0f282139aab70db7229d1d3a93caadf6d1eff7600f5fd296f6d1de`, en Windows AMD64 pasaron `backendseed --generate`, `--check`, `--reproduce` (6/6 y punto fijo) y `nativeinventory --check`. Pasaron las ocho pruebas `TestPhase4_` en Windows AMD64 (2,630 s) y Linux AMD64 (1,918 s). El paquete completo `pkg/backend/native` pasó en Windows AMD64 con `-count=1` (61,031 s). Registros locales en `build/phase4-regressions.log`, `build/phase4-backend.log` y `build/perf/linux-phase4/linux-phase4.log`. Las seis imágenes se reprodujeron desde Windows. Queda verificar su reproducción y ejecución en los demás hosts.
+
+**Medición Linux AMD64** · Intel Core i5-10300H, 8 CPU lógicas, revisión `4d0636f9` con cambios locales y las semillas corregidas. El informe `build/perf/linux-phase4/report.json` registra tres calentamientos y diez rondas de 3.000.000 de iteraciones. El proceso externo terminó con código 1. El informe completo y `gate.log` muestran tres mejoras y una lectura de RSS dentro de tolerancia. Falta confirmar la salida satisfactoria del proceso completo.
+
+| Métrica | Mediana de referencia | Mediana candidata | MAD candidata | Cambio | Joss / C | Joss / Go | Joss / Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Escalar (ms) | 59,700 | 22,650 | 0,450 | −62,06 % | 1,264× | 1,280× | 1,135× |
+| Indexado (ms) | 208,250 | 55,300 | 1,000 | −73,45 % | 1,987× | 1,968× | 1,930× |
+| Proceso (ms) | 271,332 | 81,246 | 2,290 | −70,06 % | 1,668× | 1,649× | 1,601× |
+| RSS final (B) | 1.826.816 | 1.785.856 | 4.096 | −2,24 % | — | — | — |
+
+El tamaño del ELF pasó de 229.552 a 192.688 B. Se compiló dos veces la referencia desde `git archive 57e0ce905ce3aecaf963d39f45b7cb81bc01b574` con Go 1.27.3 y `CGO_ENABLED=0 go build -trimpath -o ../reference ./cmd/joss`. Ambas compilaciones dieron el mismo SHA-256 de CLI `9b001e48c6471892d8353d83543dcab77a5ac00f5f6ec6a3025b8df289f50853`. La anomalía de RSS del +247 % comunicada anteriormente no se reprodujo en esta serie. Su causa original sigue sin determinar. Comparar siempre dentro del mismo host y distinguir el RSS final del pico de memoria.
+
+**Regresión de lectura en tareas, Linux AMD64** · Se reprodujeron los cuatro fallos de HTTP observados en CI en `a35d59ba`. El sistema operativo entregaba los cuatro bytes de la descarga. El selector dejaba el resultado de la lectura en RSI y lo sobrescribía al preparar la llamada que retira la pila publicada ante el recolector. El asignador ahora incluye esa segunda llamada al calcular los intervalos de vida de las esperas. Antes del cambio, `TestDifferential_ParkedReadPreservesByteCount` imprimía solo un salto de línea en JIT y AOT. Con las semillas `6e2eed15` ambas rutas imprimieron `YQD/Yg==` para los bytes `61 00 ff 62`. También pasaron `TestNativeBinaryStreams`, `TestNativeFileStreamPublishesRootsWhileBlocked` y los diez casos de `TestNative_HTTPConcurrentMultipartAndMiddlewareParity` en Ubuntu bajo WSL. Registros en `build/perf/linux-phase4/parked-before.log` y `parked-after.log`.
+
+**Próxima verificación** · El bucle escalar cumple la relación ≤ 1,5× frente a C y Go. El indexado sigue por encima del límite. Revisar las copias entre bloques y el crecimiento del código de medios, repetir la comparación con el equipo libre, completar las suites nativas y validar ambos flujos de CI sobre la misma revisión antes de avanzar. En este entorno WSL se reprodujo un código de salida 1 incluso con `bash -lc 'exit 0'` al cerrar la sesión. Usar `bash -c` con el entorno explícito y comprobar el estado del proceso.
