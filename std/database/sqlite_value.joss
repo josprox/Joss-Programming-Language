@@ -1,0 +1,1708 @@
+// Pure-Joss SQLite value semantics (`std/database/sqlite_value.joss`).
+// Implements SQLite's five storage classes, affinity coercion, exact sort/equality
+// comparisons, arithmetic, LIKE matching, CAST, and scalar SQL functions.
+// Zero unsafe, zero extern.
+public class JossSQLiteValue {
+    // Storage class tags: 0=NULL, 1=INTEGER, 2=REAL, 3=TEXT, 4=BLOB.
+    public int $kind = 0
+    public int $intVal = 0
+    public float $floatVal = 0.0
+    public string $textVal = ""
+    public JossBytes|null $blobVal = null
+
+    public static func nullVal(): JossSQLiteValue {
+        JossSQLiteValue $v = new JossSQLiteValue()
+        $v->kind = 0
+        return $v
+    }
+
+    public static func intVal(int $n): JossSQLiteValue {
+        JossSQLiteValue $v = new JossSQLiteValue()
+        $v->kind = 1
+        $v->intVal = $n
+        return $v
+    }
+
+    public static func realVal(float $f): JossSQLiteValue {
+        // SQLite converts IEEE NaN values to SQL NULL.
+        ($f != $f) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $v = new JossSQLiteValue()
+        $v->kind = 2
+        $v->floatVal = ($f == 0.0) ? 0.0 : $f
+        return $v
+    }
+
+    public static func textVal(string $s) : JossSQLiteValue {
+        JossSQLiteValue $v = new JossSQLiteValue()
+        $v->kind = 3
+        $v->textVal = $s
+        return $v
+    }
+
+    public static func blobVal(JossBytes $bytes): JossSQLiteValue {
+        JossSQLiteValue $v = new JossSQLiteValue()
+        $v->kind = 4
+        $v->blobVal = $bytes
+        return $v
+    }
+
+    public static func fromHexBlob(string $hex): JossSQLiteValue {
+        int $size = __joss_view_size($hex)
+        guard ($size % 2 == 0) : {
+            throw "SQLite: invalid hex blob length"
+        }
+        JossBytes $bytes = new JossBytes()
+        int $i = 0
+        JossByteView $view = new JossByteView($hex, 0, $size)
+        while ($i < $size) {
+            int $high = __joss_hex_nibble($view->get($i))
+            int $low = __joss_hex_nibble($view->get($i + 1))
+            guard ($high >= 0 && $low >= 0) : {
+                throw "SQLite: invalid hex blob digit"
+            }
+            $bytes->writeU8($high * 16 + $low)
+            $i = $i + 2
+        }
+        return self::blobVal($bytes)
+    }
+
+    public static func fromBinding(mixed $val, bool $isBinaryBlob = false): JossSQLiteValue {
+        int $kind = __joss_value_kind($val)
+        ($kind == 0) ? {
+            return self::nullVal()
+        }
+        ($kind == 1 || $kind == 3) ? {
+            return self::intVal(intval($val))
+        }
+        ($kind == 2) ? {
+            return self::realVal(floatval($val))
+        }
+        ($kind == 10) ? {
+            // Preserve exact decimal digits as TEXT without binary64 rounding.
+            return self::textVal(strval($val))
+        }
+        ($kind == 4) ? {
+            ($isBinaryBlob) ? {
+                return self::fromHexBlob(strval($val))
+            }
+            string $sv = strval($val)
+            int $binLen = __joss_binary_length($val)
+            ($binLen >= 0) ? {
+                JossBytes $bytes = new JossBytes()
+                int $i = 0
+                while ($i < $binLen) {
+                    $bytes->writeU8(__joss_string_byte_at($sv, $i))
+                    $i++
+                }
+                return self::blobVal($bytes)
+            }
+            return self::textVal($sv)
+        }
+        throw "SQLite: unsupported binding value kind " . strval($kind)
+    }
+
+    public func isNull() : bool {
+        return $this->kind == 0
+    }
+
+    public func typeName() : string {
+        return match ($this->kind) {
+            0 => "null",
+            1 => "integer",
+            2 => "real",
+            3 => "text",
+            4 => "blob",
+            default => "null"
+        }
+    }
+
+    public func toJossOutput() : mixed {
+        ($this->kind == 0) ? {
+            return null
+        }
+        ($this->kind == 1) ? {
+            return $this->intVal
+        }
+        ($this->kind == 2) ? {
+            return self::formatReal($this->floatVal)
+        }
+        ($this->kind == 3) ? {
+            return $this->textVal
+        }
+        JossBytes|null $blob = $this->blobVal
+        ($blob == null) ? {
+            return ""
+        }
+        return __joss_db_bytes_text($blob)
+    }
+
+    public func toText() : string {
+        ($this->kind == 0) ? {
+            return ""
+        }
+        ($this->kind == 1) ? {
+            return strval($this->intVal)
+        }
+        ($this->kind == 2) ? {
+            return self::formatReal($this->floatVal)
+        }
+        ($this->kind == 3) ? {
+            return $this->textVal
+        }
+        JossBytes|null $blob = $this->blobVal
+        ($blob == null) ? {
+            return ""
+        }
+        return __joss_db_bytes_text($blob)
+    }
+
+    public func toBytes() : JossBytes {
+        ($this->kind == 4) ? {
+            JossBytes|null $blob = $this->blobVal
+            ($blob != null) ? {
+                return $blob
+            }
+            return new JossBytes()
+        }
+        JossBytes $out = new JossBytes()
+        ($this->kind == 0) ? {
+            return $out
+        }
+        string $text = $this->toText()
+        int $size = __joss_view_size($text)
+        JossByteView $view = new JossByteView($text, 0, $size)
+        int $i = 0
+        while ($i < $size) {
+            $out->writeU8($view->get($i))
+            $i++
+        }
+        return $out
+    }
+
+    public func toHex() : string {
+        ($this->kind == 0) ? {
+            return ""
+        }
+        JossBytes $bytes = $this->toBytes()
+        return self::bytesToHex($bytes)
+    }
+
+    public func toInt() : int {
+        ($this->kind == 0) ? {
+            return 0
+        }
+        ($this->kind == 1) ? {
+            return $this->intVal
+        }
+        ($this->kind == 2) ? {
+            return self::floatToIntClamped($this->floatVal)
+        }
+        string $s = $this->toText()
+        return self::parsePrefixInt($s)
+    }
+
+    public func toFloat() : float {
+        ($this->kind == 0) ? {
+            return 0.0
+        }
+        ($this->kind == 1) ? {
+            return floatval($this->intVal)
+        }
+        ($this->kind == 2) ? {
+            return $this->floatVal
+        }
+        string $s = $this->toText()
+        return self::parsePrefixFloat($s)
+    }
+
+    public func toNumeric() : JossSQLiteValue {
+        ($this->kind == 0) ? {
+            return self::nullVal()
+        }
+        ($this->kind == 1 || $this->kind == 2) ? {
+            return $this
+        }
+        return self::parsePrefixNumeric($this->toText())
+    }
+
+    public func isTruthy() : bool {
+        ($this->kind == 0) ? {
+            return false
+        }
+        ($this->kind == 1) ? {
+            return $this->intVal != 0
+        }
+        ($this->kind == 2) ? {
+            return $this->floatVal != 0.0
+        }
+        JossSQLiteValue $num = self::parsePrefixNumeric($this->toText())
+        ($num->kind == 1) ? {
+            return $num->intVal != 0
+        }
+        ($num->kind == 2) ? {
+            return $num->floatVal != 0.0
+        }
+        return false
+    }
+
+    public static func affinityOf(string $declaredType) : string {
+        string $upper = __joss_utf8_upper($declaredType)
+        (str_contains($upper, "INT")) ? {
+            return "INTEGER"
+        }
+        (str_contains($upper, "CHAR") || str_contains($upper, "CLOB") || str_contains($upper, "TEXT")) ? {
+            return "TEXT"
+        }
+        (trim($upper) == "" || str_contains($upper, "BLOB")) ? {
+            return "BLOB"
+        }
+        (str_contains($upper, "REAL") || str_contains($upper, "FLOA") || str_contains($upper, "DOUB")) ? {
+            return "REAL"
+        }
+        return "NUMERIC"
+    }
+
+    public func applyAffinity(string $affinity) : JossSQLiteValue {
+        ($this->kind == 0 || $this->kind == 4) ? {
+            return $this
+        }
+        string $upper = __joss_utf8_upper(trim($affinity))
+        string $canon = match ($upper) {
+            "INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC" => $upper,
+            "NONE" => "BLOB",
+            default => self::affinityOf($upper)
+        }
+        ($canon == "BLOB") ? {
+            return $this
+        }
+        ($canon == "TEXT") ? {
+            ($this->kind == 3) ? {
+                return $this
+            }
+            return self::textVal($this->toText())
+        }
+        ($canon == "REAL") ? {
+            ($this->kind == 2) ? {
+                return $this
+            }
+            ($this->kind == 1) ? {
+                return self::realVal(floatval($this->intVal))
+            }
+            JossSQLiteValue|null $parsed = self::parseStrictNumber($this->textVal)
+            ($parsed == null) ? {
+                return $this
+            }
+            return ($parsed->kind == 1) ? self::realVal(floatval($parsed->intVal)) : $parsed
+        }
+        // NUMERIC and INTEGER affinities convert lossless numeric text and exact-int reals to INTEGER.
+        ($this->kind == 1) ? {
+            return $this
+        }
+        ($this->kind == 2) ? {
+            return self::realToIntIfExact($this->floatVal)
+        }
+        JossSQLiteValue|null $parsed = self::parseStrictNumber($this->textVal)
+        ($parsed == null) ? {
+            return $this
+        }
+        ($parsed->kind == 2) ? {
+            return self::realToIntIfExact($parsed->floatVal)
+        }
+        return $parsed
+    }
+
+    public static func cast(JossSQLiteValue $val, string $targetType) : JossSQLiteValue {
+        ($val->kind == 0) ? {
+            return self::nullVal()
+        }
+        string $aff = self::affinityOf($targetType)
+        ($aff == "TEXT") ? {
+            return self::textVal($val->toText())
+        }
+        ($aff == "BLOB") ? {
+            ($val->kind == 4) ? {
+                return $val
+            }
+            return self::blobVal($val->toBytes())
+        }
+        ($aff == "INTEGER") ? {
+            return self::intVal($val->toInt())
+        }
+        ($aff == "REAL") ? {
+            return self::realVal($val->toFloat())
+        }
+        // CAST(x AS NUMERIC): convert prefix to INT/REAL, preserving exact int if lossless.
+        ($val->kind == 1) ? {
+            return $val
+        }
+        ($val->kind == 2) ? {
+            return self::realToIntIfExact($val->floatVal)
+        }
+        JossSQLiteValue $num = self::parsePrefixNumeric($val->toText())
+        ($num->kind == 2) ? {
+            return self::realToIntIfExact($num->floatVal)
+        }
+        return $num
+    }
+
+    public static func compare(JossSQLiteValue $a, JossSQLiteValue $b, bool $nocase = false) : int {
+        int $ra = self::storageRank($a->kind)
+        int $rb = self::storageRank($b->kind)
+        ($ra < $rb) ? {
+            return - 1
+        }
+        ($ra > $rb) ? {
+            return 1
+        }
+        ($a->kind == 0) ? {
+            return 0
+        }
+        ($a->kind == 1 && $b->kind == 1) ? {
+            ($a->intVal < $b->intVal) ? {
+                return - 1
+            }
+            ($a->intVal > $b->intVal) ? {
+                return 1
+            }
+            return 0
+        }
+        ($a->kind == 2 && $b->kind == 2) ? {
+            ($a->floatVal < $b->floatVal) ? {
+                return - 1
+            }
+            ($a->floatVal > $b->floatVal) ? {
+                return 1
+            }
+            return 0
+        }
+        ($a->kind == 1 && $b->kind == 2) ? {
+            return self::compareIntFloat($a->intVal, $b->floatVal)
+        }
+        ($a->kind == 2 && $b->kind == 1) ? {
+            return - self::compareIntFloat($b->intVal, $a->floatVal)
+        }
+        ($a->kind == 3) ? {
+            return self::compareText($a->textVal, $b->textVal, $nocase)
+        }
+        JossBytes|null $ba = $a->blobVal
+        JossBytes|null $bb = $b->blobVal
+        return self::compareBlobs($ba, $bb)
+    }
+
+    public static func equals(JossSQLiteValue $a, JossSQLiteValue $b, bool $nocase = false) : bool {
+        return self::compare($a, $b, $nocase) == 0
+    }
+
+    public static func add(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $na = $a->toNumeric()
+        JossSQLiteValue $nb = $b->toNumeric()
+        ($na->kind == 1 && $nb->kind == 1) ? {
+            int $x = $na->intVal
+            int $y = $nb->intVal
+            int $maxI = 9223372036854775807
+            int $minI = - 9223372036854775807 - 1
+            (($y > 0 && $x > $maxI - $y) || ($y < 0 && $x < $minI - $y)) ? {
+                return self::realVal(floatval($x) + floatval($y))
+            }
+            return self::intVal($x + $y)
+        }
+        return self::realVal($na->toFloat() + $nb->toFloat())
+    }
+
+    public static func sub(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $na = $a->toNumeric()
+        JossSQLiteValue $nb = $b->toNumeric()
+        ($na->kind == 1 && $nb->kind == 1) ? {
+            int $x = $na->intVal
+            int $y = $nb->intVal
+            int $maxI = 9223372036854775807
+            int $minI = - 9223372036854775807 - 1
+            (($y < 0 && $x > $maxI + $y) || ($y > 0 && $x < $minI + $y)) ? {
+                return self::realVal(floatval($x) - floatval($y))
+            }
+            return self::intVal($x - $y)
+        }
+        return self::realVal($na->toFloat() - $nb->toFloat())
+    }
+
+    public static func mul(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $na = $a->toNumeric()
+        JossSQLiteValue $nb = $b->toNumeric()
+        ($na->kind == 1 && $nb->kind == 1) ? {
+            int $x = $na->intVal
+            int $y = $nb->intVal
+            ($x == 0 || $y == 0) ? {
+                return self::intVal(0)
+            }
+            ($x == 1) ? {
+                return self::intVal($y)
+            }
+            ($y == 1) ? {
+                return self::intVal($x)
+            }
+            int $minI = - 9223372036854775807 - 1
+            ($x == $minI || $y == $minI) ? {
+                return self::realVal(floatval($x) * floatval($y))
+            }
+            bool $neg = ($x < 0) != ($y < 0)
+            int $ax = ($x < 0) ? (- $x) : $x
+            int $ay = ($y < 0) ? (- $y) : $y
+            int $xHi = $ax >> 32
+            int $xLo = __joss_bit_and($ax, 4294967295)
+            int $yHi = $ay >> 32
+            int $yLo = __joss_bit_and($ay, 4294967295)
+            ($xHi != 0 && $yHi != 0) ? {
+                return self::realVal(floatval($x) * floatval($y))
+            }
+            int $cross = ($xHi != 0) ? ($xHi * $yLo) : ($yHi * $xLo)
+            ($cross > 2147483648) ? {
+                return self::realVal(floatval($x) * floatval($y))
+            }
+            int $a1 = $xLo >> 16
+            int $a0 = __joss_bit_and($xLo, 65535)
+            int $b1 = $yLo >> 16
+            int $b0 = __joss_bit_and($yLo, 65535)
+            int $p0 = $a0 * $b0
+            int $mid = $a0 * $b1 + $a1 * $b0 + ($p0 >> 16)
+            int $pHi = $a1 * $b1 + ($mid >> 16)
+            int $pLo = __joss_bit_or(__joss_bit_and($mid, 65535) << 16, __joss_bit_and($p0, 65535))
+            int $hi32 = $cross + $pHi
+            ($hi32 > 2147483648) ? {
+                return self::realVal(floatval($x) * floatval($y))
+            }
+            ($hi32 == 2147483648) ? {
+                ($neg && $pLo == 0) ? {
+                    return self::intVal($minI)
+                }
+                return self::realVal(floatval($x) * floatval($y))
+            }
+            return self::intVal($x * $y)
+        }
+        return self::realVal($na->toFloat() * $nb->toFloat())
+    }
+
+    private static func divPosMag(int $num, int $den) : int {
+        int $q = 0
+        int $r = 0
+        int $shift = 62
+        while ($shift >= 0) {
+            $r = __joss_bit_or($r << 1, __joss_bit_and($num >> $shift, 1))
+            ($r >= $den) ? {
+                $r = $r - $den
+                $q = __joss_bit_or($q, 1 << $shift)
+            }
+            $shift--
+        }
+        return $q
+    }
+
+    private static func int64Div(int $x, int $y) : int {
+        ($x >= - 4503599627370496 && $x <= 4503599627370496 && $y >= - 4503599627370496 && $y <= 4503599627370496) ? {
+            return intval($x / $y)
+        }
+        int $maxI = 9223372036854775807
+        int $minI = - 9223372036854775807 - 1
+        bool $neg = ($x < 0) != ($y < 0)
+        ($y == $minI) ? {
+            return ($x == $minI) ? 1 : 0
+        }
+        int $ay = ($y < 0) ? (- $y) : $y
+        int $q = 0
+        ($x == $minI) ? {
+            $q = self::divPosMag($maxI, $ay)
+            int $rem = ($maxI - $q * $ay) + 1
+            ($rem >= $ay) ? {
+                $q = $q + 1
+            }
+        } : {
+            int $ax = ($x < 0) ? (- $x) : $x
+            $q = self::divPosMag($ax, $ay)
+        }
+        return $neg ? (- $q) : $q
+    }
+
+    public static func div(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $na = $a->toNumeric()
+        JossSQLiteValue $nb = $b->toNumeric()
+        ($na->kind == 1 && $nb->kind == 1) ? {
+            ($nb->intVal == 0) ? {
+                return self::nullVal()
+            }
+            int $minI = - 9223372036854775807 - 1
+            ($na->intVal == $minI && $nb->intVal == - 1) ? {
+                return self::realVal(9223372036854775808.0)
+            }
+            return self::intVal(self::int64Div($na->intVal, $nb->intVal))
+        }
+        float $den = $nb->toFloat()
+        ($den == 0.0) ? {
+            return self::nullVal()
+        }
+        return self::realVal($na->toFloat() / $den)
+    }
+
+    public static func mod(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        int $x = $a->toInt()
+        int $y = $b->toInt()
+        ($y == 0) ? {
+            return self::nullVal()
+        }
+        int $minI = - 9223372036854775807 - 1
+        ($x == $minI && $y == - 1) ? {
+            return self::intVal(0)
+        }
+        return self::intVal($x % $y)
+    }
+
+    public static func negate(JossSQLiteValue $a) : JossSQLiteValue {
+        ($a->kind == 0) ? {
+            return self::nullVal()
+        }
+        JossSQLiteValue $na = $a->toNumeric()
+        ($na->kind == 1) ? {
+            int $minI = - 9223372036854775807 - 1
+            ($na->intVal == $minI) ? {
+                return self::realVal(9223372036854775808.0)
+            }
+            return self::intVal(- $na->intVal)
+        }
+        return self::realVal(- $na->floatVal)
+    }
+
+    public static func concat(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+        ($a->kind == 0 || $b->kind == 0) ? {
+            return self::nullVal()
+        }
+        return self::textVal($a->toText() . $b->toText())
+    }
+
+    // Two-pointer LIKE matcher (ASCII case-insensitive, UTF-8 codepoint `_` and `%`).
+    // Runs in O(n*m) worst case without exponential backtracking.
+    public static func likeMatch(string $text, string $pattern, string $escape = "") : bool {
+        array<int> $t = self::decodeCodepoints($text)
+        array<int> $p = self::decodeCodepoints($pattern)
+        int $esc = - 1
+        ($escape != "") ? {
+            array<int> $es = self::decodeCodepoints($escape)
+            guard (count($es) == 1) : {
+                throw "SQLite: ESCAPE expression must be a single character"
+            }
+            $esc = $es[0]
+        }
+        int $ti = 0
+        int $pi = 0
+        int $tLen = count($t)
+        int $pLen = count($p)
+        int $starPi = - 1
+        int $starTi = - 1
+        while ($ti < $tLen) {
+            bool $matched = false
+            ($pi < $pLen) ? {
+                int $pc = $p[$pi]
+                ($esc >= 0 && $pc == $esc) ? {
+                    ($pi + 1 < $pLen) ? {
+                        int $lit = $p[$pi + 1]
+                        (self::foldAscii($t[$ti]) == self::foldAscii($lit)) ? {
+                            $ti++
+                            $pi = $pi + 2
+                            $matched = true
+                        }
+                    }
+                }
+                : ($pc == 37) ? {
+                    // '%' wildcard: record backtrack anchor without recursing.
+                    $starPi = $pi
+                    $starTi = $ti
+                    $pi++
+                    continue
+                }
+                : ($pc == 95 || self::foldAscii($t[$ti]) == self::foldAscii($pc)) ? {
+                    $ti++
+                    $pi++
+                    $matched = true
+                }
+            }
+            (!$matched) ? {
+                ($starPi >= 0) ? {
+                    $starTi++
+                    $ti = $starTi
+                    $pi = $starPi + 1
+                } : {
+                    return false
+                }
+            }
+        }
+        while ($pi < $pLen && $p[$pi] == 37) {
+            $pi++
+        }
+        return $pi == $pLen
+    }
+
+    public static func callScalar(string $name, array<JossSQLiteValue> $args) : JossSQLiteValue {
+        string $fn = __joss_utf8_lower($name)
+        int $argc = count($args)
+        ($fn == "substr" || $fn == "substring") ? {
+            return self::fnSubstr($args)
+        }
+        ($fn == "hex") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: hex() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            return self::textVal($args[0]->toHex())
+        }
+        ($fn == "typeof") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: typeof() requires 1 argument"
+            }
+            return self::textVal($args[0]->typeName())
+        }
+        ($fn == "randomblob") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: randomblob() requires 1 argument"
+            }
+            int $n = $args[0]->toInt()
+            ($n < 1) ? {
+                $n = 1
+            }
+            guard ($n <= 104857600) : {
+                throw "SQLite: randomblob() size exceeds limit"
+            }
+            JossBytes $out = new JossBytes()
+            while ($out->len() < $n) {
+                array<int> $chunk = __joss_csprng_read32()
+                int $ci = 0
+                while ($ci < count($chunk) && $out->len() < $n) {
+                    $out->writeU8($chunk[$ci])
+                    $ci++
+                }
+            }
+            return self::blobVal($out)
+        }
+        ($fn == "zeroblob") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: zeroblob() requires 1 argument"
+            }
+            int $n = $args[0]->toInt()
+            ($n < 0) ? {
+                $n = 0
+            }
+            guard ($n <= 104857600) : {
+                throw "SQLite: zeroblob() size exceeds limit"
+            }
+            JossBytes $out = new JossBytes()
+            int $i = 0
+            while ($i < $n) {
+                $out->writeU8(0)
+                $i++
+            }
+            return self::blobVal($out)
+        }
+        ($fn == "random") ? {
+            guard ($argc == 0) : {
+                throw "SQLite: random() takes no arguments"
+            }
+            array<int> $chunk = __joss_csprng_read32()
+            int $val = 0
+            int $i = 0
+            while ($i < 8) {
+                $val = __joss_bit_or($val << 8, __joss_bit_and($chunk[$i], 255))
+                $i++
+            }
+            return self::intVal($val)
+        }
+        ($fn == "max" || $fn == "min") ? {
+            guard ($argc >= 2) : {
+                throw "SQLite: scalar " . $fn . "() requires at least 2 arguments"
+            }
+            bool $wantMax = ($fn == "max")
+            JossSQLiteValue $best = $args[0]
+            ($best->kind == 0) ? {
+                return self::nullVal()
+            }
+            int $i = 1
+            while ($i < $argc) {
+                JossSQLiteValue $cur = $args[$i]
+                ($cur->kind == 0) ? {
+                    return self::nullVal()
+                }
+                int $cmp = self::compare($cur, $best)
+                (($wantMax && $cmp > 0) || (!$wantMax && $cmp < 0)) ? {
+                    $best = $cur
+                }
+                $i++
+            }
+            return $best
+        }
+        ($fn == "lower") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: lower() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            return self::textVal(__joss_utf8_lower($args[0]->toText()))
+        }
+        ($fn == "upper") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: upper() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            return self::textVal(__joss_utf8_upper($args[0]->toText()))
+        }
+        ($fn == "length") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: length() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            ($args[0]->kind == 4) ? {
+                JossBytes|null $blob = $args[0]->blobVal
+                return self::intVal(($blob == null) ? 0 : $blob->len())
+            }
+            return self::intVal(__joss_utf8_length($args[0]->toText()))
+        }
+        ($fn == "octet_length") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: octet_length() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            ($args[0]->kind == 4) ? {
+                JossBytes|null $blob = $args[0]->blobVal
+                return self::intVal(($blob == null) ? 0 : $blob->len())
+            }
+            return self::intVal(__joss_view_size($args[0]->toText()))
+        }
+        ($fn == "coalesce") ? {
+            guard ($argc >= 1) : {
+                throw "SQLite: coalesce() requires at least 1 argument"
+            }
+            int $i = 0
+            while ($i < $argc) {
+                ($args[$i]->kind != 0) ? {
+                    return $args[$i]
+                }
+                $i++
+            }
+            return self::nullVal()
+        }
+        ($fn == "ifnull") ? {
+            guard ($argc == 2) : {
+                throw "SQLite: ifnull() requires 2 arguments"
+            }
+            return ($args[0]->kind != 0) ? $args[0] : $args[1]
+        }
+        ($fn == "nullif") ? {
+            guard ($argc == 2) : {
+                throw "SQLite: nullif() requires 2 arguments"
+            }
+            return self::equals($args[0], $args[1]) ? self::nullVal() : $args[0]
+        }
+        ($fn == "iif") ? {
+            guard ($argc == 3) : {
+                throw "SQLite: iif() requires 3 arguments"
+            }
+            return $args[0]->isTruthy() ? $args[1] : $args[2]
+        }
+        ($fn == "abs") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: abs() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            JossSQLiteValue $num = $args[0]->toNumeric()
+            ($num->kind == 1) ? {
+                int $minI = - 9223372036854775807 - 1
+                guard ($num->intVal != $minI) : {
+                    throw "SQLite: integer overflow in abs()"
+                }
+                return ($num->intVal < 0) ? self::intVal(- $num->intVal) : $num
+            }
+            return ($num->floatVal < 0.0) ? self::realVal(- $num->floatVal) : $num
+        }
+        ($fn == "round") ? {
+            return self::fnRound($args)
+        }
+        ($fn == "trim" || $fn == "ltrim" || $fn == "rtrim") ? {
+            return self::fnTrim($fn, $args)
+        }
+        ($fn == "replace") ? {
+            return self::fnReplace($args)
+        }
+        ($fn == "instr") ? {
+            return self::fnInstr($args)
+        }
+        ($fn == "concat") ? {
+            own<JossBuffer> $buf = new JossBuffer(32)
+            int $i = 0
+            while ($i < $argc) {
+                ($args[$i]->kind != 0) ? {
+                    $buf->appendString($args[$i]->toText())
+                }
+                $i++
+            }
+            return self::textVal($buf->toString())
+        }
+        ($fn == "concat_ws") ? {
+            guard ($argc >= 1) : {
+                throw "SQLite: concat_ws() requires at least 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            string $sep = $args[0]->toText()
+            own<JossBuffer> $buf = new JossBuffer(32)
+            bool $first = true
+            int $i = 1
+            while ($i < $argc) {
+                ($args[$i]->kind != 0) ? {
+                    (!$first) ? {
+                        $buf->appendString($sep)
+                    }
+                    $buf->appendString($args[$i]->toText())
+                    $first = false
+                }
+                $i++
+            }
+            return self::textVal($buf->toString())
+        }
+        ($fn == "printf" || $fn == "format") ? {
+            return self::fnPrintf($args)
+        }
+        ($fn == "like") ? {
+            guard ($argc == 2 || $argc == 3) : {
+                throw "SQLite: like() requires 2 or 3 arguments"
+            }
+            ($args[0]->kind == 0 || $args[1]->kind == 0 || ($argc == 3 && $args[2]->kind == 0)) ? {
+                return self::nullVal()
+            }
+            string $esc = ($argc == 3) ? $args[2]->toText() : ""
+            return self::intVal(self::likeMatch($args[1]->toText(), $args[0]->toText(), $esc) ? 1 : 0)
+        }
+        ($fn == "unicode") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: unicode() requires 1 argument"
+            }
+            ($args[0]->kind == 0) ? {
+                return self::nullVal()
+            }
+            array<int> $cps = self::decodeCodepoints($args[0]->toText())
+            (count($cps) == 0) ? {
+                return self::nullVal()
+            }
+            return self::intVal($cps[0])
+        }
+        ($fn == "char") ? {
+            JossBytes $out = new JossBytes()
+            int $i = 0
+            while ($i < $argc) {
+                int $cp = $args[$i]->toInt()
+                ($cp >= 0 && $cp <= 1114111 && ($cp < 55296 || $cp > 57343)) ? {
+                    foreach (__joss_utf8_scalar_bytes($cp) as $b) {
+                        $out->writeU8($b)
+                    }
+                }
+                $i++
+            }
+            return self::textVal(__joss_db_bytes_text($out))
+        }
+        ($fn == "quote") ? {
+            guard ($argc == 1) : {
+                throw "SQLite: quote() requires 1 argument"
+            }
+            return self::textVal(self::fnQuote($args[0]))
+        }
+        ($fn == "current_timestamp") ? {
+            return self::textVal(self::currentTimestampUtc())
+        }
+        ($fn == "current_date") ? {
+            return self::textVal(DateFormatter::formatEpoch("Y-m-d", time(), 0, "UTC"))
+        }
+        ($fn == "current_time") ? {
+            return self::textVal(DateFormatter::formatEpoch("H:i:s", time(), 0, "UTC"))
+        }
+        throw "SQLite: unsupported scalar function " . $name
+    }
+
+    public static func currentTimestampUtc() : string {
+        return DateFormatter::formatEpoch("Y-m-d H:i:s", time(), 0, "UTC")
+    }
+
+    public static func formatReal(float $value) : string {
+        ($value != $value) ? {
+            return "NaN"
+        }
+        bool $neg = $value < 0.0
+        float $mag = $neg ? - $value : $value
+        ($mag == 0.0) ? {
+            return "0.0"
+        }
+        ($mag == $mag * 0.5) ? {
+            return $neg ? "-Inf" : "Inf"
+        }
+        // Within Joss decimal range, render exact shortest digits without trailing junk.
+        ($mag >= 0.000000000001 && $mag < 9000000000000000000.0) ? {
+            decimal $d = decimal($value)
+            string $txt = __joss_decimal_format(__joss_decimal_parse(strval($d)))
+            (!str_contains($txt, ".") && !str_contains($txt, "e") && !str_contains($txt, "E")) ? {
+                $txt = $txt . ".0"
+            }
+            return $txt
+        }
+        // Fallback scientific notation for extreme magnitudes outside decimal range.
+        int $exp = 0
+        float $mant = $mag
+        while ($mant >= 10.0) {
+            $mant = $mant / 10.0
+            $exp++
+        }
+        while ($mant < 1.0 && $exp > - 350) {
+            $mant = $mant * 10.0
+            $exp--
+        }
+        decimal $md = decimal($mant)
+        string $mtxt = __joss_decimal_format(__joss_decimal_parse(strval($md)))
+        (!str_contains($mtxt, ".")) ? {
+            $mtxt = $mtxt . ".0"
+        }
+        string $sign = $neg ? "-" : ""
+        string $expSign = ($exp >= 0) ? "+" : ""
+        return $sign . $mtxt . "e" . $expSign . strval($exp)
+    }
+
+    private static func storageRank(int $kind) : int {
+        return match ($kind) {
+            0 => 0,
+            1, 2 => 1,
+            3 => 2,
+            4 => 3,
+            default => 0
+        }
+    }
+
+    private static func compareIntFloat(int $i, float $f) : int {
+        ($f < - 9223372036854775808.0) ? {
+            return 1
+        }
+        ($f >= 9223372036854775808.0) ? {
+            return - 1
+        }
+        ($f == - 9223372036854775808.0) ? {
+            int $minI = - 9223372036854775807 - 1
+            return ($i == $minI) ? 0 : 1
+        }
+        // For |f| >= 2^52, IEEE 754 binary64 has no fractional bits; intval(f) is exact.
+        ($f >= 4503599627370496.0 || $f <= - 4503599627370496.0) ? {
+            int $exact = intval($f)
+            ($i < $exact) ? {
+                return - 1
+            }
+            ($i > $exact) ? {
+                return 1
+            }
+            return 0
+        }
+        // For |f| < 2^52, trunc is exact in float64 and |f - trunc| < 1.
+        int $trunc = intval($f)
+        ($i < $trunc) ? {
+            return - 1
+        }
+        ($i > $trunc) ? {
+            return 1
+        }
+        float $tf = floatval($trunc)
+        ($tf < $f) ? {
+            return - 1
+        }
+        ($tf > $f) ? {
+            return 1
+        }
+        return 0
+    }
+
+    private static func compareText(string $a, string $b, bool $nocase) : int {
+        int $lenA = __joss_view_size($a)
+        int $lenB = __joss_view_size($b)
+        int $minLen = ($lenA < $lenB) ? $lenA : $lenB
+        JossByteView $va = new JossByteView($a, 0, $lenA)
+        JossByteView $vb = new JossByteView($b, 0, $lenB)
+        int $i = 0
+        while ($i < $minLen) {
+            int $ca = $va->get($i)
+            int $cb = $vb->get($i)
+            ($nocase) ? {
+                $ca = self::foldAscii($ca)
+                $cb = self::foldAscii($cb)
+            }
+            ($ca < $cb) ? {
+                return - 1
+            }
+            ($ca > $cb) ? {
+                return 1
+            }
+            $i++
+        }
+        ($lenA < $lenB) ? {
+            return - 1
+        }
+        ($lenA > $lenB) ? {
+            return 1
+        }
+        return 0
+    }
+
+    private static func compareBlobs(JossBytes|null $a, JossBytes|null $b) : int {
+        int $lenA = ($a == null) ? 0 : $a->len()
+        int $lenB = ($b == null) ? 0 : $b->len()
+        int $minLen = ($lenA < $lenB) ? $lenA : $lenB
+        int $i = 0
+        while ($i < $minLen) {
+            int $ca = ($a == null) ? 0 : $a->readU8($i)
+            int $cb = ($b == null) ? 0 : $b->readU8($i)
+            ($ca < $cb) ? {
+                return - 1
+            }
+            ($ca > $cb) ? {
+                return 1
+            }
+            $i++
+        }
+        ($lenA < $lenB) ? {
+            return - 1
+        }
+        ($lenA > $lenB) ? {
+            return 1
+        }
+        return 0
+    }
+
+    private static func realToIntIfExact(float $f) : JossSQLiteValue {
+        ($f >= 9223372036854775808.0 || $f < - 9223372036854775808.0) ? {
+            return self::realVal($f)
+        }
+        ($f == - 9223372036854775808.0) ? {
+            return self::intVal(- 9223372036854775807 - 1)
+        }
+        ($f >= 4503599627370496.0 || $f <= - 4503599627370496.0) ? {
+            return self::intVal(intval($f))
+        }
+        int $trunc = intval($f)
+        (floatval($trunc) == $f) ? {
+            return self::intVal($trunc)
+        }
+        return self::realVal($f)
+    }
+
+    private static func floatToIntClamped(float $f) : int {
+        ($f != $f) ? {
+            return 0
+        }
+        ($f >= 9223372036854775808.0) ? {
+            return 9223372036854775807
+        }
+        ($f <= - 9223372036854775808.0) ? {
+            return - 9223372036854775807 - 1
+        }
+        return intval($f)
+    }
+
+    private static func isAsciiSpace(int $b) : bool {
+        return $b == 32 || $b == 9 || $b == 10 || $b == 13 || $b == 12 || $b == 11
+    }
+
+    private static func foldAscii(int $b) : int {
+        return ($b >= 65 && $b <= 90) ? ($b + 32) : $b
+    }
+
+    private static func parsePrefixInt(string $s) : int {
+        int $size = __joss_view_size($s)
+        JossByteView $view = new JossByteView($s, 0, $size)
+        int $i = 0
+        while ($i < $size && self::isAsciiSpace($view->get($i))) {
+            $i++
+        }
+        ($i >= $size) ? {
+            return 0
+        }
+        bool $neg = false
+        int $first = $view->get($i)
+        ($first == 45) ? {
+            $neg = true
+            $i++
+        }
+        : ($first == 43) ? {
+            $i++
+        }
+        // Accumulate below zero so MinInt64 stays representable.
+        int $acc = 0
+        int $limit = $neg ? 8 : 7
+        bool $overflow = false
+        while ($i < $size) {
+            int $d = $view->get($i) - 48
+            ($d < 0 || $d > 9) ? {
+                break
+            }
+            ($acc < - 922337203685477580 || ($acc == - 922337203685477580 && $d > $limit)) ? {
+                $overflow = true
+            } : {
+                $acc = $acc * 10 - $d
+            }
+            $i++
+        }
+        ($overflow) ? {
+            return $neg ? (- 9223372036854775807 - 1) : 9223372036854775807
+        }
+        return $neg ? $acc : (- $acc)
+    }
+
+    private static func numericPrefixEnd(JossByteView $view, int $size, int $start) : map {
+        int $i = $start
+        bool $neg = false
+        int $first = $view->byteOrZero($i)
+        ($first == 45 || $first == 43) ? {
+            $neg = ($first == 45)
+            $i++
+        }
+        int $numStart = $i
+        bool $hasDigits = false
+        bool $hasDot = false
+        bool $hasExp = false
+        while ($i < $size) {
+            int $b = $view->get($i)
+            ($b >= 48 && $b <= 57) ? {
+                $hasDigits = true
+                $i++
+            }
+            : ($b == 46 && !$hasDot) ? {
+                $hasDot = true
+                $i++
+            } : {
+                break
+            }
+        }
+        (!$hasDigits) ? {
+            return {"ok" : false, "end" : $start, "isReal" : false, "neg" : false
+        }
+    }
+    int $end = $i
+    ($i < $size) ? {
+        int $e = $view->get($i)
+        ($e == 69 || $e == 101) ? {
+            int $j = $i + 1
+            int $es = $view->byteOrZero($j)
+            ($es == 43 || $es == 45) ? {
+                $j++
+            }
+            bool $expDigits = false
+            while ($j < $size) {
+                int $d = $view->get($j)
+                ($d >= 48 && $d <= 57) ? {
+                    $expDigits = true
+                    $j++
+                } : {
+                    break
+                }
+            }
+            ($expDigits) ? {
+                $hasExp = true
+                $end = $j
+            }
+        }
+    }
+    return {"ok" : true, "end" : $end, "isReal" : $hasDot || $hasExp, "neg" : $neg, "numStart" : $numStart
+}
+}
+
+private static func parsePrefixFloat(string $s) : float {
+    int $size = __joss_view_size($s)
+    JossByteView $view = new JossByteView($s, 0, $size)
+    int $i = 0
+    while ($i < $size && self::isAsciiSpace($view->get($i))) {
+        $i++
+    }
+    map $info = self::numericPrefixEnd($view, $size, $i)
+    (!$info["ok"]) ? {
+        return 0.0
+    }
+    string $slice = $view->snapshot($i, intval($info["end"]) - $i)
+    return __joss_parse_float($slice)
+}
+
+private static func parsePrefixNumeric(string $s) : JossSQLiteValue {
+    int $size = __joss_view_size($s)
+    JossByteView $view = new JossByteView($s, 0, $size)
+    int $i = 0
+    while ($i < $size && self::isAsciiSpace($view->get($i))) {
+        $i++
+    }
+    map $info = self::numericPrefixEnd($view, $size, $i)
+    (!$info["ok"]) ? {
+        return self::intVal(0)
+    }
+    int $end = intval($info["end"])
+    bool $isReal = $info["isReal"]
+    string $slice = $view->snapshot($i, $end - $i)
+    ($isReal) ? {
+        return self::realVal(__joss_parse_float($slice))
+    }
+    return self::parseIntegerOrReal($slice)
+}
+
+public static func parseStrictNumber(string $s) : JossSQLiteValue|null {
+    int $size = __joss_view_size($s)
+    JossByteView $view = new JossByteView($s, 0, $size)
+    int $i = 0
+    while ($i < $size && self::isAsciiSpace($view->get($i))) {
+        $i++
+    }
+    ($i >= $size) ? {
+        return null
+    }
+    map $info = self::numericPrefixEnd($view, $size, $i)
+    (!$info["ok"]) ? {
+        return null
+    }
+    int $end = intval($info["end"])
+    int $tail = $end
+    while ($tail < $size && self::isAsciiSpace($view->get($tail))) {
+        $tail++
+    }
+    ($tail != $size) ? {
+        return null
+    }
+    string $slice = $view->snapshot($i, $end - $i)
+    bool $isReal = $info["isReal"]
+    ($isReal) ? {
+        return self::realVal(__joss_parse_float($slice))
+    }
+    return self::parseIntegerOrReal($slice)
+}
+
+private static func parseIntegerOrReal(string $slice) : JossSQLiteValue {
+    int $size = __joss_view_size($slice)
+    JossByteView $view = new JossByteView($slice, 0, $size)
+    int $i = 0
+    bool $neg = false
+    int $first = $view->byteOrZero(0)
+    ($first == 45) ? {
+        $neg = true
+        $i = 1
+    }
+    : ($first == 43) ? {
+        $i = 1
+    }
+    int $acc = 0
+    int $limit = $neg ? 8 : 7
+    bool $overflow = false
+    while ($i < $size) {
+        int $d = $view->get($i) - 48
+        ($acc < - 922337203685477580 || ($acc == - 922337203685477580 && $d > $limit)) ? {
+            $overflow = true
+            break
+        }
+        $acc = $acc * 10 - $d
+        $i++
+    }
+    ($overflow) ? {
+        return self::realVal(__joss_parse_float($slice))
+    }
+    return self::intVal($neg ? $acc : (- $acc))
+}
+
+private static func bytesToHex(JossBytes $bytes) : string {
+    string $digits = "0123456789ABCDEF"
+    int $len = $bytes->len()
+    own<JossBuffer> $buf = new JossBuffer($len * 2)
+    int $i = 0
+    while ($i < $len) {
+        int $b = $bytes->readU8($i)
+        int $hi = ($b >> 4) % 16
+        int $lo = $b % 16
+        $buf->appendByte(__joss_string_byte_at($digits, $hi))
+        $buf->appendByte(__joss_string_byte_at($digits, $lo))
+        $i++
+    }
+    return $buf->toString()
+}
+
+private static func decodeCodepoints(string $s) : array<int> {
+    int $size = __joss_view_size($s)
+    JossByteView $view = new JossByteView($s, 0, $size)
+    array<int> $cps = []
+    int $i = 0
+    while ($i < $size) {
+        int $b0 = $view->get($i)
+        ($b0 < 128) ? {
+            $cps[] = $b0
+            $i++
+        }
+        : ($b0 >= 192 && $b0 < 224 && $i + 1 < $size) ? {
+            int $b1 = $view->get($i + 1)
+            $cps[] = __joss_bit_or((__joss_bit_and($b0, 31) << 6), __joss_bit_and($b1, 63))
+            $i = $i + 2
+        }
+        : ($b0 >= 224 && $b0 < 240 && $i + 2 < $size) ? {
+            int $b1 = $view->get($i + 1)
+            int $b2 = $view->get($i + 2)
+            $cps[] = __joss_bit_or((__joss_bit_and($b0, 15) << 12), __joss_bit_or((__joss_bit_and($b1, 63) << 6), __joss_bit_and($b2, 63)))
+            $i = $i + 3
+        }
+        : ($b0 >= 240 && $i + 3 < $size) ? {
+            int $b1 = $view->get($i + 1)
+            int $b2 = $view->get($i + 2)
+            int $b3 = $view->get($i + 3)
+            $cps[] = __joss_bit_or((__joss_bit_and($b0, 7) << 18), __joss_bit_or((__joss_bit_and($b1, 63) << 12), __joss_bit_or((__joss_bit_and($b2, 63) << 6), __joss_bit_and($b3, 63))))
+            $i = $i + 4
+        } : {
+            $cps[] = $b0
+            $i++
+        }
+    }
+    return $cps
+}
+
+private static func fnSubstr(array<JossSQLiteValue> $args) : JossSQLiteValue {
+    int $argc = count($args)
+    guard ($argc == 2 || $argc == 3) : {
+        throw "SQLite: substr() requires 2 or 3 arguments"
+    }
+    ($args[0]->kind == 0 || $args[1]->kind == 0 || ($argc == 3 && $args[2]->kind == 0)) ? {
+        return self::nullVal()
+    }
+    bool $isBlob = ($args[0]->kind == 4)
+    int $len = 0
+    JossBytes|null $blob = null
+    string $text = ""
+    ($isBlob) ? {
+        $blob = $args[0]->blobVal
+        $len = ($blob == null) ? 0 : $blob->len()
+    } : {
+        $text = $args[0]->toText()
+        $len = __joss_utf8_length($text)
+    }
+    int $p1 = $args[1]->toInt()
+    int $p2 = $len + 1
+    bool $hasLen = ($argc == 3)
+    bool $negP2 = false
+    ($hasLen) ? {
+        $p2 = $args[2]->toInt()
+        ($p2 < 0) ? {
+            $negP2 = true
+            int $minI = - 9223372036854775807 - 1
+            $p2 = ($p2 == $minI) ? $len : (- $p2)
+        }
+    }
+    ($p1 < 0) ? {
+        int $minI = - 9223372036854775807 - 1
+        $p1 = ($p1 < $minI + $len) ? $minI : ($p1 + $len)
+        ($negP2) ? {
+            ($p1 < 0) ? {
+                return $isBlob ? self::blobVal(new JossBytes()) : self::textVal("")
+            }
+            $p1 = $p1 - $p2
+        }
+        ($p1 < 0) ? {
+            (!$hasLen) ? {
+                $p1 = 0
+            } : {
+                $p2 = ($p1 == $minI || $p2 <= - $p1) ? 0 : ($p2 + $p1)
+                $p1 = 0
+            }
+        }
+    }
+    : ($p1 > 0) ? {
+        $p1 = $p1 - 1
+        ($negP2) ? {
+            $p1 = $p1 - $p2
+            ($p1 < 0) ? {
+                $p2 = ($p2 + $p1 > 0) ? ($p2 + $p1) : 0
+                $p1 = 0
+            }
+        }
+    } : {
+        ($negP2) ? {
+            return $isBlob ? self::blobVal(new JossBytes()) : self::textVal("")
+        }
+        ($p2 > 0) ? {
+            $p2 = $p2 - 1
+        }
+    }
+    ($p1 >= $len || $p2 <= 0) ? {
+        return $isBlob ? self::blobVal(new JossBytes()) : self::textVal("")
+    }
+    ($p2 > $len - $p1) ? {
+        $p2 = $len - $p1
+    }
+    ($isBlob) ? {
+        ($blob == null) ? {
+            return self::blobVal(new JossBytes())
+        }
+        return self::blobVal($blob->slice($p1, $p2))
+    }
+    return self::textVal(__joss_utf8_substr($text, $p1, $p2))
+}
+
+private static func fnRound(array<JossSQLiteValue> $args) : JossSQLiteValue {
+    int $argc = count($args)
+    guard ($argc == 1 || $argc == 2) : {
+        throw "SQLite: round() requires 1 or 2 arguments"
+    }
+    ($args[0]->kind == 0 || ($argc == 2 && $args[1]->kind == 0)) ? {
+        return self::nullVal()
+    }
+    float $val = $args[0]->toFloat()
+    int $digits = ($argc == 2) ? $args[1]->toInt() : 0
+    ($digits < 0) ? {
+        $digits = 0
+    }
+    ($digits > 30) ? {
+        $digits = 30
+    }
+    float $scale = 1.0
+    int $i = 0
+    while ($i < $digits) {
+        $scale = $scale * 10.0
+        $i++
+    }
+    float $scaled = $val * $scale
+    ($scaled >= 9223372036854775808.0 || $scaled <= - 9223372036854775808.0) ? {
+        return self::realVal($val)
+    }
+    int $rounded = ($scaled >= 0.0) ? intval($scaled + 0.5) : intval($scaled - 0.5)
+    return self::realVal(floatval($rounded) / $scale)
+}
+
+private static func fnTrim(string $mode, array<JossSQLiteValue> $args) : JossSQLiteValue {
+    int $argc = count($args)
+    guard ($argc == 1 || $argc == 2) : {
+        throw "SQLite: " . $mode . "() requires 1 or 2 arguments"
+    }
+    ($args[0]->kind == 0 || ($argc == 2 && $args[1]->kind == 0)) ? {
+        return self::nullVal()
+    }
+    string $text = $args[0]->toText()
+    string $chars = ($argc == 2) ? $args[1]->toText() : " "
+    array<int> $t = self::decodeCodepoints($text)
+    array<int> $c = self::decodeCodepoints($chars)
+    int $start = 0
+    int $end = count($t)
+    ($mode == "trim" || $mode == "ltrim") ? {
+        while ($start < $end && self::codepointInSet($t[$start], $c)) {
+            $start++
+        }
+    }
+    ($mode == "trim" || $mode == "rtrim") ? {
+        while ($end > $start && self::codepointInSet($t[$end - 1], $c)) {
+            $end--
+        }
+    }
+    return self::textVal(__joss_utf8_substr($text, $start, $end - $start))
+}
+
+private static func codepointInSet(int $cp, array<int> $set) : bool {
+    int $i = 0
+    while ($i < count($set)) {
+        ($set[$i] == $cp) ? {
+            return true
+        }
+        $i++
+    }
+    return false
+}
+
+private static func fnReplace(array<JossSQLiteValue> $args) : JossSQLiteValue {
+    guard (count($args) == 3) : {
+        throw "SQLite: replace() requires 3 arguments"
+    }
+    ($args[0]->kind == 0 || $args[1]->kind == 0 || $args[2]->kind == 0) ? {
+        return self::nullVal()
+    }
+    string $src = $args[0]->toText()
+    string $search = $args[1]->toText()
+    string $rep = $args[2]->toText()
+    ($search == "") ? {
+        return self::textVal($src)
+    }
+    return self::textVal(str_replace($search, $rep, $src))
+}
+
+private static func fnInstr(array<JossSQLiteValue> $args) : JossSQLiteValue {
+    guard (count($args) == 2) : {
+        throw "SQLite: instr() requires 2 arguments"
+    }
+    ($args[0]->kind == 0 || $args[1]->kind == 0) ? {
+        return self::nullVal()
+    }
+    ($args[0]->kind == 4 || $args[1]->kind == 4) ? {
+        JossBytes $hay = $args[0]->toBytes()
+        JossBytes $ndl = $args[1]->toBytes()
+        int $hl = $hay->len()
+        int $nl = $ndl->len()
+        ($nl == 0) ? {
+            return self::intVal(1)
+        }
+        int $i = 0
+        while ($i <= $hl - $nl) {
+            bool $ok = true
+            int $j = 0
+            while ($j < $nl) {
+                ($hay->readU8($i + $j) != $ndl->readU8($j)) ? {
+                    $ok = false
+                    break
+                }
+                $j++
+            }
+            ($ok) ? {
+                return self::intVal($i + 1)
+            }
+            $i++
+        }
+        return self::intVal(0)
+    }
+    string $hay = $args[0]->toText()
+    string $ndl = $args[1]->toText()
+    ($ndl == "") ? {
+        return self::intVal(1)
+    }
+    mixed $pos = __joss_utf8_strpos($hay, $ndl)
+    ($pos === false) ? {
+        return self::intVal(0)
+    }
+    return self::intVal(intval($pos) + 1)
+}
+
+private static func fnPrintf(array<JossSQLiteValue> $args) : JossSQLiteValue {
+    guard (count($args) >= 1) : {
+        throw "SQLite: printf() requires at least 1 argument"
+    }
+    ($args[0]->kind == 0) ? {
+        return self::nullVal()
+    }
+    string $fmt = $args[0]->toText()
+    int $size = __joss_view_size($fmt)
+    JossByteView $view = new JossByteView($fmt, 0, $size)
+    own<JossBuffer> $buf = new JossBuffer($size + 16)
+    int $i = 0
+    int $argIdx = 1
+    while ($i < $size) {
+        int $b = $view->get($i)
+        ($b != 37) ? {
+            $buf->appendByte($b)
+            $i++
+            continue
+        }
+        $i++
+        ($i >= $size) ? {
+            break
+        }
+        int $spec = $view->get($i)
+        ($spec == 37) ? {
+            $buf->appendByte(37)
+            $i++
+            continue
+        }
+        // Skip optional flags/width/precision digits for common SQLite formats.
+        bool $zeroPad = false
+        int $width = 0
+        ($spec == 48) ? {
+            $zeroPad = true
+            $i++
+            $spec = $view->byteOrZero($i)
+        }
+        while ($spec >= 48 && $spec <= 57) {
+            $width = $width * 10 + ($spec - 48)
+            $i++
+            $spec = $view->byteOrZero($i)
+        }
+        ($spec == 46) ? {
+            $i++
+            $spec = $view->byteOrZero($i)
+            while ($spec >= 48 && $spec <= 57) {
+                $i++
+                $spec = $view->byteOrZero($i)
+            }
+        }
+        JossSQLiteValue $av = ($argIdx < count($args)) ? $args[$argIdx] : self::nullVal()
+        $argIdx++
+        string $part = ""
+        ($spec == 100 || $spec == 105) ? {
+            $part = strval($av->toInt())
+        }
+        : ($spec == 115) ? {
+            $part = $av->toText()
+        }
+        : ($spec == 102) ? {
+            $part = self::formatReal($av->toFloat())
+        }
+        : ($spec == 120 || $spec == 88) ? {
+            $part = self::intToHex($av->toInt(), $spec == 88)
+        } : {
+            $part = $av->toText()
+        }
+        while (strlen($part) < $width) {
+            $part = ($zeroPad ? "0" : " ") . $part
+        }
+        $buf->appendString($part)
+        $i++
+    }
+    return self::textVal($buf->toString())
+}
+
+private static func intToHex(int $v, bool $upper) : string {
+    ($v == 0) ? {
+        return "0"
+    }
+    string $digits = $upper ? "0123456789ABCDEF" : "0123456789abcdef"
+    int $n = $v
+    string $out = ""
+    int $steps = 0
+    while ($n != 0 && $steps < 16) {
+        int $nib = __joss_bit_and($n, 15)
+        $out = __joss_byte_string(__joss_string_byte_at($digits, $nib)) . $out
+        $n = __joss_bit_and($n >> 4, 1152921504606846975)
+        $steps++
+    }
+    return $out
+}
+
+private static func fnQuote(JossSQLiteValue $v) : string {
+    ($v->kind == 0) ? {
+        return "NULL"
+    }
+    ($v->kind == 1) ? {
+        return strval($v->intVal)
+    }
+    ($v->kind == 2) ? {
+        return self::formatReal($v->floatVal)
+    }
+    ($v->kind == 3) ? {
+        return "'" . str_replace("'", "''", $v->textVal) . "'"
+    }
+    return "X'" . $v->toHex() . "'"
+}
+}

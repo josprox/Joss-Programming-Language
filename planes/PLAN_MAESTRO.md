@@ -44,6 +44,10 @@ Estados admitidos: pendiente, en curso, bloqueada, verificada. Para marcar una f
 
 ### Último relevo
 
+- **Cero FFI de terceros (Fases 1–4 de [PLAN_CERO_FFI_SOLO_KERNEL.md](PLAN_CERO_FFI_SOLO_KERNEL.md)) · en validación final**:
+  - **Fases 1–2 (OpenSSL/`crypt32.dll` retirados, CI 6/6 verde en `57fb858`)**: TLS 1.3/1.2 + ECDSA P-256 + RSA-2048/3072/4096 + 82 raíces embebidas 100 % Joss puro; 12 archivos FFI eliminados; `Memory Safety & Sanitizers CI` (`52357175348`) 7/7 y `Joss CI` (`52357175382`) 11/11.
+  - **Fases 3–4 (SQLite3 + `malloc_trim` retirados, solo primitivas del kernel)**: motor SQLite 100 % Joss puro (`sqlite_value.joss`, `sqlite_sql_lexer.joss`, `sqlite_sql_parser.joss`, `sqlite_pure_catalog.joss`, `sqlite_pure_exec.joss`, `sqlite_pure_engine.joss`), 6 archivos FFI eliminados (`sqlite_ffi.joss`, `std/sys/sqlite.*.joss`, `std/sys/malloc_trim.*.joss`), `db_native.joss` y `docker.go` limpios, `TestArchitecture_OnlyOSKernelExterns` activo (`dynamic-loader=0`, 98 `extern` del SO), `unsafe_blocks: 397 → 366 → 316`, `explicit_decls: 642 → 618`. Sin cambios en `std/compiler/native/**` (`JOSS-SEED-002`). Pendiente cerrar validación §7, push a `main` y confirmar CI 6/6.
+
 - **Fase 6 verificada en escritorio** · Retirada física total completada; Fase 7 queda fuera de este encargo.
   - **Ola 1**: 64 archivos `.go` no-test retirados de `pkg/backend/native/` (18 canónicos conservados), 19 archivos heredados `*_test.go` retirados, 4 pruebas mixtas adaptadas y directorio vacío `abi/build` eliminado; 45 archivos retirados (`tools/leafseed/`, 42 archivos scalar leaf en `std/compiler/native/` e `isa/forms.joss`); 0 archivos `.s`/`.S` en `pkg/jit/`.
   - **Ola 2**: 10/10 pruebas obligatorias de guardia de arquitectura de Fase 6 en `tests/architecture/phase6_architecture_test.go` pasando (`3.069s`); `migration/native-inventory.json` regenerado con 966 operaciones, **0 `go_selection`**, **0 `emission`** y **0 entradas en allowlist**; `tools/nativeinventory`, `tools/nativeindependence` y `tools/backendseed` en verde.

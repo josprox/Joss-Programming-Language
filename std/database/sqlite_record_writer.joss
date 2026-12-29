@@ -1,4 +1,7 @@
 // Encodes SQLite record headers and big-endian scalar values.
+// Disk field kinds: 0=NULL, 1=INTEGER, 2=REAL, 3=TEXT, 4=BLOB.
+public record JossSQLiteDiskField(int $kind, int $intVal, float $floatVal, string $textVal, JossBytes? $blobVal)
+
 public class JossSQLiteRecordWriter {
     public static func encode(array $values): JossBytes {
         JossBytes $types = new JossBytes()
@@ -6,6 +9,19 @@ public class JossSQLiteRecordWriter {
         foreach ($values as $value) {
             JossSQLiteRecordWriter::encodeField($types, $payload, $value)
         }
+        return JossSQLiteRecordWriter::buildRecord($types, $payload)
+    }
+
+    public static func encodeDiskFields(array<JossSQLiteDiskField> $fields): JossBytes {
+        JossBytes $types = new JossBytes()
+        JossBytes $payload = new JossBytes()
+        foreach ($fields as $field) {
+            JossSQLiteRecordWriter::encodeDiskField($types, $payload, $field)
+        }
+        return JossSQLiteRecordWriter::buildRecord($types, $payload)
+    }
+
+    public static func buildRecord(JossBytes $types, JossBytes $payload): JossBytes {
         int $length = $types->len()
         JossBytes $record = new JossBytes()
         int $headerSize = $length + 1
@@ -24,7 +40,80 @@ public class JossSQLiteRecordWriter {
         return $record
     }
 
-    public static func writeVarint(JossBytes $out, int $value): void {
+    public static func floatToBits(float $value): int {
+        ($value != $value) ? {
+            // Canonical quiet NaN bit pattern.
+            return 9221120237041090560
+        }
+        ($value == 0.0) ? {
+            return ((1.0 / $value) < 0.0) ? (- 9223372036854775807 - 1) : 0
+        }
+        ($value > 0.0 && $value * 0.5 == $value) ? {
+            return 9218868437227405312
+        }
+        ($value < 0.0 && $value * 0.5 == $value) ? {
+            return - 4503599627370496
+        }
+        decimal $number = decimal($value)
+        JossDecimalParts $parts = __joss_decimal_parse(strval($number))
+        return __joss_decimal_to_float_bits($parts)
+    }
+
+    private static func encodeDiskField(JossBytes $types, JossBytes $payload, JossSQLiteDiskField $field) : void {
+        int $kind = $field->kind
+        ($kind == 0) ? {
+            $types->writeU8(0)
+            return
+        }
+        ($kind == 1) ? {
+            int $integer = $field->intVal
+            ($integer == 0 || $integer == 1) ? {
+                $types->writeU8(8 + $integer)
+                return
+            }
+            int $serial = JossSQLiteRecordWriter::integerType($integer)
+            $types->writeU8($serial)
+            int $width = ($serial < 5) ? $serial : 2 * ($serial - 2)
+            JossSQLiteRecordWriter::writeInteger($payload, $integer, $width)
+            return
+        }
+        ($kind == 2) ? {
+            float $value = $field->floatVal
+            ($value != $value) ? {
+                // SQLite stores IEEE-754 NaN values as SQL NULL.
+                $types->writeU8(0)
+                return
+            }
+            $types->writeU8(7)
+            JossSQLiteRecordWriter::writeInteger($payload, JossSQLiteRecordWriter::floatToBits($value), 8)
+            return
+        }
+        ($kind == 3) ? {
+            array<int> $textBytes = __joss_view_bytes($field->textVal)
+            JossSQLiteRecordWriter::writeVarint($types, 13 + 2 * count($textBytes))
+            foreach ($textBytes as $byte) {
+                $payload->writeU8($byte)
+            }
+            return
+        }
+        ($kind == 4) ? {
+            JossBytes|null $blob = $field->blobVal
+            guard ($blob != null) : {
+                throw "SQLite BLOB field requires a JossBytes value"
+            }
+            int $length = $blob->len()
+            JossSQLiteRecordWriter::writeVarint($types, 12 + 2 * $length)
+            int $i = 0
+            while ($i < $length) {
+                $payload->writeU8($blob->readU8($i))
+                $i++
+            }
+            return
+        }
+        throw "SQLite record disk field has an unsupported kind: " . strval($kind)
+    }
+
+    public static func writeVarint(JossBytes $out, int $value) : void {
         // The ninth byte uses eight data bits. All earlier bytes use seven.
         ($value < 0 || $value > 72057594037927935) ? {
             int $shift = 57

@@ -17,10 +17,6 @@ import (
 )
 
 func TestNativeParity_Phase4_ModelORM(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("SQLite3 C development library not preinstalled on Windows CI runner")
-	}
-
 	source := `
 public class Post extends Model {
 	protected string $table = "posts"
@@ -132,6 +128,9 @@ print("HIDDEN_OMITTED:" . strval(!array_key_exists("email", $m)) . "|HAS_NAME:" 
 	}
 
 	outExe := filepath.Join(tmpDir, "model_parity_bin")
+	if runtime.GOOS == "windows" {
+		outExe += ".exe"
+	}
 	res, err := backend.BuildProgram(irProg, backend.BuildOptions{
 		Target:     backend.Target{OS: runtime.GOOS, Arch: runtime.GOARCH},
 		Backend:    backend.BackendAuto,

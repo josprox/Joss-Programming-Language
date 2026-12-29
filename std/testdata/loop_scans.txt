@@ -108,11 +108,16 @@
 <std/database/schema_sqlite.joss>.__joss_sqlite_add_definitions strlen 1
 <std/database/schema_sqlite.joss>.__joss_sqlite_add_definitions substr 4
 <std/database/schema_sqlite.joss>.__joss_sqlite_rebuild_foreign strlen 1
+<std/database/sqlite_pure_engine.joss>.JossPureSQLiteRegistry.parentDir substr 1
 <std/database/sqlite_record_writer.joss>.JossSQLiteRecordWriter.encodeField __joss_string_byte_at 2
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.blobDefault __joss_string_byte_at 2
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.byteSlice __joss_string_byte_at 1
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.tokenQuoted __joss_string_byte_at 2
 <std/database/sqlite_schema_reader.joss>.JossSQLiteSchemaReader.tokens __joss_string_byte_at 6
+<std/database/sqlite_value.joss>.JossSQLiteValue.bytesToHex __joss_string_byte_at 2
+<std/database/sqlite_value.joss>.JossSQLiteValue.fnPrintf strlen 1
+<std/database/sqlite_value.joss>.JossSQLiteValue.fromBinding __joss_string_byte_at 1
+<std/database/sqlite_value.joss>.JossSQLiteValue.intToHex __joss_string_byte_at 1
 <std/database/sqlserver_ddl.joss>.__joss_sqlserver_create_table_sql strlen 2
 <std/database/sqlserver_native.joss>.__joss_sqlserver_read_insert_key __joss_string_byte_at 1
 <std/database/sqlserver_native.joss>.__joss_sqlserver_read_insert_key strlen 1

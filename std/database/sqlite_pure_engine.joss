@@ -1,0 +1,894 @@
+// Pure-Joss SQLite3 transactional connection engine and registry (`std/database/sqlite_pure_engine.joss`).
+// Zero unsafe, zero extern (reuses fn_Mutex_* and joss_req_arena_* declared in std/system/cache.joss).
+// Exports the canonical __joss_sqlite_* and __joss_host_SQLite_* entry points (zero FFI, zero unsafe).
+public class JossPureSQLiteConnection {
+    public string $path = ""
+    public bool $isMemory = false
+    public int $mutex = 0
+    public bool $inTransaction = false
+    public bool $schemaLocked = false
+    public JossPureSQLiteDatabase|null $txDb = null
+    public JossPureSQLiteDatabase|null $memDb = null
+    public JossPureSQLiteDatabase|null $cachedDb = null
+    public int $loadedChangeCounter = - 1
+    public int $loadedFileSize = - 1
+    public bool $foreignKeys = false
+    public bool $legacyAlterTable = false
+    public int $changes = 0
+    public int $lastInsertRowid = 0
+    public bool $closed = false
+
+    public func releaseState(): void {
+        $this->txDb = null
+        $this->memDb = null
+        $this->cachedDb = null
+        $this->inTransaction = false
+        $this->schemaLocked = false
+        $this->loadedChangeCounter = - 1
+        $this->loadedFileSize = - 1
+        $this->closed = true
+    }
+}
+
+public class JossPureSQLiteRegistry {
+    private static int $registryLock = 0
+    private static int $nextHandle = 1
+    private static map<string, JossPureSQLiteConnection> $connections = {
+}
+private static map<string, int> $pathMutexes = {
+}
+private static int $maxBytes = 67108864
+
+private static func ensureRegistryLock(): int {
+    (JossPureSQLiteRegistry::$registryLock == 0) ? {
+        bool $arenaRestored = false
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            (JossPureSQLiteRegistry::$registryLock == 0) ? {
+                JossPureSQLiteRegistry::$registryLock = fn_Mutex_new()
+            }
+        }  catch ($err) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            throw $err
+        }
+    }
+    return JossPureSQLiteRegistry::$registryLock
+}
+
+private static func getPathMutex(string $path) : int {
+    int $lock = self::ensureRegistryLock()
+    bool $lockReleased = false
+    fn_Mutex_lock($lock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($lock)
+        }
+    }
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        (array_key_exists($path, JossPureSQLiteRegistry::$pathMutexes)) ? {
+            return intval(JossPureSQLiteRegistry::$pathMutexes[$path])
+        }
+        int $pm = fn_Mutex_new()
+        JossPureSQLiteRegistry::$pathMutexes[$path] = $pm
+        return $pm
+    }  catch ($err) {
+        $arenaRestored = true
+        joss_req_arena_resume($prevArena)
+        $lockReleased = true
+        fn_Mutex_unlock($lock)
+        throw $err
+    }
+}
+
+private static func registerConnection(JossPureSQLiteConnection $conn) : int {
+    int $lock = self::ensureRegistryLock()
+    bool $lockReleased = false
+    fn_Mutex_lock($lock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($lock)
+        }
+    }
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        int $handle = JossPureSQLiteRegistry::$nextHandle
+        JossPureSQLiteRegistry::$nextHandle = $handle + 1
+        JossPureSQLiteRegistry::$connections[strval($handle)] = $conn
+        return $handle
+    }  catch ($err) {
+        $arenaRestored = true
+        joss_req_arena_resume($prevArena)
+        $lockReleased = true
+        fn_Mutex_unlock($lock)
+        throw $err
+    }
+}
+
+private static func lookupConnection(int $handle) : JossPureSQLiteConnection|null {
+    guard ($handle > 0) : {
+        return null
+    }
+    int $lock = self::ensureRegistryLock()
+    bool $lockReleased = false
+    fn_Mutex_lock($lock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($lock)
+        }
+    }
+    try {
+        string $key = strval($handle)
+        guard (array_key_exists($key, JossPureSQLiteRegistry::$connections)) : {
+            return null
+        }
+        JossPureSQLiteConnection $conn = JossPureSQLiteRegistry::$connections[$key]
+        return $conn->closed ? null : $conn
+    }  catch ($err) {
+        $lockReleased = true
+        fn_Mutex_unlock($lock)
+        throw $err
+    }
+}
+
+private static func removeConnection(int $handle) : JossPureSQLiteConnection|null {
+    guard ($handle > 0) : {
+        return null
+    }
+    int $lock = self::ensureRegistryLock()
+    bool $lockReleased = false
+    fn_Mutex_lock($lock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($lock)
+        }
+    }
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        string $key = strval($handle)
+        guard (array_key_exists($key, JossPureSQLiteRegistry::$connections)) : {
+            return null
+        }
+        JossPureSQLiteConnection $conn = JossPureSQLiteRegistry::$connections[$key]
+        map<string, JossPureSQLiteConnection> $next = {
+    }
+    foreach (JossPureSQLiteRegistry::$connections as $k => $v) {
+        (strval($k) != $key) ? {
+            $next[strval($k)] = $v
+        }
+    }
+    JossPureSQLiteRegistry::$connections = $next
+    return $conn
+}  catch ($err) {
+    $arenaRestored = true
+    joss_req_arena_resume($prevArena)
+    $lockReleased = true
+    fn_Mutex_unlock($lock)
+    throw $err
+}
+}
+
+private static func parentDir(string $path) : string {
+    int $len = strlen($path)
+    int $lastSlash = - 1
+    int $i = $len - 1
+    while ($i >= 0) {
+        string $ch = substr($path, $i, 1)
+        ($ch == "/" || $ch == "\\") ? {
+            $lastSlash = $i
+            break
+        }
+        $i--
+    }
+    ($lastSlash < 0) ? {
+        return ""
+    }
+    ($lastSlash == 0) ? {
+        return substr($path, 0, 1)
+    }
+    return substr($path, 0, $lastSlash)
+}
+
+public static func open(string $path) : int {
+    guard ($path != "") : {
+        return 0
+    }
+    bool $isMem = ($path == ":memory:")
+    JossPureSQLiteDatabase|null $initialDb = null
+    int $loadedChange = - 1
+    int $loadedSize = - 1
+
+    ($isMem) ? {
+        bool $arenaRestored = false
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            $initialDb = JossPureSQLiteCatalog::emptyDatabase()
+        }  catch ($err) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            return 0
+        }
+    } : {
+        string $dir = self::parentDir($path)
+        ($dir != "") ? {
+            guard (is_dir($dir)) : {
+                return 0
+            }
+        }
+        (file_exists($path) && is_dir($path)) ? {
+            return 0
+        }
+        int $pathLock = self::getPathMutex($path)
+        bool $lockReleased = false
+        fn_Mutex_lock($pathLock)
+        defer {
+            (!$lockReleased) ? {
+                fn_Mutex_unlock($pathLock)
+            }
+        }
+        bool $arenaRestored = false
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            (!file_exists($path)) ? {
+                JossPureSQLiteDatabase $fresh = JossPureSQLiteCatalog::emptyDatabase()
+                JossBytes $emptyImage = JossPureSQLiteCatalog::toDiskImage($fresh)
+                JossSQLiteImageWriter::saveNewOrEmpty($path, $emptyImage)
+            }
+            JossPureSQLiteDatabase $loaded = JossPureSQLiteCatalog::loadFromDisk($path, JossPureSQLiteRegistry::$maxBytes)
+            map $meta = JossSQLiteRollbackJournal::readHeaderMeta($path)
+            $initialDb = $loaded
+            $loadedChange = intval($meta["changeCounter"])
+            $loadedSize = intval($meta["size"])
+        }  catch ($openErr) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            $lockReleased = true
+            fn_Mutex_unlock($pathLock)
+            return 0
+        }
+    }
+
+    // Allocate connection object outside request arena so it survives request resets.
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    JossPureSQLiteConnection $conn = new JossPureSQLiteConnection()
+    try {
+        $conn->path = $path
+        $conn->isMemory = $isMem
+        $conn->mutex = fn_Mutex_new()
+        ($isMem) ? {
+            $conn->memDb = $initialDb
+        } : {
+            $conn->cachedDb = $initialDb
+            $conn->loadedChangeCounter = $loadedChange
+            $conn->loadedFileSize = $loadedSize
+        }
+    }  catch ($err) {
+        $arenaRestored = true
+        joss_req_arena_resume($prevArena)
+        throw $err
+    }
+    return self::registerConnection($conn)
+}
+
+public static func close(int $handle) : bool {
+    JossPureSQLiteConnection|null $conn = self::removeConnection($handle)
+    guard ($conn != null) : {
+        return true
+    }
+    int $connLock = $conn->mutex
+    ($connLock != 0) ? {
+        bool $lockReleased = false
+        fn_Mutex_lock($connLock)
+        defer {
+            (!$lockReleased) ? {
+                fn_Mutex_unlock($connLock)
+            }
+        }
+        try {
+            $conn->releaseState()
+        }  catch ($err) {
+            $lockReleased = true
+            fn_Mutex_unlock($connLock)
+            throw $err
+        }
+        return true
+    }
+    $conn->releaseState()
+    return true
+}
+
+private static func loadLatestDiskSnapshot(JossPureSQLiteConnection $conn) : JossPureSQLiteDatabase {
+    map $meta = JossSQLiteRollbackJournal::readHeaderMeta($conn->path)
+    int $curChange = intval($meta["changeCounter"])
+    int $curSize = intval($meta["size"])
+    bool $hasJournal = boolval($meta["hasJournal"])
+    bool $hasWal = boolval($meta["hasWal"])
+    JossPureSQLiteDatabase|null $cached = $conn->cachedDb
+    ($cached != null) ? {
+        (!$hasJournal && !$hasWal && $conn->loadedChangeCounter == $curChange && $conn->loadedFileSize == $curSize) ? {
+            return $cached
+        }
+    }
+    JossPureSQLiteDatabase $loaded = JossPureSQLiteCatalog::loadFromDisk($conn->path, JossPureSQLiteRegistry::$maxBytes)
+    map $afterMeta = JossSQLiteRollbackJournal::readHeaderMeta($conn->path)
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        $conn->cachedDb = $loaded
+        $conn->loadedChangeCounter = intval($afterMeta["changeCounter"])
+        $conn->loadedFileSize = intval($afterMeta["size"])
+    }  catch ($err) {
+        $arenaRestored = true
+        joss_req_arena_resume($prevArena)
+        throw $err
+    }
+    return $loaded
+}
+
+private static func commitDiskImageLocked(JossPureSQLiteConnection $conn, JossPureSQLiteDatabase $snapshot) : void {
+    JossBytes $newImage = JossPureSQLiteCatalog::toDiskImage($snapshot)
+    bool $emptySchema = (count($snapshot->tables) == 0 && count($snapshot->indexes) == 0 && count($snapshot->views) == 0 && count($snapshot->triggers) == 0)
+    JossBytes|null $expected = $snapshot->walConsolidated ? null : $snapshot->rawDiskImage
+    ($emptySchema) ? {
+        ($expected != null) ? {
+            map $origHdr = JossSQLiteFormat::parseHeader($expected)
+            (intval($origHdr["pageSize"]) != $snapshot->pageSize) ? {
+                $expected = null
+            }
+        }
+    }
+    JossSQLiteRollbackJournal::commitOrCreate($conn->path, $expected, $newImage, JossPureSQLiteRegistry::$maxBytes)
+    // Clear cached snapshot so subsequent writes/reads observe exact committed header bytes.
+    $conn->cachedDb = null
+    $conn->loadedChangeCounter = - 1
+    $conn->loadedFileSize = - 1
+}
+
+private static func beginTx(JossPureSQLiteConnection $conn) : void {
+    guard (!$conn->inTransaction) : {
+        throw "SQLite: cannot start a transaction within a transaction"
+    }
+    ($conn->isMemory) ? {
+        bool $arenaRestored = false
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            JossPureSQLiteDatabase|null $mem = $conn->memDb
+            JossPureSQLiteDatabase $base = ($mem != null) ? $mem : JossPureSQLiteCatalog::emptyDatabase()
+            $conn->txDb = $base->clone()
+            $conn->inTransaction = true
+        }  catch ($err) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            throw $err
+        }
+        return
+    }
+    int $pLock = self::getPathMutex($conn->path)
+    bool $pReleased = false
+    fn_Mutex_lock($pLock)
+    defer {
+        (!$pReleased) ? {
+            fn_Mutex_unlock($pLock)
+        }
+    }
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        JossPureSQLiteDatabase $base = self::loadLatestDiskSnapshot($conn)
+        $conn->txDb = $base->clone()
+        $conn->inTransaction = true
+    }  catch ($err) {
+        $arenaRestored = true
+        joss_req_arena_resume($prevArena)
+        $pReleased = true
+        fn_Mutex_unlock($pLock)
+        throw $err
+    }
+}
+
+private static func commitTx(JossPureSQLiteConnection $conn) : void {
+    guard ($conn->inTransaction) : {
+        throw "SQLite: cannot commit - no transaction is active"
+    }
+    JossPureSQLiteDatabase|null $tx = $conn->txDb
+    guard ($tx != null) : {
+        $conn->inTransaction = false
+        $conn->txDb = null
+        return
+    }
+    ($conn->isMemory) ? {
+        bool $arenaRestored = false
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            (!$arenaRestored) ? {
+                joss_req_arena_resume($prevArena)
+            }
+        }
+        try {
+            $conn->memDb = $tx
+            $conn->txDb = null
+            $conn->inTransaction = false
+        }  catch ($err) {
+            $arenaRestored = true
+            joss_req_arena_resume($prevArena)
+            throw $err
+        }
+        return
+    }
+    int $pLock = self::getPathMutex($conn->path)
+    bool $pReleased = false
+    fn_Mutex_lock($pLock)
+    defer {
+        (!$pReleased) ? {
+            fn_Mutex_unlock($pLock)
+        }
+    }
+    try {
+        self::commitDiskImageLocked($conn, $tx)
+        $conn->txDb = null
+        $conn->inTransaction = false
+    }  catch ($err) {
+        $pReleased = true
+        fn_Mutex_unlock($pLock)
+        throw $err
+    }
+}
+
+private static func execInTx(JossPureSQLiteConnection $conn, JossSQLStmt $stmt, array<JossSQLiteValue> $params, bool $interruptible) : map {
+    JossPureSQLiteDatabase|null $tx = $conn->txDb
+    guard ($tx != null) : {
+        throw "SQLite: transaction snapshot missing"
+    }
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        JossPureSQLiteResult $res = JossPureSQLiteExecCtx::execute($tx, $stmt, $params, $conn->foreignKeys, $conn->legacyAlterTable, $interruptible, $conn->lastInsertRowid)
+        $conn->changes = $res->changes
+        $conn->lastInsertRowid = $res->lastInsertRowid
+        return {"rows" : $res->toJossRows(), "changes" : $res->changes
+    }
+}  catch ($err) {
+    $arenaRestored = true
+    joss_req_arena_resume($prevArena)
+    throw $err
+}
+}
+
+private static func execMemory(JossPureSQLiteConnection $conn, JossSQLStmt $stmt, array<JossSQLiteValue> $params, bool $interruptible) : map {
+    bool $arenaRestored = false
+    bool $prevArena = joss_req_arena_pause()
+    defer {
+        (!$arenaRestored) ? {
+            joss_req_arena_resume($prevArena)
+        }
+    }
+    try {
+        JossPureSQLiteDatabase|null $mem = $conn->memDb
+        JossPureSQLiteDatabase $work = ($mem != null) ? $mem : JossPureSQLiteCatalog::emptyDatabase()
+        $conn->memDb = $work
+        JossPureSQLiteResult $res = JossPureSQLiteExecCtx::execute($work, $stmt, $params, $conn->foreignKeys, $conn->legacyAlterTable, $interruptible, $conn->lastInsertRowid)
+        $conn->changes = $res->changes
+        $conn->lastInsertRowid = $res->lastInsertRowid
+        return {"rows" : $res->toJossRows(), "changes" : $res->changes
+    }
+}  catch ($err) {
+    $arenaRestored = true
+    joss_req_arena_resume($prevArena)
+    throw $err
+}
+}
+
+private static func execDiskRead(JossPureSQLiteConnection $conn, JossSQLStmt $stmt, array<JossSQLiteValue> $params, bool $interruptible) : array {
+    int $pLock = self::getPathMutex($conn->path)
+    bool $pReleased = false
+    fn_Mutex_lock($pLock)
+    defer {
+        (!$pReleased) ? {
+            fn_Mutex_unlock($pLock)
+        }
+    }
+    try {
+        JossPureSQLiteDatabase $snap = self::loadLatestDiskSnapshot($conn)
+        JossPureSQLiteResult $res = JossPureSQLiteExecCtx::execute($snap, $stmt, $params, $conn->foreignKeys, $conn->legacyAlterTable, $interruptible, $conn->lastInsertRowid)
+        return $res->toJossRows()
+    }  catch ($err) {
+        $pReleased = true
+        fn_Mutex_unlock($pLock)
+        throw $err
+    }
+}
+
+private static func execDiskWrite(JossPureSQLiteConnection $conn, JossSQLStmt $stmt, array<JossSQLiteValue> $params, bool $interruptible) : map {
+    int $pLock = self::getPathMutex($conn->path)
+    bool $pReleased = false
+    fn_Mutex_lock($pLock)
+    defer {
+        (!$pReleased) ? {
+            fn_Mutex_unlock($pLock)
+        }
+    }
+    try {
+        JossPureSQLiteDatabase $base = self::loadLatestDiskSnapshot($conn)
+        JossPureSQLiteDatabase $work = $base->clone()
+        JossPureSQLiteResult $res = JossPureSQLiteExecCtx::execute($work, $stmt, $params, $conn->foreignKeys, $conn->legacyAlterTable, $interruptible, $conn->lastInsertRowid)
+        ($res->mutated) ? {
+            self::commitDiskImageLocked($conn, $work)
+        }
+        $conn->changes = $res->changes
+        $conn->lastInsertRowid = $res->lastInsertRowid
+        return {"rows" : $res->toJossRows(), "changes" : $res->changes
+    }
+}  catch ($err) {
+    $pReleased = true
+    fn_Mutex_unlock($pLock)
+    throw $err
+}
+}
+
+private static func runBatch(JossPureSQLiteConnection $conn, string $sql, array $bindings, bool $interruptible, array<bool> $binaryColumns) : map {
+    array<JossSQLiteValue> $params = []
+    int $bi = 0
+    while ($bi < count($bindings)) {
+        bool $isBin = ($bi < count($binaryColumns) && $binaryColumns[$bi])
+        $params[] = JossSQLiteValue::fromBinding($bindings[$bi], $isBin)
+        $bi++
+    }
+    array<JossSQLStmt> $stmts = JossSQLParser::parseStatements($sql)
+    (count($stmts) == 0) ? {
+        return {"rows" : [], "changes" : 0
+    }
+}
+
+int $connLock = $conn->mutex
+bool $lockReleased = false
+fn_Mutex_lock($connLock)
+defer {
+    (!$lockReleased) ? {
+        fn_Mutex_unlock($connLock)
+    }
+}
+try {
+    guard (!$conn->closed) : {
+        throw "SQLite: connection is closed"
+    }
+    array $lastRows = []
+    int $totalChanges = 0
+    foreach ($stmts as $stmt) {
+        $interruptible ? {
+            check_cancellation()
+        }
+        string $sk = $stmt->kind
+        ($sk == "BEGIN") ? {
+            self::beginTx($conn)
+            continue
+        }
+        ($sk == "COMMIT") ? {
+            self::commitTx($conn)
+            continue
+        }
+        ($sk == "ROLLBACK") ? {
+            guard ($conn->inTransaction) : {
+                throw "SQLite: cannot rollback - no transaction is active"
+            }
+            $conn->txDb = null
+            $conn->inTransaction = false
+            continue
+        }
+        ($sk == "PRAGMA") ? {
+            string $pn = __joss_utf8_lower($stmt->name)
+            ($pn == "foreign_keys" && $stmt->pragmaHasValue) ? {
+                $conn->foreignKeys = self::pragmaBool($stmt->pragmaValue)
+                continue
+            }
+            ($pn == "legacy_alter_table" && $stmt->pragmaHasValue) ? {
+                $conn->legacyAlterTable = self::pragmaBool($stmt->pragmaValue)
+                continue
+            }
+        }
+        ($conn->inTransaction) ? {
+            map $txOut = self::execInTx($conn, $stmt, $params, $interruptible)
+            $totalChanges = intval($txOut["changes"])
+            $lastRows = $txOut["rows"]
+            continue
+        }
+        ($conn->isMemory) ? {
+            map $memOut = self::execMemory($conn, $stmt, $params, $interruptible)
+            $totalChanges = intval($memOut["changes"])
+            $lastRows = $memOut["rows"]
+            continue
+        }
+        bool $isPageSizeWrite = ($sk == "PRAGMA" && __joss_utf8_lower($stmt->name) == "page_size" && $stmt->pragmaHasValue)
+        ($sk == "SELECT" || ($sk == "PRAGMA" && !$isPageSizeWrite)) ? {
+            $lastRows = self::execDiskRead($conn, $stmt, $params, $interruptible)
+        } : {
+            map $wOut = self::execDiskWrite($conn, $stmt, $params, $interruptible)
+            $totalChanges = intval($wOut["changes"])
+            $lastRows = $wOut["rows"]
+        }
+    }
+    return {"rows" : $lastRows, "changes" : $totalChanges
+}
+}  catch ($err) {
+    $lockReleased = true
+    fn_Mutex_unlock($connLock)
+    throw $err
+}
+}
+
+public static func queryHandle(int $handle, string $sql, array $bindings, bool $checked) : array {
+    JossPureSQLiteConnection|null $conn = self::lookupConnection($handle)
+    guard ($conn != null) : {
+        return[]
+    }
+    try {
+        map $out = self::runBatch($conn, $sql, $bindings, true, [])
+        return $out["rows"]
+    }  catch ($err) {
+        string $msg = strval($err)
+        (str_contains($msg, "ExecutionCancelled")) ? {
+            throw $err
+        }
+        ($checked) ? {
+            throw str_starts_with($msg, "SQLite:") ? $msg : ("SQLite: " . $msg)
+        }
+        return[]
+    }
+}
+
+public static func executeHandle(int $handle, string $sql, array $bindings, bool $checked, bool $interruptible, array<bool> $binaryColumns) : int {
+    JossPureSQLiteConnection|null $conn = self::lookupConnection($handle)
+    guard ($conn != null) : {
+        return 0
+    }
+    try {
+        map $out = self::runBatch($conn, $sql, $bindings, $interruptible, $binaryColumns)
+        return intval($out["changes"])
+    }  catch ($err) {
+        string $msg = strval($err)
+        ($interruptible && str_contains($msg, "ExecutionCancelled")) ? {
+            throw $err
+        }
+        ($checked) ? {
+            throw str_starts_with($msg, "SQLite:") ? $msg : ("SQLite: " . $msg)
+        }
+        return 0
+    }
+}
+
+public static func schemaLock(int $handle) : int {
+    JossPureSQLiteConnection|null $conn = self::lookupConnection($handle)
+    guard ($conn != null) : {
+        throw "SQLite: invalid connection handle for schema rebuild"
+    }
+    int $connLock = $conn->mutex
+    bool $lockReleased = false
+    fn_Mutex_lock($connLock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($connLock)
+        }
+    }
+    try {
+        guard (!$conn->inTransaction) : {
+            throw "No se puede reconstruir una tabla SQLite dentro de otra transacción"
+        }
+        guard (!$conn->schemaLocked) : {
+            throw "SQLite: schema rebuild is already active on this connection"
+        }
+        $conn->schemaLocked = true
+        return $handle
+    }  catch ($err) {
+        $lockReleased = true
+        fn_Mutex_unlock($connLock)
+        throw $err
+    }
+}
+
+public static func schemaCleanup(int $handle, int $foreign, int $legacy, bool $rollback) : void {
+    JossPureSQLiteConnection|null $conn = self::lookupConnection($handle)
+    guard ($conn != null) : {
+        return
+    }
+    ($rollback) ? {
+        self::executeHandle($handle, "ROLLBACK", [], false, false, [])
+    }
+    ($legacy >= 0) ? {
+        self::executeHandle($handle, ($legacy == 0) ? "PRAGMA legacy_alter_table=OFF" : "PRAGMA legacy_alter_table=ON", [], false, false, [])
+    }
+    ($foreign >= 0) ? {
+        self::executeHandle($handle, ($foreign == 0) ? "PRAGMA foreign_keys=OFF" : "PRAGMA foreign_keys=ON", [], false, false, [])
+    }
+    int $connLock = $conn->mutex
+    bool $lockReleased = false
+    fn_Mutex_lock($connLock)
+    defer {
+        (!$lockReleased) ? {
+            fn_Mutex_unlock($connLock)
+        }
+    }
+    try {
+        $conn->schemaLocked = false
+    }  catch ($err) {
+        $lockReleased = true
+        fn_Mutex_unlock($connLock)
+        throw $err
+    }
+}
+
+private static func pragmaBool(JossSQLExpr|null $expr) : bool {
+    guard ($expr != null) : {
+        return false
+    }
+    ($expr->kind == "BOOL") ? {
+        return $expr->boolVal
+    }
+    ($expr->kind == "INT") ? {
+        return $expr->intVal != 0
+    }
+    ($expr->kind == "STRING" || $expr->kind == "COLUMN") ? {
+        string $s = __joss_utf8_lower(($expr->kind == "STRING") ? $expr->textVal : $expr->name)
+        return $s == "on" || $s == "true" || $s == "yes" || $s == "1"
+    }
+    return false
+}
+}
+
+// Keep the previous owner on open failure or close failure.
+private func __joss_sqlite_replace(int $previous, string $path) : int {
+    int $next = JossPureSQLiteRegistry::open($path)
+    ($next == 0) ? {
+        return 0
+    }
+    (!__joss_sqlite_close_handle($previous)) ? {
+        __joss_sqlite_close_handle($next)
+        return 0
+    }
+    return $next
+}
+
+public func __joss_sqlite_open_default(string $path) : bool {
+    int $next = __joss_sqlite_replace(JossDbState::dbHandle(), $path)
+    ($next == 0) ? {
+        return false
+    }
+    JossDatabaseScope? $dbScope = JossDbState::$scope
+    ($dbScope != null) ? {
+        $dbScope->dbHandle = $next
+    } : {
+        JossDbState::$dbHandle = $next
+    }
+    return true
+}
+
+public func __joss_sqlite_close_handle(int $handle) : bool {
+    return JossPureSQLiteRegistry::close($handle)
+}
+
+public func __joss_sqlite_query(string $sql, array $bindings = []) : array {
+    return JossPureSQLiteRegistry::queryHandle(JossDbState::dbHandle(), $sql, $bindings, false)
+}
+
+public func __joss_sqlite_execute(string $sql, array $bindings = [], bool $interruptible = true) : int {
+    return JossPureSQLiteRegistry::executeHandle(JossDbState::dbHandle(), $sql, $bindings, false, $interruptible, [])
+}
+
+public func __joss_sqlite_schema_lock() : int {
+    guard (__joss_db_is_connected() && JossDbState::driver() == "sqlite") : {
+        throw "La reconstrucción requiere una conexión SQLite"
+    }
+    return JossPureSQLiteRegistry::schemaLock(JossDbState::dbHandle())
+}
+
+public func __joss_sqlite_schema_query(int $db, string $sql, array $bindings = []) : array {
+    return JossPureSQLiteRegistry::queryHandle($db, $sql, $bindings, true)
+}
+
+public func __joss_sqlite_schema_exec(int $db, string $sql, array $bindings = [], array<bool> $binaryColumns = []) : int {
+    return JossPureSQLiteRegistry::executeHandle($db, $sql, $bindings, true, true, $binaryColumns)
+}
+
+public func __joss_sqlite_schema_cleanup(int $db, int $foreign, int $legacy, bool $rollback) : void {
+    JossPureSQLiteRegistry::schemaCleanup($db, $foreign, $legacy, $rollback)
+}
+
+public func __joss_host_SQLite_open(mixed $self, string $path) : bool {
+    guard ($self !== null) : {
+        return false
+    }
+    int $h = __joss_sqlite_replace(intval($self["__sqlite_db"] ?? 0), $path)
+    guard ($h != 0) : {
+        return false
+    }
+    $self["__sqlite_db"] = $h
+    return true
+}
+
+public func __joss_host_SQLite_query(mixed $self, string $sql, array $bindings = []) : array {
+    int $h = ($self != null) ? intval($self["__sqlite_db"] ?? 0) : 0
+    guard ($h != 0) : {
+        return[]
+    }
+    return JossPureSQLiteRegistry::queryHandle($h, $sql, $bindings, false)
+}
+
+public func __joss_host_SQLite_execute(mixed $self, string $sql, array $bindings = []) : int {
+    int $h = ($self != null) ? intval($self["__sqlite_db"] ?? 0) : 0
+    guard ($h != 0) : {
+        return 0
+    }
+    return JossPureSQLiteRegistry::executeHandle($h, $sql, $bindings, false, true, [])
+}
+
+public func __joss_host_SQLite_close(mixed $self): bool {
+    int $h = ($self != null) ? intval($self["__sqlite_db"] ?? 0) : 0
+    guard ($h != 0) : {
+        return false
+    }
+    guard (__joss_sqlite_close_handle($h)) : {
+        return false
+    }
+    ($self != null) ? {
+        $self["__sqlite_db"] = 0
+    }
+    return true
+}

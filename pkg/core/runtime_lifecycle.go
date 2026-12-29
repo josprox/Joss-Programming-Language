@@ -160,9 +160,12 @@ func isNativeOnlyStdlibUnit(path string) bool {
 	p := strings.Trim(filepath.ToSlash(path), "<>")
 	for _, suffix := range []string{
 		"std/database/db_native.joss",
-		"std/database/sqlite_ffi.joss",
-		"std/sys/sqlite.linux.joss",
-		"std/sys/sqlite.darwin+windows.joss",
+		"std/database/sqlite_pure_engine.joss",
+		"std/database/sqlite_pure_catalog.joss",
+		"std/database/sqlite_pure_exec.joss",
+		"std/database/sqlite_value.joss",
+		"std/database/sqlite_sql_lexer.joss",
+		"std/database/sqlite_sql_parser.joss",
 		"std/database/mysql_native.joss",
 		"std/auth/rsa_native.joss",
 		"std/date/datetime.joss",

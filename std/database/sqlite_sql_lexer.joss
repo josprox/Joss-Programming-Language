@@ -1,0 +1,292 @@
+// Pure-Joss SQLite SQL lexer (`std/database/sqlite_sql_lexer.joss`).
+// Uses O(n) JossByteView scanning and single-allocation snapshots.
+// Zero unsafe, zero extern.
+public record JossSQLToken(string $kind, string $text, int $pos)
+
+public class JossSQLLexer {
+    public static func tokenize(string $sql): array<JossSQLToken> {
+        int $size = __joss_view_size($sql)
+        JossByteView $view = new JossByteView($sql, 0, $size)
+        array<JossSQLToken> $tokens = []
+        int $i = 0
+        while ($i < $size) {
+            int $b = $view->get($i)
+            (self::isSpace($b)) ? {
+                $i++
+                continue
+            }
+            int $next = $view->byteOrZero($i + 1)
+            // Line comment: -- ...\n
+            ($b == 45 && $next == 45) ? {
+                $i = $i + 2
+                while ($i < $size && $view->get($i) != 10) {
+                    $i++
+                }
+                continue
+            }
+            // Block comment: /* ... */
+            ($b == 47 && $next == 42) ? {
+                int $start = $i
+                $i = $i + 2
+                bool $closed = false
+                while ($i + 1 < $size) {
+                    ($view->get($i) == 42 && $view->get($i + 1) == 47) ? {
+                        $i = $i + 2
+                        $closed = true
+                        break
+                    }
+                    $i++
+                }
+                guard ($closed) : {
+                    throw "SQLite: unterminated block comment at position " . strval($start)
+                }
+                continue
+            }
+            // Hex blob literal: X'...' or x'...'
+            (($b == 88 || $b == 120) && $next == 39) ? {
+                int $start = $i
+                $i = $i + 2
+                int $hexStart = $i
+                bool $closed = false
+                while ($i < $size) {
+                    int $ch = $view->get($i)
+                    ($ch == 39) ? {
+                        $closed = true
+                        break
+                    }
+                    guard (__joss_hex_nibble($ch) >= 0) : {
+                        throw "SQLite: invalid hex digit in blob literal at position " . strval($i)
+                    }
+                    $i++
+                }
+                guard ($closed) : {
+                    throw "SQLite: unterminated blob literal at position " . strval($start)
+                }
+                int $hexLen = $i - $hexStart
+                guard ($hexLen % 2 == 0) : {
+                    throw "SQLite: odd-length blob literal at position " . strval($start)
+                }
+                string $hex = ($hexLen == 0) ? "" : $view->snapshot($hexStart, $hexLen)
+                $tokens[] = new JossSQLToken("BLOB", $hex, $start)
+                $i++
+                continue
+            }
+            // Single-quoted string literal: '...' ('' escapes ')
+            ($b == 39) ? {
+                map $res = self::scanQuoted($view, $size, $i, 39, true)
+                $tokens[] = new JossSQLToken("STRING", strval($res["text"]), $i)
+                $i = intval($res["next"])
+                continue
+            }
+            // Quoted identifier: "...", `...`, [...]
+            ($b == 34 || $b == 96) ? {
+                map $res = self::scanQuoted($view, $size, $i, $b, true)
+                $tokens[] = new JossSQLToken("QIDENT", strval($res["text"]), $i)
+                $i = intval($res["next"])
+                continue
+            }
+            ($b == 91) ? {
+                map $res = self::scanQuoted($view, $size, $i, 93, false)
+                $tokens[] = new JossSQLToken("QIDENT", strval($res["text"]), $i)
+                $i = intval($res["next"])
+                continue
+            }
+            // Numeric literal or leading dot
+            (($b >= 48 && $b <= 57) || ($b == 46 && $next >= 48 && $next <= 57)) ? {
+                map $res = self::scanNumber($view, $size, $i)
+                $tokens[] = new JossSQLToken(strval($res["kind"]), strval($res["text"]), $i)
+                $i = intval($res["next"])
+                continue
+            }
+            // Parameter: ?, ?NNN, :name, @name, $name
+            ($b == 63) ? {
+                int $start = $i
+                $i++
+                while ($i < $size && $view->get($i) >= 48 && $view->get($i) <= 57) {
+                    $i++
+                }
+                $tokens[] = new JossSQLToken("PARAM", $view->snapshot($start, $i - $start), $start)
+                continue
+            }
+            ($b == 58 || $b == 64 || $b == 36) ? {
+                int $start = $i
+                $i++
+                guard ($i < $size && self::isIdentPart($view->get($i))) : {
+                    throw "SQLite: invalid parameter token at position " . strval($start)
+                }
+                while ($i < $size && self::isIdentPart($view->get($i))) {
+                    $i++
+                }
+                $tokens[] = new JossSQLToken("PARAM", $view->snapshot($start, $i - $start), $start)
+                continue
+            }
+            // Unquoted identifier or keyword (supports UTF-8 bytes >= 128)
+            (self::isIdentStart($b)) ? {
+                int $start = $i
+                $i++
+                while ($i < $size && self::isIdentPart($view->get($i))) {
+                    $i++
+                }
+                $tokens[] = new JossSQLToken("IDENT", $view->snapshot($start, $i - $start), $start)
+                continue
+            }
+            // Punctuation
+            ($b == 40 || $b == 41 || $b == 44 || $b == 46 || $b == 59) ? {
+                $tokens[] = new JossSQLToken("PUNCT", $view->snapshot($i, 1), $i)
+                $i++
+                continue
+            }
+            // Two-character operators
+            ($b == 124 && $next == 124) ? {
+                $tokens[] = new JossSQLToken("OP", "||", $i)
+                $i = $i + 2
+                continue
+            }
+            ($b == 60 && ($next == 62 || $next == 61 || $next == 60)) ? {
+                $tokens[] = new JossSQLToken("OP", $view->snapshot($i, 2), $i)
+                $i = $i + 2
+                continue
+            }
+            ($b == 62 && ($next == 61 || $next == 62)) ? {
+                $tokens[] = new JossSQLToken("OP", $view->snapshot($i, 2), $i)
+                $i = $i + 2
+                continue
+            }
+            ($b == 33 && $next == 61) ? {
+                $tokens[] = new JossSQLToken("OP", "!=", $i)
+                $i = $i + 2
+                continue
+            }
+            ($b == 61 && $next == 61) ? {
+                $tokens[] = new JossSQLToken("OP", "==", $i)
+                $i = $i + 2
+                continue
+            }
+            // Single-character operators
+            ($b == 61 || $b == 60 || $b == 62 || $b == 43 || $b == 45 || $b == 42 || $b == 47 || $b == 37 || $b == 38 || $b == 124 || $b == 126) ? {
+                $tokens[] = new JossSQLToken("OP", $view->snapshot($i, 1), $i)
+                $i++
+                continue
+            }
+            throw "SQLite: unexpected character at position " . strval($i)
+        }
+        $tokens[] = new JossSQLToken("EOF", "", $size)
+        return $tokens
+    }
+
+    public static func sliceRaw(string $sql, int $start, int $end) : string {
+        int $size = __joss_view_size($sql)
+        int $s = ($start < 0) ? 0 : $start
+        int $e = ($end > $size) ? $size : $end
+        ($e <= $s) ? {
+            return ""
+        }
+        JossByteView $view = new JossByteView($sql, 0, $size)
+        return $view->snapshot($s, $e - $s)
+    }
+
+    private static func scanQuoted(JossByteView $view, int $size, int $start, int $closeByte, bool $allowDoubleEscape) : map {
+        int $i = $start + 1
+        int $contentStart = $i
+        bool $escaped = false
+        while ($i < $size) {
+            int $ch = $view->get($i)
+            ($ch == $closeByte) ? {
+                ($allowDoubleEscape && $i + 1 < $size && $view->get($i + 1) == $closeByte) ? {
+                    $escaped = true
+                    $i = $i + 2
+                    continue
+                }
+                (!$escaped) ? {
+                    int $len = $i - $contentStart
+                    string $txt = ($len == 0) ? "" : $view->snapshot($contentStart, $len)
+                    return {"text" : $txt, "next" : $i + 1
+                }
+            }
+            // Slow path only when doubled escape quotes were encountered.
+            own<JossBuffer> $buf = new JossBuffer($i - $contentStart)
+            int $j = $contentStart
+            while ($j < $i) {
+                int $cb = $view->get($j)
+                $buf->appendByte($cb)
+                ($allowDoubleEscape && $cb == $closeByte && $j + 1 < $i && $view->get($j + 1) == $closeByte) ? {
+                    $j = $j + 2
+                } : {
+                    $j++
+                }
+            }
+            return {"text" : $buf->toString(), "next" : $i + 1
+        }
+    }
+    $i++
+}
+($closeByte == 39) ? {
+    throw "SQLite: unterminated string literal at position " . strval($start)
+}
+throw "SQLite: unterminated quoted identifier at position " . strval($start)
+}
+
+private static func scanNumber(JossByteView $view, int $size, int $start) : map {
+    int $i = $start
+    // Hex integer literal: 0x...
+    ($view->get($i) == 48 && ($view->byteOrZero($i + 1) == 120 || $view->byteOrZero($i + 1) == 88)) ? {
+        $i = $i + 2
+        int $hexStart = $i
+        int $val = 0
+        while ($i < $size) {
+            int $nib = __joss_hex_nibble($view->get($i))
+            ($nib < 0) ? {
+                break
+            }
+            $val = $val * 16 + $nib
+            $i++
+        }
+        guard ($i > $hexStart) : {
+            throw "SQLite: invalid hex integer literal at position " . strval($start)
+        }
+        return {"kind" : "INT", "text" : strval($val), "next" : $i
+    }
+}
+bool $isFloat = false
+while ($i < $size && $view->get($i) >= 48 && $view->get($i) <= 57) {
+    $i++
+}
+($i < $size && $view->get($i) == 46) ? {
+    $isFloat = true
+    $i++
+    while ($i < $size && $view->get($i) >= 48 && $view->get($i) <= 57) {
+        $i++
+    }
+}
+($i < $size && ($view->get($i) == 69 || $view->get($i) == 101)) ? {
+    $isFloat = true
+    $i++
+    int $es = $view->byteOrZero($i)
+    ($es == 43 || $es == 45) ? {
+        $i++
+    }
+    int $expStart = $i
+    while ($i < $size && $view->get($i) >= 48 && $view->get($i) <= 57) {
+        $i++
+    }
+    guard ($i > $expStart) : {
+        throw "SQLite: invalid numeric exponent at position " . strval($start)
+    }
+}
+string $kind = $isFloat ? "FLOAT" : "INT"
+return {"kind" : $kind, "text" : $view->snapshot($start, $i - $start), "next" : $i
+}
+}
+
+private static func isSpace(int $b) : bool {
+    return $b == 32 || $b == 9 || $b == 10 || $b == 13 || $b == 12 || $b == 11
+}
+
+private static func isIdentStart(int $b) : bool {
+    return ($b >= 65 && $b <= 90) || ($b >= 97 && $b <= 122) || $b == 95 || $b >= 128
+}
+
+private static func isIdentPart(int $b) : bool {
+    return self::isIdentStart($b) || ($b >= 48 && $b <= 57) || $b == 36
+}
+}

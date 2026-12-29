@@ -52,3 +52,95 @@ func TestWorkerSocketBindings(t *testing.T) {
 		})
 	}
 }
+
+func makeTestFcntlFunc(name, source string, ret Type, paramTypes ...Type) *Function {
+	fn := NewFunction(name, ret)
+	fn.SourceFile = source
+	for i, typ := range paramTypes {
+		fn.AddParam(string(rune('a'+i)), typ)
+	}
+	return fn
+}
+
+func TestDarwinSharedFileSyscallFcntl(t *testing.T) {
+	refs := func(names ...string) bool {
+		for _, name := range names {
+			if name == "__joss_socket_fcntl" {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, tc := range []struct {
+		arch      string
+		otherArch string
+	}{
+		{"amd64", "arm64"},
+		{"arm64", "amd64"},
+	} {
+		t.Run("darwin/"+tc.arch, func(t *testing.T) {
+			source := "<std/sys/file_syscalls.darwin-" + tc.arch + ".joss>"
+
+			t.Run("valid_prelinked_reused_without_duplicate_emit", func(t *testing.T) {
+				for _, cancellable := range []bool{false, true} {
+					p := NewProgram("darwin_fcntl")
+					p.AddFunction(makeTestFcntlFunc("__joss_file_syscall_fcntl", source, TypeI64, TypeI64, TypeI64, TypeI64))
+
+					var labels []string
+					emitted := map[string]int{}
+					bound := map[string]string{}
+					err := EmitSocketRuntime(p, "darwin", tc.arch, cancellable, refs, func(name string) {
+						labels = append(labels, name)
+					}, func(fn *Function) error {
+						emitted[fn.Name]++
+						for _, label := range labels {
+							bound[label] = fn.Name
+						}
+						labels = nil
+						return nil
+					})
+					if err != nil {
+						t.Fatalf("cancellable=%v: unexpected error: %v", cancellable, err)
+					}
+					if emitted["__joss_darwin_socket_fcntl"] != 1 {
+						t.Fatalf("cancellable=%v: __joss_darwin_socket_fcntl emitted %d times, want 1", cancellable, emitted["__joss_darwin_socket_fcntl"])
+					}
+					if bound["__joss_socket_fcntl"] != "__joss_darwin_socket_fcntl" {
+						t.Fatalf("cancellable=%v: __joss_socket_fcntl bound to %q, want __joss_darwin_socket_fcntl", cancellable, bound["__joss_socket_fcntl"])
+					}
+					if emitted["__joss_file_syscall_fcntl"] != 0 {
+						t.Fatalf("cancellable=%v: __joss_file_syscall_fcntl emitted %d times, want 0 (pre-linked owner must not be duplicated)", cancellable, emitted["__joss_file_syscall_fcntl"])
+					}
+					if len(labels) != 0 {
+						t.Fatalf("cancellable=%v: dangling labels %v", cancellable, labels)
+					}
+				}
+			})
+
+			t.Run("rejects_spoofed_or_mismatched_owner", func(t *testing.T) {
+				badCases := []struct {
+					name string
+					fn   *Function
+				}{
+					{"wrong_source", makeTestFcntlFunc("__joss_file_syscall_fcntl", "app.joss", TypeI64, TypeI64, TypeI64, TypeI64)},
+					{"wrong_arch_source", makeTestFcntlFunc("__joss_file_syscall_fcntl", "<std/sys/file_syscalls.darwin-"+tc.otherArch+".joss>", TypeI64, TypeI64, TypeI64, TypeI64)},
+					{"wrong_return_type", makeTestFcntlFunc("__joss_file_syscall_fcntl", source, TypeVoid, TypeI64, TypeI64, TypeI64)},
+					{"wrong_arity", makeTestFcntlFunc("__joss_file_syscall_fcntl", source, TypeI64, TypeI64, TypeI64)},
+					{"wrong_param_type", makeTestFcntlFunc("__joss_file_syscall_fcntl", source, TypeI64, TypeI64, TypeString, TypeI64)},
+					{"reserved_fn_alias", makeTestFcntlFunc("fn___joss_file_syscall_fcntl", source, TypeI64, TypeI64, TypeI64, TypeI64)},
+				}
+				for _, bc := range badCases {
+					t.Run(bc.name, func(t *testing.T) {
+						p := NewProgram("darwin_fcntl_bad")
+						p.AddFunction(bc.fn)
+						err := EmitSocketRuntime(p, "darwin", tc.arch, false, refs, func(string) {}, func(*Function) error { return nil })
+						if err == nil || !strings.Contains(err.Error(), "reserved socket owner __joss_file_syscall_fcntl") {
+							t.Fatalf("got err=%v, want reserved socket owner __joss_file_syscall_fcntl", err)
+						}
+					})
+				}
+			})
+		})
+	}
+}

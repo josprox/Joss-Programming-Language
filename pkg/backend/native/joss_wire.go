@@ -908,9 +908,6 @@ func lowerOneWireInst(prog *ir.Program, fn *ir.Function, rawInst ir.Instruction,
 						break
 					}
 				}
-				if concrete.Symbol == "__joss_sqlite_invoke" && (fn.SourceFile != "<std/sys/sqlite.linux.joss>" || len(concrete.Args) != 6) {
-					return nil, fmt.Errorf("JOSS-WIRE-005: invalid SQLite call owner or ABI in %s", fn.Name)
-				}
 				if concrete.Symbol == "joss_timer_wait" && fn.SourceFile == "<std/date/timer.joss>" && prog.Functions["__joss_worker_delay"] != nil {
 					item.op, item.callee, mayThrow = "call", "__joss_worker_delay", true
 					break

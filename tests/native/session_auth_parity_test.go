@@ -504,9 +504,6 @@ public class Main {
 	})
 
 	t.Run("auth_fluent_closures_2fa_and_oauth_sqlite", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("SQLite3 C development library not preinstalled on Windows CI runner")
-		}
 		mockOAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/token" {

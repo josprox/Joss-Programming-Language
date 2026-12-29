@@ -186,9 +186,6 @@ print(Auth::verify($tok . "tampered"));
 }
 
 func TestNative_GranDB_ExtendedQueryBuilderAndRollback(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("real SQLite3 C driver and POSIX setjmp test runs on Linux/macOS")
-	}
 	tmpDir := t.TempDir()
 	dbFile := filepath.Join(tmpDir, "grandb_ext.sqlite")
 
@@ -252,9 +249,6 @@ print(GranDB::table("products")->count());
 }
 
 func TestNative_EjemploTestNativoSuite(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("real SQLite3 C driver and POSIX setjmp suite runs on Linux/macOS")
-	}
 	suitePath := filepath.Join("..", "..", "ejemplos", "test-nativo-suite", "main.joss")
 	data, err := os.ReadFile(suitePath)
 	if err != nil {

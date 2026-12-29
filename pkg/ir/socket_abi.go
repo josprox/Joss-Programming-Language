@@ -200,6 +200,8 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 		switch {
 		case osName == "darwin" && name == "__joss_mem_read_u32_le":
 			shared = runtimeEntry{name, "<std/mem/byte_view.joss>", TypeI64, []Type{TypeI64}}
+		case osName == "darwin" && name == "__joss_file_syscall_fcntl":
+			shared = runtimeEntry{name, "<std/sys/file_syscalls.darwin-" + arch + ".joss>", TypeI64, []Type{TypeI64, TypeI64, TypeI64}}
 		case linux && name == "__joss_linux_tcp_close":
 			shared = runtimeEntry{name, f.SourceFile, TypeI64, []Type{TypeI64}}
 		}
@@ -215,6 +217,9 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(lib.Functions)) {
+		if prog.Functions[name] != nil && len(aliases[name]) == 0 {
+			continue
+		}
 		for _, alias := range aliases[name] {
 			label(alias)
 		}

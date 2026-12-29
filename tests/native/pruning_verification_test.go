@@ -198,12 +198,15 @@ print($row["name"]);
 			t.Fatal(err)
 		}
 		for _, lib := range libs {
-			if strings.HasPrefix(lib, "libsqlite3") {
-				t.Fatalf("SQLite must load on demand, DT_NEEDED contains %q", lib)
+			lower := strings.ToLower(lib)
+			for _, forbidden := range []string{"libsqlite3", "libssl", "libcrypto"} {
+				if strings.Contains(lower, forbidden) {
+					t.Fatalf("pure-Joss SQLite binary must not depend on %s, DT_NEEDED contains %q", forbidden, lib)
+				}
 			}
 		}
-		// A broken optional provider must produce a Joss diagnostic at
-		// first use. A pure program must still start with that same path.
+		// Pure-Joss SQLite has zero FFI dependency on libsqlite3.so.0.
+		// Corrupting it in LD_LIBRARY_PATH must break neither a pure CLI program nor dbBin.
 		broken := t.TempDir()
 		if err := os.WriteFile(filepath.Join(broken, "libsqlite3.so.0"), []byte("invalid"), 0600); err != nil {
 			t.Fatal(err)
@@ -212,12 +215,15 @@ print($row["name"]);
 		if out, err := exec.Command(cliBin).CombinedOutput(); err != nil || string(out) != string(cliOut) {
 			t.Fatalf("pure program depends on SQLite: %v, %q", err, out)
 		}
-		if out, err := exec.Command(dbBin).CombinedOutput(); err == nil || !strings.Contains(string(out), "SQLite: unable to load libsqlite3.so.0") {
-			t.Fatalf("missing SQLite provider diagnostic: %v, %q", err, out)
+		isolatedDB := filepath.Join(broken, "pruned_no_ffi.sqlite")
+		dbCmd := exec.Command(dbBin)
+		dbCmd.Env = append(os.Environ(), "DB=sqlite", "DB_PATH="+isolatedDB)
+		if out, err := dbCmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "pruned-ok") {
+			t.Fatalf("pure-Joss SQLite binary failed with corrupted libsqlite3.so.0 in LD_LIBRARY_PATH: %v, %q", err, out)
 		}
 		if lddOut, lddErr := exec.Command("ldd", dbBin).CombinedOutput(); lddErr == nil {
 			lddStr := string(lddOut)
-			for _, forbidden := range []string{"libsqlite3", "libpq", "libmariadb", "libmysqlclient", "libodbc", "libcrypto"} {
+			for _, forbidden := range []string{"libsqlite3", "libssl", "libcrypto", "libpq", "libmariadb", "libmysqlclient", "libodbc"} {
 				if strings.Contains(lddStr, forbidden) {
 					t.Errorf("SQLite-only binary unexpectedly linked %s:\n%s", forbidden, lddStr)
 				}

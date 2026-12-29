@@ -1,0 +1,1872 @@
+// Pure-Joss recursive-descent SQLite SQL parser (`std/database/sqlite_sql_parser.joss`).
+// Produces strongly typed AST nodes covering all SQL statements used across Joss
+// std/database and SQLite regression suites. Zero unsafe, zero extern.
+public class JossSQLCTEDef {
+    public string $name = ""
+    public array<string> $columns = []
+    public JossSQLStmt|null $query = null
+}
+
+public class JossSQLSelectItem {
+    // Kind: "EXPR", "STAR", "TABLE_STAR".
+    public string $kind = "EXPR"
+    public string $table = ""
+    public JossSQLExpr|null $expr = null
+    public string $alias = ""
+    public string $rawText = ""
+}
+
+public class JossSQLTableRef {
+    // Kind: "TABLE", "SUBQUERY", "PRAGMA_TVF".
+    public string $kind = "TABLE"
+    public string $schema = ""
+    public string $name = ""
+    public string $alias = ""
+    public JossSQLStmt|null $subquery = null
+    public array<JossSQLExpr> $args = []
+    // JoinType: "", "INNER", "LEFT", "RIGHT", "CROSS".
+    public string $joinType = ""
+    public JossSQLExpr|null $joinOn = null
+    public array<string> $joinUsing = []
+}
+
+public class JossSQLOrderItem {
+    public JossSQLExpr|null $expr = null
+    public bool $desc = false
+    public string $collate = ""
+    public string $nulls = ""
+}
+
+public class JossSQLAssignment {
+    public string $column = ""
+    public JossSQLExpr|null $expr = null
+}
+
+public class JossSQLIndexCol {
+    public string $name = ""
+    public JossSQLExpr|null $expr = null
+    public string $collate = ""
+    public bool $desc = false
+}
+
+public class JossSQLExpr {
+    // Kinds:
+    //   Literals: "NULL", "INT", "FLOAT", "STRING", "BLOB", "BOOL",
+    //             "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME"
+    //   Refs:     "PARAM", "COLUMN", "STAR"
+    //   Ops:      "UNARY", "BINARY", "IS_NULL", "IS_NOT_NULL",
+    //             "IN", "NOT_IN", "BETWEEN", "NOT_BETWEEN",
+    //             "LIKE", "NOT_LIKE", "EXISTS", "NOT_EXISTS"
+    //   Complex:  "SUBQUERY", "CASE", "CAST", "COLLATE", "CALL"
+    public string $kind = ""
+    public int $intVal = 0
+    public float $floatVal = 0.0
+    public string $textVal = ""
+    public bool $boolVal = false
+    public int $paramIndex = - 1
+    public string $schema = ""
+    public string $table = ""
+    public string $name = ""
+    public string $op = ""
+    public string $collate = ""
+    public string $typeName = ""
+    public bool $distinct = false
+    public bool $star = false
+    public JossSQLExpr|null $left = null
+    public JossSQLExpr|null $right = null
+    public JossSQLExpr|null $escapeExpr = null
+    public JossSQLExpr|null $elseExpr = null
+    public array<JossSQLExpr> $args = []
+    public array<JossSQLExpr> $whenExprs = []
+    public array<JossSQLExpr> $thenExprs = []
+    public JossSQLStmt|null $subquery = null
+    public string $rawText = ""
+}
+
+public class JossSQLStmt {
+    // Kinds: "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE_TABLE", "ALTER_TABLE",
+    //        "DROP", "CREATE_INDEX", "CREATE_VIEW", "CREATE_TRIGGER",
+    //        "BEGIN", "COMMIT", "ROLLBACK", "PRAGMA", "SAVEPOINT", "RELEASE".
+    public string $kind = ""
+    public string $rawSql = ""
+    public string $schema = ""
+    public string $table = ""
+    public string $name = ""
+    public string $alias = ""
+    public bool $ifExists = false
+    public bool $ifNotExists = false
+    public bool $isTemp = false
+    public string $conflictAction = ""
+    public bool $hasRecursiveCte = false
+    public array<JossSQLCTEDef> $ctes = []
+
+    // SELECT / VALUES / compound
+    public bool $distinct = false
+    public bool $isValuesOnly = false
+    public array<JossSQLSelectItem> $selectItems = []
+    public array<JossSQLTableRef> $from = []
+    public JossSQLExpr|null $where = null
+    public array<JossSQLExpr> $groupBy = []
+    public JossSQLExpr|null $having = null
+    public array<JossSQLOrderItem> $orderBy = []
+    public JossSQLExpr|null $limit = null
+    public JossSQLExpr|null $offset = null
+    public string $compoundOp = ""
+    public JossSQLStmt|null $compoundNext = null
+
+    // INSERT / VALUES / UPSERT
+    public array<string> $columns = []
+    public array<array<JossSQLExpr >> $valuesRows = []
+    public bool $defaultValues = false
+    public JossSQLStmt|null $insertSelect = null
+    public bool $hasOnConflict = false
+    public array<string>$conflictTargets = []
+    public string $onConflictAction = ""
+    public array<JossSQLAssignment>$onConflictSet = []
+    public JossSQLExpr|null $onConflictWhere = null
+    public array<JossSQLSelectItem>$returning = []
+
+    // UPDATE
+    public array<JossSQLAssignment>$assignments = []
+
+    // ALTER_TABLE
+    public string $alterOp = ""
+    public string $oldName = ""
+    public string $newName = ""
+    public string $columnName = ""
+    public string $columnType = ""
+    public string $columnDefSql = ""
+
+    // DROP
+    public string $objectType = ""
+
+    // CREATE_INDEX
+    public bool $isUnique = false
+    public array<JossSQLIndexCol>$indexColumns = []
+
+    // CREATE_VIEW
+    public JossSQLStmt|null $viewQuery = null
+
+    // CREATE_TRIGGER
+    public string $triggerTiming = ""
+    public string $triggerEvent = ""
+    public array<string>$triggerUpdateCols = []
+    public JossSQLExpr|null $triggerWhen = null
+    public string $triggerBodySql = ""
+    public array<JossSQLStmt>$triggerBody = []
+
+    // Transaction / SAVEPOINT
+    public string $txMode = ""
+    public string $savepointName = ""
+
+    // PRAGMA
+    public bool $pragmaHasValue = false
+    public bool $pragmaIsCall = false
+    public JossSQLExpr|null $pragmaValue = null
+}
+
+public class JossSQLParser {
+    private string $sql = ""
+    private array<JossSQLToken>$tokens = []
+    private int $pos = 0
+    private int $nextParamIndex = 0
+    private map<string, int>$namedParams = {
+}
+
+public static func parse(string $sql): JossSQLStmt {
+    JossSQLParser $p = self::create($sql)
+    while ($p->matchPunct(";")) {
+    }
+    guard (!$p->isEOF()) : {
+        throw "SQLite: empty SQL statement"
+    }
+    int $startPos = $p->current()->pos
+    JossSQLStmt $stmt = $p->parseStatement()
+    int $endPos = $p->current()->pos
+    $stmt->rawSql = trim(JossSQLLexer::sliceRaw($sql, $startPos, $endPos))
+    while ($p->matchPunct(";")) {
+    }
+    guard ($p->isEOF()) : {
+        throw "SQLite: unexpected trailing token '" . $p->current()->text . "' at position " . strval($p->current()->pos)
+    }
+    return $stmt
+}
+
+public static func parseStatements(string $sql): array<JossSQLStmt> {
+    JossSQLParser $p = self::create($sql)
+    array<JossSQLStmt>$stmts = []
+    while (true) {
+        while ($p->matchPunct(";")) {
+        }
+        ($p->isEOF()) ? {
+            break
+        }
+        int $startPos = $p->current()->pos
+        JossSQLStmt $stmt = $p->parseStatement()
+        int $endPos = $p->current()->pos
+        $stmt->rawSql = trim(JossSQLLexer::sliceRaw($sql, $startPos, $endPos))
+        $stmts[] = $stmt
+        (!$p->isEOF()) ? {
+            guard ($p->matchPunct(";")) : {
+                throw "SQLite: expected ';' between statements near '" . $p->current()->text . "'"
+            }
+        }
+    }
+    return $stmts
+}
+
+private static func create(string $sql) : JossSQLParser {
+    JossSQLParser $p = new JossSQLParser()
+    $p->sql = $sql
+    $p->tokens = JossSQLLexer::tokenize($sql)
+    $p->pos = 0
+    $p->nextParamIndex = 0
+    $p->namedParams = {
+}
+return $p
+}
+
+private func current(): JossSQLToken {
+    ($this->pos<count($this->tokens)) ? {
+        return $this->tokens[$this->pos]
+    }
+    return $this->tokens[count($this->tokens) - 1]
+}
+
+private func peek(int $offset) : JossSQLToken {
+    int $idx = $this->pos + $offset
+    ($idx >= 0 && $idx<count($this->tokens)) ? {
+        return $this->tokens[$idx]
+    }
+    return $this->tokens[count($this->tokens) - 1]
+}
+
+private func isEOF() : bool {
+    return $this->current()->kind == "EOF"
+}
+
+private func advance(): JossSQLToken {
+    JossSQLToken $tok = $this->current()
+    ($this->pos<count($this->tokens) - 1) ? {
+        $this->pos = $this->pos + 1
+    }
+    return $tok
+}
+
+private func isKw(string $kw) : bool {
+    JossSQLToken $t = $this->current()
+    return $t->kind == "IDENT" && __joss_utf8_lower($t->text) == $kw
+}
+
+private func isKwAt(int $offset, string $kw): bool {
+    JossSQLToken $t = $this->peek($offset)
+    return $t->kind == "IDENT" && __joss_utf8_lower($t->text) == $kw
+}
+
+private func matchKw(string $kw): bool {
+    ($this->isKw($kw)) ? {
+        $this->advance()
+        return true
+    }
+    return false
+}
+
+private func expectKw(string $kw) : void {
+    guard ($this->matchKw($kw)) : {
+        throw "SQLite: expected keyword " . __joss_utf8_upper($kw) . ", got '" . $this->current()->text . "' at position " . strval($this->current()->pos)
+    }
+}
+
+private func isPunct(string $ch): bool {
+    JossSQLToken $t = $this->current()
+    return $t->kind == "PUNCT" && $t->text == $ch
+}
+
+private func matchPunct(string $ch): bool {
+    ($this->isPunct($ch)) ? {
+        $this->advance()
+        return true
+    }
+    return false
+}
+
+private func expectPunct(string $ch) : void {
+    guard ($this->matchPunct($ch)) : {
+        throw "SQLite: expected '" . $ch . "', got '" . $this->current()->text . "' at position " . strval($this->current()->pos)
+    }
+}
+
+private func isOp(string $op): bool {
+    JossSQLToken $t = $this->current()
+    return $t->kind == "OP" && $t->text == $op
+}
+
+private func matchOp(string $op): bool {
+    ($this->isOp($op)) ? {
+        $this->advance()
+        return true
+    }
+    return false
+}
+
+private static func isIdentLike(JossSQLToken $t) : bool {
+    return $t->kind == "IDENT" || $t->kind == "QIDENT"
+}
+
+private func expectIdent(string $what): string {
+    JossSQLToken $t = $this->current()
+    guard (self::isIdentLike($t)) : {
+        throw "SQLite: expected " . $what . ", got '" . $t->text . "' at position " . strval($t->pos)
+    }
+    $this->advance()
+    return $t->text
+}
+
+private func parseSchemaQualifiedName(string $what): map {
+    string $first = $this->expectIdent($what)
+    ($this->matchPunct(".")) ? {
+        string $second = $this->expectIdent($what)
+        return {"schema" : $first, "name": $second
+    }
+}
+return {"schema": "", "name": $first
+}
+}
+
+private static func attachCTE(JossSQLStmt $stmt, bool $hasCte, bool $recursive, array<JossSQLCTEDef>$ctes): JossSQLStmt {
+    ($hasCte) ? {
+        $stmt->hasRecursiveCte = $recursive
+        $stmt->ctes = $ctes
+    }
+    return $stmt
+}
+
+private func parseStatement() : JossSQLStmt {
+    bool $hasCte = false
+    bool $recursive = false
+    array<JossSQLCTEDef>$ctes = []
+    ($this->matchKw("with")) ? {
+        $hasCte = true
+        $recursive = $this->matchKw("recursive")
+        $ctes = $this->parseCTEList()
+    }
+    ($this->isKw("select") || $this->isKw("values")) ? {
+        return self::attachCTE($this->parseCompoundSelect(), $hasCte, $recursive, $ctes)
+    }
+    ($this->isKw("insert") || $this->isKw("replace")) ? {
+        return self::attachCTE($this->parseInsert(), $hasCte, $recursive, $ctes)
+    }
+    ($this->isKw("update")) ? {
+        return self::attachCTE($this->parseUpdate(), $hasCte, $recursive, $ctes)
+    }
+    ($this->isKw("delete")) ? {
+        return self::attachCTE($this->parseDelete(), $hasCte, $recursive, $ctes)
+    }
+    ($hasCte) ? {
+        throw "SQLite: expected SELECT, VALUES, INSERT, UPDATE, or DELETE after WITH clause"
+    }
+    ($this->isKw("create")) ? {
+        return $this->parseCreate()
+    }
+    ($this->isKw("alter")) ? {
+        return $this->parseAlterTable()
+    }
+    ($this->isKw("drop")) ? {
+        return $this->parseDrop()
+    }
+    ($this->isKw("begin")) ? {
+        return $this->parseBegin()
+    }
+    ($this->isKw("commit") || $this->isKw("end")) ? {
+        return $this->parseCommit()
+    }
+    ($this->isKw("rollback")) ? {
+        return $this->parseRollback()
+    }
+    ($this->isKw("pragma")) ? {
+        return $this->parsePragma()
+    }
+    ($this->isKw("savepoint")) ? {
+        $this->advance()
+        JossSQLStmt $sp = new JossSQLStmt()
+        $sp->kind = "SAVEPOINT"
+        $sp->savepointName = $this->expectIdent("savepoint name")
+        return $sp
+    }
+    ($this->isKw("release")) ? {
+        $this->advance()
+        $this->matchKw("savepoint")
+        JossSQLStmt $rel = new JossSQLStmt()
+        $rel->kind = "RELEASE"
+        $rel->savepointName = $this->expectIdent("savepoint name")
+        return $rel
+    }
+    throw "SQLite: unsupported SQL statement starting with '" . $this->current()->text . "' at position " . strval($this->current()->pos)
+}
+
+private func parseCTEList() : array<JossSQLCTEDef> {
+    array<JossSQLCTEDef>$list = []
+    while (true) {
+        JossSQLCTEDef $cte = new JossSQLCTEDef()
+        $cte->name = $this->expectIdent("CTE name")
+        ($this->matchPunct("(")) ? {
+            while (true) {
+                $cte->columns[] = $this->expectIdent("CTE column name")
+                (!$this->matchPunct(",")) ? {
+                    break
+                }
+            }
+            $this->expectPunct(")")
+        }
+        $this->expectKw("as")
+        ($this->matchKw("not")) ? {
+            $this->expectKw("materialized")
+        }
+        : ($this->matchKw("materialized")) ? {
+        }
+        $this->expectPunct("(")
+        $cte->query = $this->parseCompoundSelect()
+        $this->expectPunct(")")
+        $list[] = $cte
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    return $list
+}
+
+private func parseCompoundSelect() : JossSQLStmt {
+    JossSQLStmt $head = $this->parseSelectCore()
+    JossSQLStmt $tail = $head
+    while (true) {
+        string $op = ""
+        ($this->matchKw("union")) ? {
+            $op = $this->matchKw("all") ? "UNION_ALL" : "UNION"
+        }
+        : ($this->matchKw("intersect")) ? {
+            $op = "INTERSECT"
+        }
+        : ($this->matchKw("except")) ? {
+            $op = "EXCEPT"
+        } : {
+            break
+        }
+        JossSQLStmt $next = $this->parseSelectCore()
+        $tail->compoundOp = $op
+        $tail->compoundNext = $next
+        $tail = $next
+    }
+    ($this->matchKw("order")) ? {
+        $this->expectKw("by")
+        $head->orderBy = $this->parseOrderByList()
+    }
+    ($this->matchKw("limit")) ? {
+        $head->limit = $this->parseExpr()
+        ($this->matchKw("offset")) ? {
+            $head->offset = $this->parseExpr()
+        }
+        : ($this->matchPunct(",")) ? {
+            // SQLite supports `LIMIT offset, count`.
+            JossSQLExpr|null $first = $head->limit
+            $head->limit = $this->parseExpr()
+            $head->offset = $first
+        }
+    }
+    return $head
+}
+
+private func parseSelectCore() : JossSQLStmt {
+    ($this->matchKw("values")) ? {
+        JossSQLStmt $v = new JossSQLStmt()
+        $v->kind = "SELECT"
+        $v->isValuesOnly = true
+        $v->valuesRows = $this->parseValuesRows()
+        return $v
+    }
+    $this->expectKw("select")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "SELECT"
+    ($this->matchKw("distinct")) ? {
+        $stmt->distinct = true
+    }
+    : ($this->matchKw("all")) ? {
+    }
+    $stmt->selectItems = $this->parseSelectItemList()
+    ($this->matchKw("from")) ? {
+        $stmt->from = $this->parseFromClause()
+    }
+    ($this->matchKw("where")) ? {
+        $stmt->where = $this->parseExpr()
+    }
+    ($this->matchKw("group")) ? {
+        $this->expectKw("by")
+        while (true) {
+            $stmt->groupBy[] = $this->parseExpr()
+            (!$this->matchPunct(",")) ? {
+                break
+            }
+        }
+        ($this->matchKw("having")) ? {
+            $stmt->having = $this->parseExpr()
+        }
+    }
+    return $stmt
+}
+
+private func parseSelectItemList() : array<JossSQLSelectItem> {
+    array<JossSQLSelectItem>$items = []
+    while (true) {
+        int $startPos = $this->current()->pos
+        JossSQLSelectItem $item = new JossSQLSelectItem()
+        ($this->matchOp("*")) ? {
+            $item->kind = "STAR"
+            $item->rawText = "*"
+        }
+        : (self::isIdentLike($this->current()) && $this->peek(1)->kind == "PUNCT" && $this->peek(1)->text == "." && $this->peek(2)->kind == "OP" && $this->peek(2)->text == "*") ? {
+            $item->kind = "TABLE_STAR"
+            $item->table = $this->advance()->text
+            $this->advance()
+            $this->advance()
+            $item->rawText = trim(JossSQLLexer::sliceRaw($this->sql, $startPos, $this->current()->pos))
+        } : {
+            $item->kind = "EXPR"
+            $item->expr = $this->parseExpr()
+            $item->rawText = trim(JossSQLLexer::sliceRaw($this->sql, $startPos, $this->current()->pos))
+            $item->alias = $this->parseOptionalAlias(true)
+        }
+        $items[] = $item
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    return $items
+}
+
+private func parseOptionalAlias(bool $allowStringAfterAs) : string {
+    ($this->matchKw("as")) ? {
+        JossSQLToken $t = $this->current()
+        guard (self::isIdentLike($t) || ($allowStringAfterAs && $t->kind == "STRING")) : {
+            throw "SQLite: expected alias after AS, got '" . $t->text . "' at position " . strval($t->pos)
+        }
+        $this->advance()
+        return $t->text
+    }
+    JossSQLToken $t = $this->current()
+    ($t->kind == "QIDENT") ? {
+        $this->advance()
+        return $t->text
+    }
+    ($t->kind == "IDENT" && !self::isAliasStopKeyword(__joss_utf8_lower($t->text))) ? {
+        $this->advance()
+        return $t->text
+    }
+    return ""
+}
+
+private static func isAliasStopKeyword(string $kw) : bool {
+    return match ($kw) {
+        "from", "where", "group", "having", "order", "limit", "offset",
+        "union", "intersect", "except", "on", "using", "join", "inner",
+        "left", "right", "outer", "cross", "natural", "full", "set",
+        "values", "into", "when", "then", "else", "end", "returning",
+        "window", "do", "for" => true,
+        default => false
+    }
+}
+
+private func parseFromClause() : array<JossSQLTableRef> {
+    array<JossSQLTableRef>$refs = []
+    JossSQLTableRef $first = $this->parseTableRef()
+    $refs[] = $first
+    while (true) {
+        string $joinType = ""
+        bool $commaJoin = false
+        ($this->matchPunct(",")) ? {
+            $joinType = "CROSS"
+            $commaJoin = true
+        }
+        : ($this->matchKw("cross")) ? {
+            $this->expectKw("join")
+            $joinType = "CROSS"
+        }
+        : ($this->matchKw("inner")) ? {
+            $this->expectKw("join")
+            $joinType = "INNER"
+        }
+        : ($this->matchKw("left")) ? {
+            $this->matchKw("outer")
+            $this->expectKw("join")
+            $joinType = "LEFT"
+        }
+        : ($this->matchKw("right")) ? {
+            $this->matchKw("outer")
+            $this->expectKw("join")
+            $joinType = "RIGHT"
+        }
+        : ($this->matchKw("join")) ? {
+            $joinType = "INNER"
+        } : {
+            break
+        }
+        JossSQLTableRef $ref = $this->parseTableRef()
+        $ref->joinType = $joinType
+        (!$commaJoin) ? {
+            ($this->matchKw("on")) ? {
+                $ref->joinOn = $this->parseExpr()
+            }
+            : ($this->matchKw("using")) ? {
+                $this->expectPunct("(")
+                while (true) {
+                    $ref->joinUsing[] = $this->expectIdent("USING column name")
+                    (!$this->matchPunct(",")) ? {
+                        break
+                    }
+                }
+                $this->expectPunct(")")
+            }
+        }
+        $refs[] = $ref
+    }
+    return $refs
+}
+
+private func parseTableRef() : JossSQLTableRef {
+    JossSQLTableRef $ref = new JossSQLTableRef()
+    ($this->matchPunct("(")) ? {
+        $ref->kind = "SUBQUERY"
+        bool $hasSubCte = false
+        bool $subRec = false
+        array<JossSQLCTEDef>$subCtes = []
+        ($this->matchKw("with")) ? {
+            $hasSubCte = true
+            $subRec = $this->matchKw("recursive")
+            $subCtes = $this->parseCTEList()
+        }
+        JossSQLStmt $sub = $this->parseCompoundSelect()
+        ($hasSubCte) ? {
+            $sub->hasRecursiveCte = $subRec
+            $sub->ctes = $subCtes
+        }
+        $this->expectPunct(")")
+        $ref->subquery = $sub
+        $ref->alias = $this->parseOptionalAlias(false)
+        return $ref
+    }
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $ref->schema = strval($qn["schema"])
+    $ref->name = strval($qn["name"])
+    ($this->matchPunct("(")) ? {
+        $ref->kind = "PRAGMA_TVF"
+        (!$this->matchPunct(")")) ? {
+            while (true) {
+                $ref->args[] = $this->parseExpr()
+                (!$this->matchPunct(",")) ? {
+                    break
+                }
+            }
+            $this->expectPunct(")")
+        }
+    } : {
+        $ref->kind = "TABLE"
+    }
+    $ref->alias = $this->parseOptionalAlias(false)
+    return $ref
+}
+
+private func parseOrderByList() : array<JossSQLOrderItem> {
+    array<JossSQLOrderItem>$items = []
+    while (true) {
+        JossSQLOrderItem $item = new JossSQLOrderItem()
+        JossSQLExpr $expr = $this->parseExpr()
+        $item->expr = $expr
+        ($expr->kind == "COLLATE") ? {
+            $item->collate = $expr->collate
+        }
+        ($this->matchKw("collate")) ? {
+            $item->collate = __joss_utf8_upper($this->expectIdent("collation name"))
+        }
+        ($this->matchKw("desc")) ? {
+            $item->desc = true
+        }
+        : ($this->matchKw("asc")) ? {
+            $item->desc = false
+        }
+        ($this->matchKw("nulls")) ? {
+            ($this->matchKw("first")) ? {
+                $item->nulls = "FIRST"
+            }
+            : ($this->matchKw("last")) ? {
+                $item->nulls = "LAST"
+            } : {
+                throw "SQLite: expected FIRST or LAST after NULLS"
+            }
+        }
+        $items[] = $item
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    return $items
+}
+
+private func parseConflictClause() : string {
+    ($this->matchKw("or")) ? {
+        ($this->matchKw("replace")) ? {
+            return "REPLACE"
+        }
+        ($this->matchKw("ignore")) ? {
+            return "IGNORE"
+        }
+        ($this->matchKw("abort")) ? {
+            return "ABORT"
+        }
+        ($this->matchKw("rollback")) ? {
+            return "ROLLBACK"
+        }
+        ($this->matchKw("fail")) ? {
+            return "FAIL"
+        }
+        throw "SQLite: invalid conflict clause action '" . $this->current()->text . "'"
+    }
+    return ""
+}
+
+private func parseValuesRows() : array<array<JossSQLExpr >> {
+    array<array<JossSQLExpr >> $rows = []
+    while (true) {
+        $this->expectPunct("(")
+        array<JossSQLExpr>$row = []
+        while (true) {
+            $row[] = $this->parseExpr()
+            (!$this->matchPunct(",")) ? {
+                break
+            }
+        }
+        $this->expectPunct(")")
+        $rows[] = $row
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    return $rows
+}
+
+private func parseInsert() : JossSQLStmt {
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "INSERT"
+    ($this->matchKw("replace")) ? {
+        $stmt->conflictAction = "REPLACE"
+    } : {
+        $this->expectKw("insert")
+        $stmt->conflictAction = $this->parseConflictClause()
+    }
+    $this->expectKw("into")
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->table = strval($qn["name"])
+    ($this->matchPunct("(")) ? {
+        while (true) {
+            $stmt->columns[] = $this->expectIdent("column name")
+            (!$this->matchPunct(",")) ? {
+                break
+            }
+        }
+        $this->expectPunct(")")
+    }
+    ($this->matchKw("default")) ? {
+        $this->expectKw("values")
+        $stmt->defaultValues = true
+    }
+    : ($this->matchKw("values")) ? {
+        $stmt->valuesRows = $this->parseValuesRows()
+    }
+    : ($this->isKw("select") || $this->isKw("with")) ? {
+        bool $hasSubCte = false
+        bool $subRec = false
+        array<JossSQLCTEDef>$subCtes = []
+        ($this->matchKw("with")) ? {
+            $hasSubCte = true
+            $subRec = $this->matchKw("recursive")
+            $subCtes = $this->parseCTEList()
+        }
+        JossSQLStmt $sel = $this->parseCompoundSelect()
+        ($hasSubCte) ? {
+            $sel->hasRecursiveCte = $subRec
+            $sel->ctes = $subCtes
+        }
+        $stmt->insertSelect = $sel
+    } : {
+        throw "SQLite: expected VALUES, SELECT, or DEFAULT VALUES in INSERT"
+    }
+    ($this->matchKw("on")) ? {
+        $this->expectKw("conflict")
+        $stmt->hasOnConflict = true
+        ($this->matchPunct("(")) ? {
+            while (true) {
+                $stmt->conflictTargets[] = $this->expectIdent("conflict target column")
+                (!$this->matchPunct(",")) ? {
+                    break
+                }
+            }
+            $this->expectPunct(")")
+        }
+        ($this->matchKw("where")) ? {
+            // Optional target WHERE predicate is accepted before DO.
+            $this->parseExpr()
+        }
+        $this->expectKw("do")
+        ($this->matchKw("nothing")) ? {
+            $stmt->onConflictAction = "DO_NOTHING"
+        }
+        : ($this->matchKw("update")) ? {
+            $this->expectKw("set")
+            $stmt->onConflictAction = "DO_UPDATE"
+            $stmt->onConflictSet = $this->parseAssignmentList()
+            ($this->matchKw("where")) ? {
+                $stmt->onConflictWhere = $this->parseExpr()
+            }
+        } : {
+            throw "SQLite: expected NOTHING or UPDATE after ON CONFLICT DO"
+        }
+    }
+    ($this->matchKw("returning")) ? {
+        $stmt->returning = $this->parseSelectItemList()
+    }
+    return $stmt
+}
+
+private func parseAssignmentList() : array<JossSQLAssignment> {
+    array<JossSQLAssignment>$list = []
+    while (true) {
+        JossSQLAssignment $a = new JossSQLAssignment()
+        $a->column = $this->expectIdent("column name")
+        $this->expectOp("=")
+        $a->expr = $this->parseExpr()
+        $list[] = $a
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    return $list
+}
+
+private func expectOp(string $op) : void {
+    guard ($this->matchOp($op)) : {
+        throw "SQLite: expected '" . $op . "', got '" . $this->current()->text . "' at position " . strval($this->current()->pos)
+    }
+}
+
+private func parseUpdate() : JossSQLStmt {
+    $this->expectKw("update")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "UPDATE"
+    $stmt->conflictAction = $this->parseConflictClause()
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->table = strval($qn["name"])
+    $stmt->alias = $this->parseOptionalAlias(false)
+    $this->expectKw("set")
+    $stmt->assignments = $this->parseAssignmentList()
+    ($this->matchKw("where")) ? {
+        $stmt->where = $this->parseExpr()
+    }
+    ($this->matchKw("returning")) ? {
+        $stmt->returning = $this->parseSelectItemList()
+    }
+    return $stmt
+}
+
+private func parseDelete() : JossSQLStmt {
+    $this->expectKw("delete")
+    $this->expectKw("from")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "DELETE"
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->table = strval($qn["name"])
+    $stmt->alias = $this->parseOptionalAlias(false)
+    ($this->matchKw("where")) ? {
+        $stmt->where = $this->parseExpr()
+    }
+    ($this->matchKw("returning")) ? {
+        $stmt->returning = $this->parseSelectItemList()
+    }
+    return $stmt
+}
+
+private func parseCreate() : JossSQLStmt {
+    $this->expectKw("create")
+    bool $isTemp = false
+    ($this->matchKw("temp") || $this->matchKw("temporary")) ? {
+        $isTemp = true
+    }
+    ($this->matchKw("unique")) ? {
+        return $this->parseCreateIndex(true)
+    }
+    ($this->isKw("index")) ? {
+        return $this->parseCreateIndex(false)
+    }
+    ($this->isKw("table")) ? {
+        return $this->parseCreateTable($isTemp)
+    }
+    ($this->isKw("view")) ? {
+        return $this->parseCreateView($isTemp)
+    }
+    ($this->isKw("trigger")) ? {
+        return $this->parseCreateTrigger($isTemp)
+    }
+    throw "SQLite: unsupported CREATE object '" . $this->current()->text . "'"
+}
+
+private func parseIfNotExists() : bool {
+    ($this->matchKw("if")) ? {
+        $this->expectKw("not")
+        $this->expectKw("exists")
+        return true
+    }
+    return false
+}
+
+private func parseIfExists() : bool {
+    ($this->matchKw("if")) ? {
+        $this->expectKw("exists")
+        return true
+    }
+    return false
+}
+
+private func parseCreateTable(bool $isTemp) : JossSQLStmt {
+    $this->expectKw("table")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "CREATE_TABLE"
+    $stmt->isTemp = $isTemp
+    $stmt->ifNotExists = $this->parseIfNotExists()
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->table = strval($qn["name"])
+    $stmt->name = $stmt->table
+    ($this->matchKw("as")) ? {
+        $stmt->viewQuery = $this->parseCompoundSelect()
+        return $stmt
+    }
+    $this->expectPunct("(")
+    int $depth = 1
+    while (!$this->isEOF() && $depth>0) {
+        ($this->isPunct("(")) ? {
+            $depth++
+        }
+        : ($this->isPunct(")")) ? {
+            $depth--
+        }
+        $this->advance()
+    }
+    guard ($depth == 0) : {
+        throw "SQLite: unterminated CREATE TABLE column definition list"
+    }
+    // Optional table options: WITHOUT ROWID, STRICT.
+    while ($this->isKw("without") || $this->isKw("strict")) {
+        ($this->matchKw("without")) ? {
+            $this->expectKw("rowid")
+        } : {
+            $this->advance()
+        }
+        $this->matchPunct(",")
+    }
+    return $stmt
+}
+
+private func parseCreateIndex(bool $isUnique) : JossSQLStmt {
+    $this->expectKw("index")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "CREATE_INDEX"
+    $stmt->isUnique = $isUnique
+    $stmt->ifNotExists = $this->parseIfNotExists()
+    map $qn = $this->parseSchemaQualifiedName("index name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->name = strval($qn["name"])
+    $this->expectKw("on")
+    $stmt->table = $this->expectIdent("table name")
+    $this->expectPunct("(")
+    while (true) {
+        JossSQLIndexCol $col = new JossSQLIndexCol()
+        JossSQLExpr $expr = $this->parseExpr()
+        $col->expr = $expr
+        ($expr->kind == "COLUMN") ? {
+            $col->name = $expr->name
+        }
+        ($expr->kind == "COLLATE") ? {
+            $col->collate = $expr->collate
+            JossSQLExpr|null $inner = $expr->left
+            ($inner != null) ? {
+                ($inner->kind == "COLUMN") ? {
+                    $col->name = $inner->name
+                }
+            }
+        }
+        ($this->matchKw("collate")) ? {
+            $col->collate = __joss_utf8_upper($this->expectIdent("collation name"))
+        }
+        ($this->matchKw("desc")) ? {
+            $col->desc = true
+        }
+        : ($this->matchKw("asc")) ? {
+            $col->desc = false
+        }
+        $stmt->indexColumns[] = $col
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    $this->expectPunct(")")
+    ($this->matchKw("where")) ? {
+        $stmt->where = $this->parseExpr()
+    }
+    return $stmt
+}
+
+private func parseCreateView(bool $isTemp) : JossSQLStmt {
+    $this->expectKw("view")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "CREATE_VIEW"
+    $stmt->isTemp = $isTemp
+    $stmt->ifNotExists = $this->parseIfNotExists()
+    map $qn = $this->parseSchemaQualifiedName("view name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->name = strval($qn["name"])
+    $stmt->table = $stmt->name
+    ($this->matchPunct("(")) ? {
+        while (true) {
+            $stmt->columns[] = $this->expectIdent("view column name")
+            (!$this->matchPunct(",")) ? {
+                break
+            }
+        }
+        $this->expectPunct(")")
+    }
+    $this->expectKw("as")
+    bool $hasSubCte = false
+    bool $subRec = false
+    array<JossSQLCTEDef>$subCtes = []
+    ($this->matchKw("with")) ? {
+        $hasSubCte = true
+        $subRec = $this->matchKw("recursive")
+        $subCtes = $this->parseCTEList()
+    }
+    JossSQLStmt $query = $this->parseCompoundSelect()
+    ($hasSubCte) ? {
+        $query->hasRecursiveCte = $subRec
+        $query->ctes = $subCtes
+    }
+    $stmt->viewQuery = $query
+    return $stmt
+}
+
+private func parseCreateTrigger(bool $isTemp) : JossSQLStmt {
+    $this->expectKw("trigger")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "CREATE_TRIGGER"
+    $stmt->isTemp = $isTemp
+    $stmt->ifNotExists = $this->parseIfNotExists()
+    map $qn = $this->parseSchemaQualifiedName("trigger name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->name = strval($qn["name"])
+    ($this->matchKw("before")) ? {
+        $stmt->triggerTiming = "BEFORE"
+    }
+    : ($this->matchKw("after")) ? {
+        $stmt->triggerTiming = "AFTER"
+    }
+    : ($this->matchKw("instead")) ? {
+        $this->expectKw("of")
+        $stmt->triggerTiming = "INSTEAD OF"
+    } : {
+        $stmt->triggerTiming = "BEFORE"
+    }
+    ($this->matchKw("insert")) ? {
+        $stmt->triggerEvent = "INSERT"
+    }
+    : ($this->matchKw("delete")) ? {
+        $stmt->triggerEvent = "DELETE"
+    }
+    : ($this->matchKw("update")) ? {
+        $stmt->triggerEvent = "UPDATE"
+        ($this->matchKw("of")) ? {
+            while (true) {
+                $stmt->triggerUpdateCols[] = $this->expectIdent("trigger column name")
+                (!$this->matchPunct(",")) ? {
+                    break
+                }
+            }
+        }
+    } : {
+        throw "SQLite: expected INSERT, UPDATE, or DELETE in CREATE TRIGGER"
+    }
+    $this->expectKw("on")
+    $stmt->table = $this->expectIdent("trigger table name")
+    ($this->matchKw("for")) ? {
+        $this->expectKw("each")
+        $this->expectKw("row")
+    }
+    ($this->matchKw("when")) ? {
+        $stmt->triggerWhen = $this->parseExpr()
+    }
+    $this->expectKw("begin")
+    int $bodyStart = $this->current()->pos
+    while (!$this->isEOF() && !$this->isKw("end")) {
+        while ($this->matchPunct(";")) {
+        }
+        ($this->isKw("end")) ? {
+            break
+        }
+        int $sStart = $this->current()->pos
+        JossSQLStmt $bodyStmt = $this->parseStatement()
+        int $sEnd = $this->current()->pos
+        $bodyStmt->rawSql = trim(JossSQLLexer::sliceRaw($this->sql, $sStart, $sEnd))
+        $stmt->triggerBody[] = $bodyStmt
+        $this->expectPunct(";")
+    }
+    int $bodyEnd = $this->current()->pos
+    $this->expectKw("end")
+    $stmt->triggerBodySql = trim(JossSQLLexer::sliceRaw($this->sql, $bodyStart, $bodyEnd))
+    return $stmt
+}
+
+private func parseAlterTable() : JossSQLStmt {
+    $this->expectKw("alter")
+    $this->expectKw("table")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "ALTER_TABLE"
+    map $qn = $this->parseSchemaQualifiedName("table name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->table = strval($qn["name"])
+    ($this->matchKw("rename")) ? {
+        ($this->matchKw("to")) ? {
+            $stmt->alterOp = "RENAME_TABLE"
+            $stmt->newName = $this->expectIdent("new table name")
+            return $stmt
+        }
+        $this->matchKw("column")
+        $stmt->alterOp = "RENAME_COLUMN"
+        $stmt->oldName = $this->expectIdent("old column name")
+        $this->expectKw("to")
+        $stmt->newName = $this->expectIdent("new column name")
+        return $stmt
+    }
+    ($this->matchKw("add")) ? {
+        $this->matchKw("column")
+        $stmt->alterOp = "ADD_COLUMN"
+        int $defStart = $this->current()->pos
+        $stmt->columnName = $this->expectIdent("column name")
+        int $typeStart = $this->current()->pos
+        int $typeEnd = $typeStart
+        bool $inType = true
+        int $depth = 0
+        while (!$this->isEOF() && !($depth == 0 && $this->isPunct(";"))) {
+            ($depth == 0 && $inType && $this->current()->kind == "IDENT" && self::isColumnConstraintKw(__joss_utf8_lower($this->current()->text))) ? {
+                $inType = false
+            }
+            ($this->isPunct("(")) ? {
+                $depth++
+            }
+            : ($this->isPunct(")")) ? {
+                $depth--
+            }
+            $this->advance()
+            ($inType) ? {
+                $typeEnd = $this->current()->pos
+            }
+        }
+        int $defEnd = $this->current()->pos
+        $stmt->columnDefSql = trim(JossSQLLexer::sliceRaw($this->sql, $defStart, $defEnd))
+        $stmt->columnType = trim(JossSQLLexer::sliceRaw($this->sql, $typeStart, $typeEnd))
+        return $stmt
+    }
+    throw "SQLite: unsupported ALTER TABLE action '" . $this->current()->text . "'"
+}
+
+private static func isColumnConstraintKw(string $kw) : bool {
+    return match ($kw) {
+        "constraint", "primary", "not", "null", "unique", "check",
+        "default", "collate", "references", "generated", "as" => true,
+        default => false
+    }
+}
+
+private func parseDrop() : JossSQLStmt {
+    $this->expectKw("drop")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "DROP"
+    ($this->matchKw("table")) ? {
+        $stmt->objectType = "TABLE"
+    }
+    : ($this->matchKw("index")) ? {
+        $stmt->objectType = "INDEX"
+    }
+    : ($this->matchKw("view")) ? {
+        $stmt->objectType = "VIEW"
+    }
+    : ($this->matchKw("trigger")) ? {
+        $stmt->objectType = "TRIGGER"
+    } : {
+        throw "SQLite: unsupported DROP target '" . $this->current()->text . "'"
+    }
+    $stmt->ifExists = $this->parseIfExists()
+    map $qn = $this->parseSchemaQualifiedName("object name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->name = strval($qn["name"])
+    $stmt->table = $stmt->name
+    return $stmt
+}
+
+private func parseBegin() : JossSQLStmt {
+    $this->expectKw("begin")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "BEGIN"
+    ($this->matchKw("deferred")) ? {
+        $stmt->txMode = "DEFERRED"
+    }
+    : ($this->matchKw("immediate")) ? {
+        $stmt->txMode = "IMMEDIATE"
+    }
+    : ($this->matchKw("exclusive")) ? {
+        $stmt->txMode = "EXCLUSIVE"
+    }
+    $this->matchKw("transaction")
+    return $stmt
+}
+
+private func parseCommit() : JossSQLStmt {
+    $this->advance()
+    $this->matchKw("transaction")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "COMMIT"
+    return $stmt
+}
+
+private func parseRollback() : JossSQLStmt {
+    $this->expectKw("rollback")
+    $this->matchKw("transaction")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "ROLLBACK"
+    ($this->matchKw("to")) ? {
+        $this->matchKw("savepoint")
+        $stmt->savepointName = $this->expectIdent("savepoint name")
+    }
+    return $stmt
+}
+
+private func parsePragma() : JossSQLStmt {
+    $this->expectKw("pragma")
+    JossSQLStmt $stmt = new JossSQLStmt()
+    $stmt->kind = "PRAGMA"
+    map $qn = $this->parseSchemaQualifiedName("pragma name")
+    $stmt->schema = strval($qn["schema"])
+    $stmt->name = strval($qn["name"])
+    ($this->matchOp("=")) ? {
+        $stmt->pragmaHasValue = true
+        $stmt->pragmaValue = $this->parsePragmaValue()
+    }
+    : ($this->matchPunct("(")) ? {
+        $stmt->pragmaHasValue = true
+        $stmt->pragmaIsCall = true
+        $stmt->pragmaValue = $this->parsePragmaValue()
+        $this->expectPunct(")")
+    }
+    return $stmt
+}
+
+private func parsePragmaValue() : JossSQLExpr {
+    ($this->matchOp("-")) ? {
+        JossSQLExpr $n = $this->parsePragmaNumber()
+        JossSQLExpr $u = new JossSQLExpr()
+        $u->kind = "UNARY"
+        $u->op = "-"
+        $u->left = $n
+        return $u
+    }
+    ($this->matchOp("+")) ? {
+        return $this->parsePragmaNumber()
+    }
+    JossSQLToken $t = $this->current()
+    ($t->kind == "INT" || $t->kind == "FLOAT") ? {
+        return $this->parsePragmaNumber()
+    }
+    ($t->kind == "STRING" || $t->kind == "IDENT" || $t->kind == "QIDENT") ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "STRING"
+        $e->textVal = $t->text
+        return $e
+    }
+    throw "SQLite: invalid PRAGMA value '" . $t->text . "'"
+}
+
+private func parsePragmaNumber() : JossSQLExpr {
+    JossSQLToken $t = $this->current()
+    guard ($t->kind == "INT" || $t->kind == "FLOAT") : {
+        throw "SQLite: expected numeric PRAGMA value, got '" . $t->text . "'"
+    }
+    $this->advance()
+    return self::makeNumberExpr($t)
+}
+
+// Expressions: precedence follows SQLite parse.y.
+private func parseExpr() : JossSQLExpr {
+    return $this->parseOr()
+}
+
+private func parseOr() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseAnd()
+    while ($this->matchKw("or")) {
+        JossSQLExpr $node = new JossSQLExpr()
+        $node->kind = "BINARY"
+        $node->op = "OR"
+        $node->left = $left
+        $node->right = $this->parseAnd()
+        $left = $node
+    }
+    return $left
+}
+
+private func parseAnd() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseNot()
+    while ($this->matchKw("and")) {
+        JossSQLExpr $node = new JossSQLExpr()
+        $node->kind = "BINARY"
+        $node->op = "AND"
+        $node->left = $left
+        $node->right = $this->parseNot()
+        $left = $node
+    }
+    return $left
+}
+
+private func parseNot() : JossSQLExpr {
+    ($this->matchKw("not")) ? {
+        ($this->matchKw("exists")) ? {
+            return $this->parseExistsExpr(true)
+        }
+        JossSQLExpr $node = new JossSQLExpr()
+        $node->kind = "UNARY"
+        $node->op = "NOT"
+        $node->left = $this->parseNot()
+        return $node
+    }
+    return $this->parseComparison()
+}
+
+private func parseComparison() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseRelational()
+    while (true) {
+        ($this->matchOp("=") || $this->matchOp("==")) ? {
+            $left = self::makeBinary("=", $left, $this->parseRelational())
+            continue
+        }
+        ($this->matchOp("!=") || $this->matchOp("<>")) ? {
+            $left = self::makeBinary("!=", $left, $this->parseRelational())
+            continue
+        }
+        ($this->matchKw("is")) ? {
+            bool $neg = $this->matchKw("not")
+            ($this->matchKw("null")) ? {
+                JossSQLExpr $node = new JossSQLExpr()
+                $node->kind = $neg ? "IS_NOT_NULL" : "IS_NULL"
+                $node->left = $left
+                $left = $node
+                continue
+            }
+            ($this->matchKw("distinct")) ? {
+                $this->expectKw("from")
+                $left = self::makeBinary($neg ? "IS" : "IS NOT", $left, $this->parseRelational())
+                continue
+            }
+            $left = self::makeBinary($neg ? "IS NOT" : "IS", $left, $this->parseRelational())
+            continue
+        }
+        ($this->isKw("not") && ($this->isKwAt(1, "in") || $this->isKwAt(1, "between") || $this->isKwAt(1, "like"))) ? {
+            $this->advance()
+            $left = $this->parseSpecialPredicate($left, true)
+            continue
+        }
+        ($this->isKw("in") || $this->isKw("between") || $this->isKw("like")) ? {
+            $left = $this->parseSpecialPredicate($left, false)
+            continue
+        }
+        break
+    }
+    return $left
+}
+
+private func parseSpecialPredicate(JossSQLExpr $left, bool $neg) : JossSQLExpr {
+    ($this->matchKw("in")) ? {
+        JossSQLExpr $node = new JossSQLExpr()
+        $node->kind = $neg ? "NOT_IN" : "IN"
+        $node->left = $left
+        $this->expectPunct("(")
+        ($this->isKw("select") || $this->isKw("with") || $this->isKw("values")) ? {
+            bool $hasSubCte = false
+            bool $subRec = false
+            array<JossSQLCTEDef>$subCtes = []
+            ($this->matchKw("with")) ? {
+                $hasSubCte = true
+                $subRec = $this->matchKw("recursive")
+                $subCtes = $this->parseCTEList()
+            }
+            JossSQLStmt $sub = $this->parseCompoundSelect()
+            ($hasSubCte) ? {
+                $sub->hasRecursiveCte = $subRec
+                $sub->ctes = $subCtes
+            }
+            $node->subquery = $sub
+        }
+        : (!$this->isPunct(")")) ? {
+            while (true) {
+                $node->args[] = $this->parseExpr()
+                (!$this->matchPunct(",")) ? {
+                    break
+                }
+            }
+        }
+        $this->expectPunct(")")
+        return $node
+    }
+    ($this->matchKw("between")) ? {
+        JossSQLExpr $low = $this->parseRelational()
+        $this->expectKw("and")
+        JossSQLExpr $high = $this->parseRelational()
+        JossSQLExpr $node = new JossSQLExpr()
+        $node->kind = $neg ? "NOT_BETWEEN" : "BETWEEN"
+        $node->left = $left
+        $node->args = [$low, $high]
+        return $node
+    }
+    $this->expectKw("like")
+    JossSQLExpr $node = new JossSQLExpr()
+    $node->kind = $neg ? "NOT_LIKE" : "LIKE"
+    $node->left = $left
+    $node->right = $this->parseRelational()
+    ($this->matchKw("escape")) ? {
+        $node->escapeExpr = $this->parseRelational()
+    }
+    return $node
+}
+
+private func parseRelational() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseBitwise()
+    while (true) {
+        ($this->matchOp("<")) ? {
+            $left = self::makeBinary("<", $left, $this->parseBitwise())
+        }
+        : ($this->matchOp("<=")) ? {
+            $left = self::makeBinary("<=", $left, $this->parseBitwise())
+        }
+        : ($this->matchOp(">")) ? {
+            $left = self::makeBinary(">", $left, $this->parseBitwise())
+        }
+        : ($this->matchOp(">=")) ? {
+            $left = self::makeBinary(">=", $left, $this->parseBitwise())
+        } : {
+            break
+        }
+    }
+    return $left
+}
+
+private func parseBitwise() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseAdditive()
+    while (true) {
+        ($this->matchOp("&")) ? {
+            $left = self::makeBinary("&", $left, $this->parseAdditive())
+        }
+        : ($this->matchOp("|")) ? {
+            $left = self::makeBinary("|", $left, $this->parseAdditive())
+        }
+        : ($this->matchOp("<<")) ? {
+            $left = self::makeBinary("<<", $left, $this->parseAdditive())
+        }
+        : ($this->matchOp(">>")) ? {
+            $left = self::makeBinary(">>", $left, $this->parseAdditive())
+        } : {
+            break
+        }
+    }
+    return $left
+}
+
+private func parseAdditive() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseMultiplicative()
+    while (true) {
+        ($this->matchOp("+")) ? {
+            $left = self::makeBinary("+", $left, $this->parseMultiplicative())
+        }
+        : ($this->matchOp("-")) ? {
+            $left = self::makeBinary("-", $left, $this->parseMultiplicative())
+        } : {
+            break
+        }
+    }
+    return $left
+}
+
+private func parseMultiplicative() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseConcat()
+    while (true) {
+        ($this->matchOp("*")) ? {
+            $left = self::makeBinary("*", $left, $this->parseConcat())
+        }
+        : ($this->matchOp("/")) ? {
+            $left = self::makeBinary("/", $left, $this->parseConcat())
+        }
+        : ($this->matchOp("%")) ? {
+            $left = self::makeBinary("%", $left, $this->parseConcat())
+        } : {
+            break
+        }
+    }
+    return $left
+}
+
+private func parseConcat() : JossSQLExpr {
+    JossSQLExpr $left = $this->parseUnary()
+    while ($this->matchOp("||")) {
+        $left = self::makeBinary("||", $left, $this->parseUnary())
+    }
+    return $left
+}
+
+private func parseUnary() : JossSQLExpr {
+    ($this->matchOp("-")) ? {
+        JossSQLExpr $u = new JossSQLExpr()
+        $u->kind = "UNARY"
+        $u->op = "-"
+        $u->left = $this->parseUnary()
+        return $u
+    }
+    ($this->matchOp("+")) ? {
+        JossSQLExpr $u = new JossSQLExpr()
+        $u->kind = "UNARY"
+        $u->op = "+"
+        $u->left = $this->parseUnary()
+        return $u
+    }
+    ($this->matchOp("~")) ? {
+        JossSQLExpr $u = new JossSQLExpr()
+        $u->kind = "UNARY"
+        $u->op = "~"
+        $u->left = $this->parseUnary()
+        return $u
+    }
+    return $this->parsePostfix()
+}
+
+private func parsePostfix() : JossSQLExpr {
+    JossSQLExpr $expr = $this->parsePrimary()
+    while ($this->matchKw("collate")) {
+        JossSQLExpr $col = new JossSQLExpr()
+        $col->kind = "COLLATE"
+        $col->left = $expr
+        $col->collate = __joss_utf8_upper($this->expectIdent("collation name"))
+        $expr = $col
+    }
+    return $expr
+}
+
+private func parseExistsExpr(bool $neg) : JossSQLExpr {
+    $this->expectPunct("(")
+    bool $hasSubCte = false
+    bool $subRec = false
+    array<JossSQLCTEDef>$subCtes = []
+    ($this->matchKw("with")) ? {
+        $hasSubCte = true
+        $subRec = $this->matchKw("recursive")
+        $subCtes = $this->parseCTEList()
+    }
+    JossSQLStmt $sub = $this->parseCompoundSelect()
+    ($hasSubCte) ? {
+        $sub->hasRecursiveCte = $subRec
+        $sub->ctes = $subCtes
+    }
+    $this->expectPunct(")")
+    JossSQLExpr $node = new JossSQLExpr()
+    $node->kind = $neg ? "NOT_EXISTS" : "EXISTS"
+    $node->subquery = $sub
+    return $node
+}
+
+private func parsePrimary() : JossSQLExpr {
+    JossSQLToken $t = $this->current()
+    ($this->matchKw("null")) ? {
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "NULL"
+        return $e
+    }
+    ($this->matchKw("true")) ? {
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "BOOL"
+        $e->boolVal = true
+        $e->intVal = 1
+        return $e
+    }
+    ($this->matchKw("false")) ? {
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "BOOL"
+        $e->boolVal = false
+        $e->intVal = 0
+        return $e
+    }
+    ($this->isKw("current_timestamp") && !($this->peek(1)->kind == "PUNCT" && $this->peek(1)->text == "(")) ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "CURRENT_TIMESTAMP"
+        return $e
+    }
+    ($this->isKw("current_date") && !($this->peek(1)->kind == "PUNCT" && $this->peek(1)->text == "(")) ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "CURRENT_DATE"
+        return $e
+    }
+    ($this->isKw("current_time") && !($this->peek(1)->kind == "PUNCT" && $this->peek(1)->text == "(")) ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "CURRENT_TIME"
+        return $e
+    }
+    ($t->kind == "INT" || $t->kind == "FLOAT") ? {
+        $this->advance()
+        return self::makeNumberExpr($t)
+    }
+    ($t->kind == "STRING") ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "STRING"
+        $e->textVal = $t->text
+        return $e
+    }
+    ($t->kind == "BLOB") ? {
+        $this->advance()
+        JossSQLExpr $e = new JossSQLExpr()
+        $e->kind = "BLOB"
+        $e->textVal = $t->text
+        return $e
+    }
+    ($t->kind == "PARAM") ? {
+        $this->advance()
+        return $this->makeParamExpr($t->text)
+    }
+    ($this->matchKw("exists")) ? {
+        return $this->parseExistsExpr(false)
+    }
+    ($this->matchKw("case")) ? {
+        return $this->parseCaseExpr()
+    }
+    ($this->matchKw("cast")) ? {
+        return $this->parseCastExpr()
+    }
+    ($this->matchPunct("(")) ? {
+        ($this->isKw("select") || $this->isKw("with") || $this->isKw("values")) ? {
+            bool $hasSubCte = false
+            bool $subRec = false
+            array<JossSQLCTEDef>$subCtes = []
+            ($this->matchKw("with")) ? {
+                $hasSubCte = true
+                $subRec = $this->matchKw("recursive")
+                $subCtes = $this->parseCTEList()
+            }
+            JossSQLStmt $sub = $this->parseCompoundSelect()
+            ($hasSubCte) ? {
+                $sub->hasRecursiveCte = $subRec
+                $sub->ctes = $subCtes
+            }
+            $this->expectPunct(")")
+            JossSQLExpr $e = new JossSQLExpr()
+            $e->kind = "SUBQUERY"
+            $e->subquery = $sub
+            return $e
+        }
+        JossSQLExpr $inner = $this->parseExpr()
+        $this->expectPunct(")")
+        return $inner
+    }
+    ($this->matchOp("*")) ? {
+        JossSQLExpr $star = new JossSQLExpr()
+        $star->kind = "STAR"
+        return $star
+    }
+    (self::isIdentLike($t)) ? {
+        $this->advance()
+        // Function call: name(...)
+        ($this->matchPunct("(")) ? {
+            return $this->parseFunctionCall($t->text)
+        }
+        // Column reference: name | table.col | schema.table.col
+        ($this->matchPunct(".")) ? {
+            ($this->matchOp("*")) ? {
+                JossSQLExpr $ts = new JossSQLExpr()
+                $ts->kind = "STAR"
+                $ts->table = $t->text
+                return $ts
+            }
+            string $second = $this->expectIdent("column or table name")
+            ($this->matchPunct(".")) ? {
+                JossSQLExpr $c3 = new JossSQLExpr()
+                $c3->kind = "COLUMN"
+                $c3->schema = $t->text
+                $c3->table = $second
+                $c3->name = $this->expectIdent("column name")
+                return $c3
+            }
+            JossSQLExpr $c2 = new JossSQLExpr()
+            $c2->kind = "COLUMN"
+            $c2->table = $t->text
+            $c2->name = $second
+            return $c2
+        }
+        JossSQLExpr $col = new JossSQLExpr()
+        $col->kind = "COLUMN"
+        $col->name = $t->text
+        return $col
+    }
+    throw "SQLite: unexpected token '" . $t->text . "' in expression at position " . strval($t->pos)
+}
+
+private func parseFunctionCall(string $name) : JossSQLExpr {
+    JossSQLExpr $call = new JossSQLExpr()
+    $call->kind = "CALL"
+    $call->name = $name
+    ($this->matchPunct(")")) ? {
+        return $call
+    }
+    ($this->matchOp("*")) ? {
+        $call->star = true
+        $this->expectPunct(")")
+        return $call
+    }
+    ($this->matchKw("distinct")) ? {
+        $call->distinct = true
+    }
+    while (true) {
+        $call->args[] = $this->parseExpr()
+        (!$this->matchPunct(",")) ? {
+            break
+        }
+    }
+    $this->expectPunct(")")
+    return $call
+}
+
+private func parseCaseExpr() : JossSQLExpr {
+    JossSQLExpr $node = new JossSQLExpr()
+    $node->kind = "CASE"
+    (!$this->isKw("when")) ? {
+        $node->left = $this->parseExpr()
+    }
+    while ($this->matchKw("when")) {
+        $node->whenExprs[] = $this->parseExpr()
+        $this->expectKw("then")
+        $node->thenExprs[] = $this->parseExpr()
+    }
+    guard (count($node->whenExprs)>0) : {
+        throw "SQLite: CASE expression requires at least one WHEN branch"
+    }
+    ($this->matchKw("else")) ? {
+        $node->elseExpr = $this->parseExpr()
+    }
+    $this->expectKw("end")
+    return $node
+}
+
+private func parseCastExpr() : JossSQLExpr {
+    $this->expectPunct("(")
+    JossSQLExpr $expr = $this->parseExpr()
+    $this->expectKw("as")
+    int $typeStart = $this->current()->pos
+    int $depth = 0
+    while (!$this->isEOF()) {
+        ($depth == 0 && $this->isPunct(")")) ? {
+            break
+        }
+        ($this->isPunct("(")) ? {
+            $depth++
+        }
+        : ($this->isPunct(")")) ? {
+            $depth--
+        }
+        $this->advance()
+    }
+    int $typeEnd = $this->current()->pos
+    $this->expectPunct(")")
+    string $typeName = trim(JossSQLLexer::sliceRaw($this->sql, $typeStart, $typeEnd))
+    guard ($typeName != "") : {
+        throw "SQLite: CAST requires a target type name"
+    }
+    JossSQLExpr $node = new JossSQLExpr()
+    $node->kind = "CAST"
+    $node->left = $expr
+    $node->typeName = $typeName
+    return $node
+}
+
+private func makeParamExpr(string $text) : JossSQLExpr {
+    JossSQLExpr $e = new JossSQLExpr()
+    $e->kind = "PARAM"
+    $e->textVal = $text
+    ($text == "?") ? {
+        $e->paramIndex = $this->nextParamIndex
+        $this->nextParamIndex = $this->nextParamIndex + 1
+        return $e
+    }
+    (str_starts_with($text, "?")) ? {
+        int $num = intval(substr($text, 1, strlen($text) - 1))
+        guard ($num >= 1) : {
+            throw "SQLite: parameter index must be >= 1 in '" . $text . "'"
+        }
+        $e->paramIndex = $num - 1
+        ($num>$this->nextParamIndex) ? {
+            $this->nextParamIndex = $num
+        }
+        return $e
+    }
+    (array_key_exists($text, $this->namedParams)) ? {
+        $e->paramIndex = $this->namedParams[$text]
+        return $e
+    }
+    int $idx = $this->nextParamIndex
+    $this->namedParams[$text] = $idx
+    $this->nextParamIndex = $this->nextParamIndex + 1
+    $e->paramIndex = $idx
+    return $e
+}
+
+private static func makeBinary(string $op, JossSQLExpr $left, JossSQLExpr $right) : JossSQLExpr {
+    JossSQLExpr $node = new JossSQLExpr()
+    $node->kind = "BINARY"
+    $node->op = $op
+    $node->left = $left
+    $node->right = $right
+    return $node
+}
+
+private static func makeNumberExpr(JossSQLToken $t) : JossSQLExpr {
+    JossSQLExpr $e = new JossSQLExpr()
+    ($t->kind == "FLOAT") ? {
+        $e->kind = "FLOAT"
+        $e->floatVal = __joss_parse_float($t->text)
+        $e->rawText = $t->text
+        return $e
+    }
+    JossSQLiteValue|null $parsed = JossSQLiteValue::parseStrictNumber($t->text)
+    ($parsed != null) ? {
+        ($parsed->kind == 1) ? {
+            $e->kind = "INT"
+            $e->intVal = $parsed->intVal
+            $e->rawText = $t->text
+            return $e
+        }
+    }
+    $e->kind = "FLOAT"
+    $e->floatVal = __joss_parse_float($t->text)
+    $e->rawText = $t->text
+    return $e
+}
+}

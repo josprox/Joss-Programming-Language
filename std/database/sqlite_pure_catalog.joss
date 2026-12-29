@@ -1,0 +1,1680 @@
+// Pure-Joss SQLite3 catalog, in-memory snapshot model, and disk image loader/writer.
+// Zero unsafe, zero extern. Reuses Phase 3A B-tree, WAL, rollback journal, schema reader,
+// record writer, image writer, value, and SQL parser modules.
+public record JossPureSQLiteRow(int $rowid, array<JossSQLiteValue> $values)
+
+public class JossPureSQLiteTable {
+    public string $name = ""
+    public string $sql = ""
+    public JossSQLiteTableDef $def = new JossSQLiteTableDef()
+    public array<JossPureSQLiteRow> $rows = []
+    public int $nextRowid = 1
+    public bool $isSequence = false
+    public bool $isTemp = false
+
+    public func columnCount(): int {
+        return count($this->def->columns)
+    }
+
+    public func findColumnIndex(string $name): int {
+        string $key = __joss_utf8_lower($name)
+        array<JossSQLiteColumn> $cols = $this->def->columns
+        int $i = 0
+        while ($i < count($cols)) {
+            (__joss_utf8_lower($cols[$i]->name) == $key) ? {
+                return $i
+            }
+            $i++
+        }
+        return - 1
+    }
+
+    public func isRowidColumnName(string $name) : bool {
+        ($this->def->withoutRowid) ? {
+            return false
+        }
+        string $key = __joss_utf8_lower($name)
+        return $key == "rowid" || $key == "_rowid_" || $key == "oid"
+    }
+
+    public func findRowIndexByRowid(int $rowid) : int {
+        int $i = 0
+        while ($i < count($this->rows)) {
+            ($this->rows[$i]->rowid == $rowid) ? {
+                return $i
+            }
+            $i++
+        }
+        return - 1
+    }
+
+    public func clone() : JossPureSQLiteTable {
+        JossPureSQLiteTable $copy = new JossPureSQLiteTable()
+        $copy->name = $this->name
+        $copy->sql = $this->sql
+        $copy->def = JossPureSQLiteCatalog::cloneTableDef($this->def)
+        $copy->nextRowid = $this->nextRowid
+        $copy->isSequence = $this->isSequence
+        $copy->isTemp = $this->isTemp
+        array<JossPureSQLiteRow> $newRows = []
+        foreach ($this->rows as $row) {
+            $newRows[] = new JossPureSQLiteRow($row->rowid, $row->values)
+        }
+        $copy->rows = $newRows
+        return $copy
+    }
+}
+
+public class JossPureSQLiteIndex {
+    public string $name = ""
+    public string $tblName = ""
+    public string|null $sql = null
+    public bool $unique = false
+    public array<string> $columns = []
+    public array<JossSQLExpr|null> $exprs = []
+    public array<string> $collates = []
+    public array<bool> $descs = []
+    public bool $isAuto = false
+    public JossSQLExpr|null $whereExpr = null
+
+    public func clone(): JossPureSQLiteIndex {
+        JossPureSQLiteIndex $copy = new JossPureSQLiteIndex()
+        $copy->name = $this->name
+        $copy->tblName = $this->tblName
+        $copy->sql = $this->sql
+        $copy->unique = $this->unique
+        array<string> $cols = []
+        foreach ($this->columns as $c) {
+            $cols[] = $c
+        }
+        $copy->columns = $cols
+        array<JossSQLExpr|null> $ex = []
+        foreach ($this->exprs as $e) {
+            $ex[] = $e
+        }
+        $copy->exprs = $ex
+        array<string> $colls = []
+        foreach ($this->collates as $cl) {
+            $colls[] = $cl
+        }
+        $copy->collates = $colls
+        array<bool> $ds = []
+        foreach ($this->descs as $d) {
+            $ds[] = $d
+        }
+        $copy->descs = $ds
+        $copy->isAuto = $this->isAuto
+        $copy->whereExpr = $this->whereExpr
+        return $copy
+    }
+}
+
+public class JossPureSQLiteView {
+    public string $name = ""
+    public string $sql = ""
+    public array<string> $columns = []
+    public bool $isTemp = false
+
+    public func clone(): JossPureSQLiteView {
+        JossPureSQLiteView $copy = new JossPureSQLiteView()
+        $copy->name = $this->name
+        $copy->sql = $this->sql
+        array<string> $cols = []
+        foreach ($this->columns as $c) {
+            $cols[] = $c
+        }
+        $copy->columns = $cols
+        $copy->isTemp = $this->isTemp
+        return $copy
+    }
+}
+
+public class JossPureSQLiteTrigger {
+    public string $name = ""
+    public string $tblName = ""
+    public string $sql = ""
+    public string $timing = ""
+    public string $event = ""
+    public array<string> $updateCols = []
+    public JossSQLExpr|null $whenExpr = null
+    public string $bodySql = ""
+    public bool $isTemp = false
+
+    public func clone(): JossPureSQLiteTrigger {
+        JossPureSQLiteTrigger $copy = new JossPureSQLiteTrigger()
+        $copy->name = $this->name
+        $copy->tblName = $this->tblName
+        $copy->sql = $this->sql
+        $copy->timing = $this->timing
+        $copy->event = $this->event
+        array<string> $uc = []
+        foreach ($this->updateCols as $c) {
+            $uc[] = $c
+        }
+        $copy->updateCols = $uc
+        $copy->whenExpr = $this->whenExpr
+        $copy->bodySql = $this->bodySql
+        $copy->isTemp = $this->isTemp
+        return $copy
+    }
+}
+
+public class JossPureSQLiteDatabase {
+    public array<JossPureSQLiteTable> $tables = []
+    public map<string, int> $tableMap = {
+}
+public array<JossPureSQLiteIndex> $indexes = []
+public map<string, int> $indexMap = {
+}
+public array<JossPureSQLiteView> $views = []
+public map<string, int> $viewMap = {
+}
+public array<JossPureSQLiteTrigger> $triggers = []
+public map<string, int> $triggerMap = {
+}
+public map<string, int> $sequences = {
+}
+public int $pageSize = 4096
+public int $changeCounter = 0
+public int $schemaCookie = 0
+public JossBytes|null $rawDiskImage = null
+public bool $walConsolidated = false
+public bool $isNew = true
+
+public func rebuildMaps(): void {
+    map<string, int> $tm = {
+}
+int $i = 0
+while ($i < count($this->tables)) {
+    $tm[__joss_utf8_lower($this->tables[$i]->name)] = $i
+    $i++
+}
+$this->tableMap = $tm
+
+map<string, int> $im = {
+}
+$i = 0
+while ($i < count($this->indexes)) {
+    $im[__joss_utf8_lower($this->indexes[$i]->name)] = $i
+    $i++
+}
+$this->indexMap = $im
+
+map<string, int> $vm = {
+}
+$i = 0
+while ($i < count($this->views)) {
+    $vm[__joss_utf8_lower($this->views[$i]->name)] = $i
+    $i++
+}
+$this->viewMap = $vm
+
+map<string, int> $trm = {
+}
+$i = 0
+while ($i < count($this->triggers)) {
+    $trm[__joss_utf8_lower($this->triggers[$i]->name)] = $i
+    $i++
+}
+$this->triggerMap = $trm
+}
+
+public func getTable(string $name): JossPureSQLiteTable|null {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->tableMap)) : {
+        return null
+    }
+    return $this->tables[intval($this->tableMap[$key])]
+}
+
+public func addTable(JossPureSQLiteTable $tbl): void {
+    string $key = __joss_utf8_lower($tbl->name)
+    (array_key_exists($key, $this->tableMap)) ? {
+        $this->tables[intval($this->tableMap[$key])] = $tbl
+        return
+    }
+    $this->tableMap[$key] = count($this->tables)
+    $this->tables[] = $tbl
+}
+
+public func removeTable(string $name) : bool {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->tableMap)) : {
+        return false
+    }
+    int $dropIdx = intval($this->tableMap[$key])
+    array<JossPureSQLiteTable> $next = []
+    int $i = 0
+    while ($i < count($this->tables)) {
+        ($i != $dropIdx) ? {
+            $next[] = $this->tables[$i]
+        }
+        $i++
+    }
+    $this->tables = $next
+    $this->rebuildMaps()
+    return true
+}
+
+public func getIndex(string $name) : JossPureSQLiteIndex|null {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->indexMap)) : {
+        return null
+    }
+    return $this->indexes[intval($this->indexMap[$key])]
+}
+
+public func addIndex(JossPureSQLiteIndex $idx): void {
+    string $key = __joss_utf8_lower($idx->name)
+    (array_key_exists($key, $this->indexMap)) ? {
+        $this->indexes[intval($this->indexMap[$key])] = $idx
+        return
+    }
+    $this->indexMap[$key] = count($this->indexes)
+    $this->indexes[] = $idx
+}
+
+public func removeIndex(string $name) : bool {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->indexMap)) : {
+        return false
+    }
+    int $dropIdx = intval($this->indexMap[$key])
+    array<JossPureSQLiteIndex> $next = []
+    int $i = 0
+    while ($i < count($this->indexes)) {
+        ($i != $dropIdx) ? {
+            $next[] = $this->indexes[$i]
+        }
+        $i++
+    }
+    $this->indexes = $next
+    $this->rebuildMaps()
+    return true
+}
+
+public func removeIndexesForTable(string $tblName) : void {
+    string $key = __joss_utf8_lower($tblName)
+    array<JossPureSQLiteIndex> $next = []
+    foreach ($this->indexes as $idx) {
+        (__joss_utf8_lower($idx->tblName) != $key) ? {
+            $next[] = $idx
+        }
+    }
+    $this->indexes = $next
+    $this->rebuildMaps()
+}
+
+public func getView(string $name) : JossPureSQLiteView|null {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->viewMap)) : {
+        return null
+    }
+    return $this->views[intval($this->viewMap[$key])]
+}
+
+public func addView(JossPureSQLiteView $view): void {
+    string $key = __joss_utf8_lower($view->name)
+    (array_key_exists($key, $this->viewMap)) ? {
+        $this->views[intval($this->viewMap[$key])] = $view
+        return
+    }
+    $this->viewMap[$key] = count($this->views)
+    $this->views[] = $view
+}
+
+public func removeView(string $name) : bool {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->viewMap)) : {
+        return false
+    }
+    int $dropIdx = intval($this->viewMap[$key])
+    array<JossPureSQLiteView> $next = []
+    int $i = 0
+    while ($i < count($this->views)) {
+        ($i != $dropIdx) ? {
+            $next[] = $this->views[$i]
+        }
+        $i++
+    }
+    $this->views = $next
+    $this->rebuildMaps()
+    return true
+}
+
+public func getTrigger(string $name) : JossPureSQLiteTrigger|null {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->triggerMap)) : {
+        return null
+    }
+    return $this->triggers[intval($this->triggerMap[$key])]
+}
+
+public func addTrigger(JossPureSQLiteTrigger $tr): void {
+    string $key = __joss_utf8_lower($tr->name)
+    (array_key_exists($key, $this->triggerMap)) ? {
+        $this->triggers[intval($this->triggerMap[$key])] = $tr
+        return
+    }
+    $this->triggerMap[$key] = count($this->triggers)
+    $this->triggers[] = $tr
+}
+
+public func removeTrigger(string $name) : bool {
+    string $key = __joss_utf8_lower($name)
+    guard (array_key_exists($key, $this->triggerMap)) : {
+        return false
+    }
+    int $dropIdx = intval($this->triggerMap[$key])
+    array<JossPureSQLiteTrigger> $next = []
+    int $i = 0
+    while ($i < count($this->triggers)) {
+        ($i != $dropIdx) ? {
+            $next[] = $this->triggers[$i]
+        }
+        $i++
+    }
+    $this->triggers = $next
+    $this->rebuildMaps()
+    return true
+}
+
+public func removeTriggersForTable(string $tblName) : void {
+    string $key = __joss_utf8_lower($tblName)
+    array<JossPureSQLiteTrigger> $next = []
+    foreach ($this->triggers as $tr) {
+        (__joss_utf8_lower($tr->tblName) != $key) ? {
+            $next[] = $tr
+        }
+    }
+    $this->triggers = $next
+    $this->rebuildMaps()
+}
+
+public func getSequence(string $tblName) : int {
+    string $key = __joss_utf8_lower($tblName)
+    foreach ($this->sequences as $name => $seq) {
+        (__joss_utf8_lower(strval($name)) == $key) ? {
+            return intval($seq)
+        }
+    }
+    return 0
+}
+
+public func hasSequence(string $tblName) : bool {
+    string $key = __joss_utf8_lower($tblName)
+    foreach ($this->sequences as $name => $seq) {
+        (__joss_utf8_lower(strval($name)) == $key) ? {
+            return true
+        }
+    }
+    return false
+}
+
+public func setSequence(string $tblName, int $val) : void {
+    string $key = __joss_utf8_lower($tblName)
+    string $existingName = ""
+    foreach ($this->sequences as $name => $seq) {
+        (__joss_utf8_lower(strval($name)) == $key) ? {
+            $existingName = strval($name)
+            break
+        }
+    }
+    ($existingName != "") ? {
+        $this->sequences[$existingName] = $val
+    } : {
+        $this->sequences[$tblName] = $val
+    }
+    $this->syncSequenceTable()
+}
+
+public func removeSequence(string $tblName) : void {
+    string $key = __joss_utf8_lower($tblName)
+    map<string, int> $next = {
+}
+foreach ($this->sequences as $name => $seq) {
+    (__joss_utf8_lower(strval($name)) != $key) ? {
+        $next[strval($name)] = intval($seq)
+    }
+}
+$this->sequences = $next
+$this->syncSequenceTable()
+}
+
+public func renameSequence(string $oldName, string $newName) : void {
+    string $key = __joss_utf8_lower($oldName)
+    bool $found = false
+    int $val = 0
+    map<string, int> $next = {
+}
+foreach ($this->sequences as $name => $seq) {
+    (__joss_utf8_lower(strval($name)) == $key) ? {
+        $found = true
+        $val = intval($seq)
+    } : {
+        $next[strval($name)] = intval($seq)
+    }
+}
+($found) ? {
+    $next[$newName] = $val
+    $this->sequences = $next
+    $this->syncSequenceTable()
+}
+}
+
+public func ensureSequenceTable() : JossPureSQLiteTable {
+    JossPureSQLiteTable|null $existing = $this->getTable("sqlite_sequence")
+    ($existing != null) ? {
+        $existing->isSequence = true
+        return $existing
+    }
+    string $seqSql = "CREATE TABLE sqlite_sequence(name,seq)"
+    JossPureSQLiteTable $seqTbl = new JossPureSQLiteTable()
+    $seqTbl->name = "sqlite_sequence"
+    $seqTbl->sql = $seqSql
+    $seqTbl->def = JossSQLiteSchemaReader::parseDetailed($seqSql)
+    $seqTbl->isSequence = true
+    $this->addTable($seqTbl)
+    return $seqTbl
+}
+
+public func syncSequenceTable() : void {
+    (count($this->sequences) == 0) ? {
+        JossPureSQLiteTable|null $existing = $this->getTable("sqlite_sequence")
+        ($existing != null) ? {
+            $existing->rows = []
+            $existing->nextRowid = 1
+        }
+        return
+    }
+    JossPureSQLiteTable $seqTbl = $this->ensureSequenceTable()
+    array<JossPureSQLiteRow> $rows = []
+    int $rid = 1
+    foreach ($this->sequences as $name => $seq) {
+        $rows[] = new JossPureSQLiteRow($rid, [
+        JossSQLiteValue::textVal(strval($name)),
+        JossSQLiteValue::intVal(intval($seq))
+        ])
+        $rid++
+    }
+    $seqTbl->rows = $rows
+    $seqTbl->nextRowid = $rid
+}
+
+public func syncSequencesFromTable() : void {
+    JossPureSQLiteTable|null $seqTbl = $this->getTable("sqlite_sequence")
+    guard ($seqTbl != null) : {
+        return
+    }
+    map<string, int> $next = {
+}
+foreach ($seqTbl->rows as $row) {
+    (count($row->values) >= 2 && !$row->values[0]->isNull()) ? {
+        string $name = $row->values[0]->toText()
+        int $seq = $row->values[1]->toInt()
+        $next[$name] = $seq
+    }
+}
+$this->sequences = $next
+}
+
+public func tableTriggers(string $tblName, string $timing, string $event) : array<JossPureSQLiteTrigger> {
+    string $tKey = __joss_utf8_lower($tblName)
+    string $tmKey = __joss_utf8_upper($timing)
+    string $evKey = __joss_utf8_upper($event)
+    array<JossPureSQLiteTrigger> $matched = []
+    foreach ($this->triggers as $tr) {
+        (__joss_utf8_lower($tr->tblName) == $tKey && __joss_utf8_upper($tr->timing) == $tmKey && __joss_utf8_upper($tr->event) == $evKey) ? {
+            $matched[] = $tr
+        }
+    }
+    return $matched
+}
+
+public func clone() : JossPureSQLiteDatabase {
+    JossPureSQLiteDatabase $copy = new JossPureSQLiteDatabase()
+    foreach ($this->tables as $tbl) {
+        $copy->tables[] = $tbl->clone()
+    }
+    foreach ($this->indexes as $idx) {
+        $copy->indexes[] = $idx->clone()
+    }
+    foreach ($this->views as $v) {
+        $copy->views[] = $v->clone()
+    }
+    foreach ($this->triggers as $tr) {
+        $copy->triggers[] = $tr->clone()
+    }
+    map<string, int> $seqs = {
+}
+foreach ($this->sequences as $name => $seq) {
+    $seqs[strval($name)] = intval($seq)
+}
+$copy->sequences = $seqs
+$copy->pageSize = $this->pageSize
+$copy->changeCounter = $this->changeCounter
+$copy->schemaCookie = $this->schemaCookie
+$copy->rawDiskImage = $this->rawDiskImage
+$copy->walConsolidated = $this->walConsolidated
+$copy->isNew = $this->isNew
+$copy->rebuildMaps()
+return $copy
+}
+}
+
+public class JossPureSQLiteCatalog {
+    public static func emptyDatabase(): JossPureSQLiteDatabase {
+        JossPureSQLiteDatabase $db = new JossPureSQLiteDatabase()
+        $db->pageSize = 4096
+        $db->changeCounter = 0
+        $db->schemaCookie = 0
+        $db->rawDiskImage = null
+        $db->walConsolidated = false
+        $db->isNew = true
+        return $db
+    }
+
+    public static func cloneColumn(JossSQLiteColumn $col): JossSQLiteColumn {
+        JossSQLiteColumn $c = new JossSQLiteColumn()
+        $c->name = $col->name
+        $c->declaredType = $col->declaredType
+        $c->affinity = $col->affinity
+        $c->primaryKey = $col->primaryKey
+        $c->primaryKeyPos = $col->primaryKeyPos
+        $c->rowidAlias = $col->rowidAlias
+        $c->notNull = $col->notNull
+        $c->unique = $col->unique
+        $c->autoincrement = $col->autoincrement
+        $c->virtual = $col->virtual
+        $c->strictAny = $col->strictAny
+        $c->hidden = $col->hidden
+        $c->defaultSql = $col->defaultSql
+        $c->hasDefault = $col->hasDefault
+        $c->defaultIsCurrentTimestamp = $col->defaultIsCurrentTimestamp
+        $c->defaultValue = $col->defaultValue
+        $c->defaultTokens = $col->defaultTokens
+        return $c
+    }
+
+    public static func cloneTableDef(JossSQLiteTableDef $def): JossSQLiteTableDef {
+        JossSQLiteTableDef $d = new JossSQLiteTableDef()
+        $d->name = $def->name
+        $d->withoutRowid = $def->withoutRowid
+        $d->strict = $def->strict
+        $d->rowidAliasIndex = $def->rowidAliasIndex
+        $d->rowidAlias = $def->rowidAlias
+        array<JossSQLiteColumn> $cols = []
+        foreach ($def->columns as $col) {
+            $cols[] = self::cloneColumn($col)
+        }
+        $d->columns = $cols
+        array<array<string >> $ugs = []
+        foreach ($def->uniqueGroups as $ug) {
+            array<string>$g = []
+            foreach ($ug as $name) {
+                $g[] = $name
+            }
+            $ugs[] = $g
+        }
+        $d->uniqueGroups = $ugs
+        array<string>$pks = []
+        foreach ($def->primaryKeyColumns as $pk) {
+            $pks[] = $pk
+        }
+        $d->primaryKeyColumns = $pks
+        array<JossSQLiteForeignKeyDef>$fks = []
+        foreach ($def->foreignKeys as $fk) {
+            $fks[] = new JossSQLiteForeignKeyDef($fk->id, $fk->name, $fk->columns, $fk->refTable, $fk->refColumns, $fk->onDelete, $fk->onUpdate)
+        }
+        $d->foreignKeys = $fks
+        return $d
+    }
+
+    public static func loadFromDisk(string $path, int $maxBytes = 67108864): JossPureSQLiteDatabase {
+        map $meta = JossSQLiteRollbackJournal::readHeaderMeta($path)
+        bool $exists = boolval($meta["exists"])
+        int $size = intval($meta["size"])
+        guard ($exists && $size>0) : {
+            return self::emptyDatabase()
+        }
+        bool $hasJournal = boolval($meta["hasJournal"])
+        ($hasJournal) ? {
+            int $jSize = self::fileSizeIfExists($path . "-journal")
+            ($jSize> 0) ? {
+                JossSQLiteRollbackJournal::recoverCopy($path, $maxBytes)
+            }
+        }
+        JossBytes $baseBytes = JossOS::readFileBytes($path, $maxBytes)
+        ($baseBytes->len() == 0) ? {
+            return self::emptyDatabase()
+        }
+        map $header = JossSQLiteFormat::parseHeader($baseBytes)
+        int $pageSize = intval($header["pageSize"])
+        int $writeVersion = intval($header["writeVersion"])
+        JossBytes $image = $baseBytes
+        bool $walConsolidated = false
+        string $walPath = $path . "-wal"
+        ($writeVersion == 2 && file_exists($walPath)) ? {
+            int $walSize = self::fileSizeIfExists($walPath)
+            ($walSize > 0) ? {
+                JossBytes $walBytes = JossOS::readFileBytes($walPath, $maxBytes)
+                $image = JossSQLiteWAL::apply($baseBytes, $walBytes, $maxBytes)
+                $walConsolidated = true
+            }
+        }
+
+        JossSQLitePages $pages = new JossSQLitePages($image)
+        JossPureSQLiteDatabase $db = new JossPureSQLiteDatabase()
+        $db->pageSize = $pageSize
+        $db->changeCounter = $image->readU32BE(24)
+        $db->schemaCookie = $image->readU32BE(40)
+        $db->rawDiskImage = $walConsolidated ? null : $baseBytes
+        $db->walConsolidated = $walConsolidated
+        $db->isNew = false
+
+        array<map> $schemaEntries = self::scanTableBTree($pages, 1)
+        map<string, int> $tableRoots = {
+    }
+    foreach ($schemaEntries as $entry) {
+        array<JossSQLiteValue> $vals = $entry["values"]
+        guard (count($vals) >= 5) : {
+            throw "SQLite: corrupt sqlite_schema row"
+        }
+        string $objType = __joss_utf8_lower($vals[0]->toText())
+        string $objName = $vals[1]->toText()
+        string $tblName = $vals[2]->toText()
+        int $rootPage = $vals[3]->toInt()
+        bool $sqlIsNull = $vals[4]->isNull()
+        string $objSql = $sqlIsNull ? "" : $vals[4]->toText()
+
+        ($objType == "table") ? {
+            guard ($objSql != "") : {
+                throw "SQLite: table '" . $objName . "' is missing CREATE TABLE SQL"
+            }
+            JossSQLiteTableDef $def = JossSQLiteSchemaReader::parseDetailed($objSql)
+            guard (!$def->withoutRowid) : {
+                throw "SQLite: WITHOUT ROWID table '" . $objName . "' is not supported"
+            }
+            JossPureSQLiteTable $tbl = new JossPureSQLiteTable()
+            $tbl->name = $objName
+            $tbl->sql = $objSql
+            $tbl->def = $def
+            $tbl->isSequence = (__joss_utf8_lower($objName) == "sqlite_sequence")
+            $db->addTable($tbl)
+            $tableRoots[__joss_utf8_lower($objName)] = $rootPage
+        }
+        : ($objType == "index") ? {
+            ($sqlIsNull || trim($objSql) == "") ? {
+                JossPureSQLiteIndex $autoIdx = new JossPureSQLiteIndex()
+                $autoIdx->name = $objName
+                $autoIdx->tblName = $tblName
+                $autoIdx->sql = null
+                $autoIdx->unique = true
+                $autoIdx->isAuto = true
+                $db->addIndex($autoIdx)
+            } : {
+                JossSQLStmt $parsedIdx = JossSQLParser::parse($objSql)
+                JossPureSQLiteIndex $idx = self::buildIndexFromStmt($objName, $tblName, $objSql, $parsedIdx)
+                $db->addIndex($idx)
+            }
+        }
+        : ($objType == "view") ? {
+            JossPureSQLiteView $v = new JossPureSQLiteView()
+            $v->name = $objName
+            $v->sql = $objSql
+            try {
+                JossSQLStmt $vs = JossSQLParser::parse($objSql)
+                $v->columns = $vs->columns
+            }  catch ($ignoreViewCols) {
+                $v->columns = []
+            }
+            $db->addView($v)
+        }
+        : ($objType == "trigger") ? {
+            JossPureSQLiteTrigger $tr = self::buildTriggerFromSql($objName, $tblName, $objSql, false)
+            $db->addTrigger($tr)
+        }
+    }
+
+    // Load rows for every table after schema definitions are collected.
+    foreach ($db->tables as $tbl) {
+        string $tKey = __joss_utf8_lower($tbl->name)
+        int $root = array_key_exists($tKey, $tableRoots) ? intval($tableRoots[$tKey]) : 0
+        int $maxRowid = 0
+        bool $hasRow = false
+        ($root > 0) ? {
+            array<map> $diskRows = self::scanTableBTree($pages, $root)
+            int $colCount = $tbl->columnCount()
+            int $aliasIdx = $tbl->def->rowidAliasIndex
+            foreach ($diskRows as $dr) {
+                int $rid = intval($dr["rowid"])
+                array<JossSQLiteValue> $rawVals = $dr["values"]
+                array<JossSQLiteValue> $rowVals = []
+                int $diskIdx = 0
+                int $ci = 0
+                while ($ci < $colCount) {
+                    ($tbl->def->columns[$ci]->virtual) ? {
+                        $rowVals[] = JossSQLiteValue::nullVal()
+                        $ci++
+                        continue
+                    }
+                    ($ci == $aliasIdx) ? {
+                        $rowVals[] = JossSQLiteValue::intVal($rid)
+                    }
+                    : ($diskIdx < count($rawVals)) ? {
+                        $rowVals[] = $rawVals[$diskIdx]
+                    } : {
+                        $rowVals[] = self::evalDefaultForColumn($tbl->def->columns[$ci])
+                    }
+                    $diskIdx++
+                    $ci++
+                }
+                $tbl->rows[] = new JossPureSQLiteRow($rid, $rowVals)
+                (!$hasRow || $rid > $maxRowid) ? {
+                    $maxRowid = $rid
+                    $hasRow = true
+                }
+            }
+        }
+        ($tbl->isSequence) ? {
+            $db->syncSequencesFromTable()
+        }
+        int $seqVal = $db->getSequence($tbl->name)
+        int $nextRid = 1
+        ($hasRow && $maxRowid >= $nextRid) ? {
+            $nextRid = ($maxRowid < 9223372036854775807) ? ($maxRowid + 1) : 9223372036854775807
+        }
+        ($seqVal >= $nextRid) ? {
+            $nextRid = ($seqVal < 9223372036854775807) ? ($seqVal + 1) : 9223372036854775807
+        }
+        $tbl->nextRowid = $nextRid
+    }
+
+    // Recompute nextRowid cleanly once sequences are definitely loaded.
+    foreach ($db->tables as $tbl) {
+        int $seqVal = $db->getSequence($tbl->name)
+        ($seqVal >= $tbl->nextRowid) ? {
+            $tbl->nextRowid = ($seqVal < 9223372036854775807) ? ($seqVal + 1) : 9223372036854775807
+        }
+    }
+    return $db
+}
+
+public static func toDiskImage(JossPureSQLiteDatabase $db) : JossBytes {
+    array<JossSQLiteDiskObject> $objects = []
+    bool $emitSeq = count($db->sequences) > 0
+    ($emitSeq) ? {
+        $db->syncSequenceTable()
+    }
+
+    foreach ($db->tables as $tbl) {
+        ($tbl->isSequence) ? {
+            (!$emitSeq) ? {
+                continue
+            }
+        }
+        array<JossPureSQLiteRow> $sortedRows = self::sortRowsByRowid($tbl->rows)
+        array<JossSQLiteDiskRow> $diskRows = []
+        foreach ($sortedRows as $row) {
+            array<JossSQLiteDiskField> $fields = []
+            int $ci = 0
+            while ($ci < count($row->values)) {
+                ($ci < count($tbl->def->columns) && $tbl->def->columns[$ci]->virtual) ? {
+                    $ci++
+                    continue
+                }
+                $fields[] = self::toDiskField($row->values[$ci])
+                $ci++
+            }
+            $diskRows[] = new JossSQLiteDiskRow($row->rowid, $fields)
+        }
+        int $aliasIdx = - 1
+        (!$tbl->isSequence && $tbl->def->rowidAliasIndex >= 0) ? {
+            int $diskPos = 0
+            int $ci = 0
+            while ($ci < count($tbl->def->columns)) {
+                ($tbl->def->columns[$ci]->virtual) ? {
+                    $ci++
+                    continue
+                }
+                ($ci == $tbl->def->rowidAliasIndex) ? {
+                    $aliasIdx = $diskPos
+                    break
+                }
+                $diskPos++
+                $ci++
+            }
+        }
+        $objects[] = new JossSQLiteDiskObject("table", $tbl->name, $tbl->name, $tbl->sql, $diskRows, [], $aliasIdx)
+
+        // Emit SQLite autoindexes for non-rowid PRIMARY KEY and UNIQUE constraints.
+        (!$tbl->isSequence) ? {
+            array<JossSQLiteDiskObject> $autos = self::buildAutoindexes($tbl, $sortedRows)
+            foreach ($autos as $autoObj) {
+                $objects[] = $autoObj
+            }
+        }
+    }
+
+    // Emit explicit CREATE [UNIQUE] INDEX objects.
+    foreach ($db->indexes as $idx) {
+        ($idx->isAuto) ? {
+            continue
+        }
+        string|null $idxSql = $idx->sql
+        ($idxSql == null || trim($idxSql) == "") ? {
+            continue
+        }
+        JossPureSQLiteTable|null $tbl = $db->getTable($idx->tblName)
+        ($tbl != null) ? {
+            array<JossSQLiteDiskIndexEntry> $entries = []
+            foreach ($tbl->rows as $row) {
+                ($idx->whereExpr != null) ? {
+                    // Partial index filtering is handled when caller passes pre-evaluated entries
+                    // or by the executor; fall back to column check only when no WHERE exists.
+                    bool $skipPartial = !self::evalSimplePartialWhere($tbl, $row, $idx->whereExpr)
+                    ($skipPartial) ? {
+                        continue
+                    }
+                }
+                array<JossSQLiteDiskField> $keys = []
+                int $ki = 0
+                while ($ki < count($idx->columns)) {
+                    string $cName = $idx->columns[$ki]
+                    int $ci = $tbl->findColumnIndex($cName)
+                    ($ci >= 0 && $ci < count($row->values)) ? {
+                        $keys[] = self::toDiskField($row->values[$ci])
+                    }
+                    : ($tbl->isRowidColumnName($cName)) ? {
+                        $keys[] = new JossSQLiteDiskField(1, $row->rowid, 0.0, "", null)
+                    } : {
+                        throw "SQLite: index '" . $idx->name . "' references missing column '" . $cName . "' on '" . $tbl->name . "'"
+                    }
+                    $ki++
+                }
+                $entries[] = new JossSQLiteDiskIndexEntry($keys, $row->rowid)
+            }
+            $objects[] = new JossSQLiteDiskObject("index", $idx->name, $idx->tblName, $idxSql, [], $entries, - 1)
+        }
+    }
+
+    foreach ($db->views as $v) {
+        $objects[] = new JossSQLiteDiskObject("view", $v->name, $v->name, $v->sql, [], [], - 1)
+    }
+    foreach ($db->triggers as $tr) {
+        $objects[] = new JossSQLiteDiskObject("trigger", $tr->name, $tr->tblName, $tr->sql, [], [], - 1)
+    }
+
+    int $nextChange = ($db->changeCounter + 1) % 4294967296
+    ($nextChange == 0) ? {
+        $nextChange = 1
+    }
+    int $nextCookie = ($db->schemaCookie + 1) % 4294967296
+    ($nextCookie == 0) ? {
+        $nextCookie = 1
+    }
+    return JossSQLiteImageWriter::buildFullDatabase($objects, $db->pageSize, $nextChange, $nextCookie)
+}
+
+private static func buildAutoindexes(JossPureSQLiteTable $tbl, array<JossPureSQLiteRow> $sortedRows) : array<JossSQLiteDiskObject> {
+    array<JossSQLiteDiskObject> $out = []
+    array<array<string >> $groups = []
+    map<string, bool>$seenSig = {
+}
+
+// Non-rowid PRIMARY KEY creates an autoindex.
+(count($tbl->def->primaryKeyColumns)>0 && $tbl->def->rowidAliasIndex<0) ? {
+    string $sig = self::groupSignature($tbl->def->primaryKeyColumns)
+    $seenSig[$sig] = true
+    $groups[] = $tbl->def->primaryKeyColumns
+}
+
+foreach ($tbl->def->uniqueGroups as $ug) {
+    (count($ug) == 0) ? {
+        continue
+    }
+    // Skip single-column UNIQUE matching INTEGER PRIMARY KEY alias.
+    ($tbl->def->rowidAliasIndex >= 0 && count($ug) == 1 && __joss_utf8_lower($ug[0]) == __joss_utf8_lower($tbl->def->rowidAlias)) ? {
+        continue
+    }
+    string $sig = self::groupSignature($ug)
+    (!array_key_exists($sig, $seenSig)) ? {
+        $seenSig[$sig] = true
+        $groups[] = $ug
+    }
+}
+
+int $num = 1
+foreach ($groups as $grp) {
+    array<int>$colIdxs = []
+    bool $valid = true
+    foreach ($grp as $colName) {
+        int $ci = $tbl->findColumnIndex($colName)
+        ($ci<0) ? {
+            $valid = false
+            break
+        }
+        $colIdxs[] = $ci
+    }
+    (!$valid) ? {
+        continue
+    }
+    array<JossSQLiteDiskIndexEntry>$entries = []
+    foreach ($sortedRows as $row) {
+        array<JossSQLiteDiskField>$keys = []
+        foreach ($colIdxs as $ci) {
+            $keys[] = self::toDiskField($row->values[$ci])
+        }
+        $entries[] = new JossSQLiteDiskIndexEntry($keys, $row->rowid)
+    }
+    string $autoName = "sqlite_autoindex_" . $tbl->name . "_" . strval($num)
+    $out[] = new JossSQLiteDiskObject("index", $autoName, $tbl->name, null, [], $entries, - 1)
+    $num++
+}
+return $out
+}
+
+private static func groupSignature(array<string>$cols) : string {
+    array<string>$parts = []
+    foreach ($cols as $c) {
+        $parts[] = __joss_utf8_lower($c)
+    }
+    return implode("\x01", $parts)
+}
+
+private static func evalSimplePartialWhere(JossPureSQLiteTable $tbl, JossPureSQLiteRow $row, JossSQLExpr|null $whereExpr) : bool {
+    guard ($whereExpr != null) : {
+        return true
+    }
+    ($whereExpr->kind == "IS_NOT_NULL") ? {
+        JossSQLExpr|null $left = $whereExpr->left
+        ($left != null) ? {
+            ($left->kind == "COLUMN") ? {
+                int $ci = $tbl->findColumnIndex($left->name)
+                ($ci >= 0 && $ci<count($row->values)) ? {
+                    return !$row->values[$ci]->isNull()
+                }
+            }
+        }
+    }
+    ($whereExpr->kind == "IS_NULL") ? {
+        JossSQLExpr|null $left = $whereExpr->left
+        ($left != null) ? {
+            ($left->kind == "COLUMN") ? {
+                int $ci = $tbl->findColumnIndex($left->name)
+                ($ci >= 0 && $ci<count($row->values)) ? {
+                    return $row->values[$ci]->isNull()
+                }
+            }
+        }
+    }
+    throw "SQLite: partial index WHERE expression is not supported for disk serialization"
+}
+
+public static func buildIndexFromStmt(string $name, string $tblName, string $sql, JossSQLStmt $stmt) : JossPureSQLiteIndex {
+    JossPureSQLiteIndex $idx = new JossPureSQLiteIndex()
+    $idx->name = $name
+    $idx->tblName = $tblName
+    $idx->sql = $sql
+    $idx->unique = $stmt->isUnique
+    $idx->isAuto = false
+    $idx->whereExpr = $stmt->where
+    foreach ($stmt->indexColumns as $ic) {
+        string $colName = $ic->name
+        ($colName == "") ? {
+            JossSQLExpr|null $ex = $ic->expr
+            guard ($ex != null) : {
+                throw "SQLite: expression indexes are not supported: " . $name
+            }
+            guard ($ex->kind == "COLUMN") : {
+                throw "SQLite: expression indexes are not supported: " . $name
+            }
+            $colName = $ex->name
+        }
+        $idx->columns[] = $colName
+        $idx->exprs[] = $ic->expr
+        $idx->collates[] = __joss_utf8_upper($ic->collate)
+        $idx->descs[] = $ic->desc
+    }
+    return $idx
+}
+
+public static func buildTriggerFromSql(string $name, string $tblName, string $sql, bool $isTemp) : JossPureSQLiteTrigger {
+    JossSQLStmt $stmt = JossSQLParser::parse($sql)
+    JossPureSQLiteTrigger $tr = new JossPureSQLiteTrigger()
+    $tr->name = $name
+    $tr->tblName = $tblName
+    $tr->sql = $sql
+    $tr->timing = $stmt->triggerTiming
+    $tr->event = $stmt->triggerEvent
+    $tr->updateCols = $stmt->triggerUpdateCols
+    $tr->whenExpr = $stmt->triggerWhen
+    $tr->bodySql = $stmt->triggerBodySql
+    $tr->isTemp = $isTemp
+    return $tr
+}
+
+public static func toDiskField(JossSQLiteValue $v) : JossSQLiteDiskField {
+    ($v->kind == 0) ? {
+        return new JossSQLiteDiskField(0, 0, 0.0, "", null)
+    }
+    ($v->kind == 1) ? {
+        return new JossSQLiteDiskField(1, $v->intVal, 0.0, "", null)
+    }
+    ($v->kind == 2) ? {
+        return new JossSQLiteDiskField(2, 0, $v->floatVal, "", null)
+    }
+    ($v->kind == 3) ? {
+        return new JossSQLiteDiskField(3, 0, 0.0, $v->textVal, null)
+    }
+    JossBytes|null $blob = $v->blobVal
+    ($blob == null) ? {
+        return new JossSQLiteDiskField(4, 0, 0.0, "", new JossBytes())
+    }
+    return new JossSQLiteDiskField(4, 0, 0.0, "", $blob)
+}
+
+public static func evalDefaultForColumn(JossSQLiteColumn $col) : JossSQLiteValue {
+    (!$col->hasDefault) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    ($col->defaultIsCurrentTimestamp) ? {
+        return JossSQLiteValue::textVal(JossSQLiteValue::currentTimestampUtc())
+    }
+    mixed $dv = $col->defaultValue
+    ($dv === null) ? {
+        // Re-check default tokens for string/expr defaults if schema reader left defaultValue null.
+        ($col->defaultSql != "") ? {
+            string $trimDef = trim($col->defaultSql)
+            string $low = __joss_utf8_lower($trimDef)
+            ($low == "null") ? {
+                return JossSQLiteValue::nullVal()
+            }
+            ($low == "current_timestamp") ? {
+                return JossSQLiteValue::textVal(JossSQLiteValue::currentTimestampUtc())
+            }
+        }
+        return JossSQLiteValue::nullVal()
+    }
+    string|null $blobHex = self::defaultBlobHex($col->defaultTokens)
+    ($blobHex != null) ? {
+        return JossSQLiteValue::fromHexBlob($blobHex)
+    }
+    int $kind = __joss_value_kind($dv)
+    ($kind == 1 || $kind == 3) ? {
+        return JossSQLiteValue::intVal(intval($dv))
+    }
+    ($kind == 2) ? {
+        return JossSQLiteValue::realVal(floatval($dv))
+    }
+    ($kind == 4 || $kind == 10) ? {
+        string $sv = strval($dv)
+        string $aff = __joss_utf8_upper($col->affinity)
+        ($aff == "REAL" || $aff == "NUMERIC" || $aff == "INTEGER") ? {
+            JossSQLiteValue|null $parsed = JossSQLiteValue::parseStrictNumber($sv)
+            ($parsed != null) ? {
+                return $parsed->applyAffinity($aff)
+            }
+        }
+        return JossSQLiteValue::textVal($sv)
+    }
+    return JossSQLiteValue::nullVal()
+}
+
+private static func defaultBlobHex(array<JossSQLiteDDLToken>$tokens) : string|null {
+    int $first = 0
+    int $end = count($tokens)
+    while ($end - $first >= 3 && $tokens[$first]->quote == 0 && $tokens[$first]->keyword == "(" && $tokens[$end - 1]->quote == 0 && $tokens[$end - 1]->keyword == ")") {
+        $first++
+        $end--
+    }
+    ($end - $first == 2 && $tokens[$first]->quote == 0 && $tokens[$first]->keyword == "x" && $tokens[$first + 1]->quote == 39 && $tokens[$first]->end == $tokens[$first + 1]->start) ? {
+        return $tokens[$first + 1]->text
+    }
+    return null
+}
+
+public static func sortRowsByRowid(array<JossPureSQLiteRow>$rows) : array<JossPureSQLiteRow> {
+    int $n = count($rows)
+    ($n <= 1) ? {
+        return $rows
+    }
+    bool $inOrder = true
+    int $k = 1
+    while ($k<$n) {
+        ($rows[$k - 1]->rowid >= $rows[$k]->rowid) ? {
+            $inOrder = false
+            break
+        }
+        $k++
+    }
+    ($inOrder) ? {
+        return $rows
+    }
+    array<JossPureSQLiteRow>$sorted = []
+    array<JossPureSQLiteRow>$work = []
+    foreach ($rows as $r) {
+        $sorted[] = $r
+        $work[] = $r
+    }
+    int $width = 1
+    while ($width<$n) {
+        int $left = 0
+        while ($left<$n) {
+            int $mid = min($left + $width, $n)
+            int $right = min($left + 2 * $width, $n)
+            int $i = $left
+            int $j = $mid
+            int $out = $left
+            while ($i<$mid && $j<$right) {
+                ($sorted[$i]->rowid <= $sorted[$j]->rowid) ? {
+                    $work[$out] = $sorted[$i]
+                    $i++
+                } : {
+                    $work[$out] = $sorted[$j]
+                    $j++
+                }
+                $out++
+            }
+            while ($i<$mid) {
+                $work[$out] = $sorted[$i]
+                $i++
+                $out++
+            }
+            while ($j<$right) {
+                $work[$out] = $sorted[$j]
+                $j++
+                $out++
+            }
+            $left = $left + 2 * $width
+        }
+        array<JossPureSQLiteRow>$tmp = $sorted
+        $sorted = $work
+        $work = $tmp
+        $width = $width * 2
+    }
+    return $sorted
+}
+
+public static func fileSizeIfExists(string $path) : int {
+    guard (file_exists($path)) : {
+        return - 1
+    }
+    int $stream = JossOS::fopenRaw($path, "rb")
+    guard ($stream != 0) : {
+        return - 1
+    }
+    int $size = - 1
+    try {
+        (JossOS::fseekRaw($stream, 0, 2) == 0) ? {
+            $size = JossOS::ftellRaw($stream)
+        }
+    }  catch ($ignore) {
+        JossOS::fcloseRaw($stream)
+        return - 1
+    }
+    JossOS::fcloseRaw($stream)
+    return $size
+}
+
+// Direct table B-tree scanner preserving exact IEEE-754 REAL bits, BLOB bytes,
+// UTF-8 TEXT, INTEGER, and NULL without decimal-string round-tripping.
+public static func scanTableBTree(JossSQLitePages $pages, int $rootPage) : array<map> {
+    int $end = $pages->usableSize()
+    int $pageCount = $pages->pageCount()
+    int $enc = $pages->encoding()
+    guard ($enc == 0 || $enc == 1) : {
+        throw "SQLite: only UTF-8 text encoding is supported"
+    }
+    guard ($rootPage> 0 && $rootPage <= $pageCount) : {
+        throw "SQLite: B-tree root page is outside the image"
+    }
+    array<int> $pending = [$rootPage]
+    map<string, bool> $visited = {
+}
+array<map> $rows = []
+int $head = 0
+while ($head < count($pending)) {
+    int $page = $pending[$head]
+    $head++
+    string $pKey = strval($page)
+    guard (!array_key_exists($pKey, $visited)) : {
+        throw "SQLite: B-tree contains a page cycle"
+    }
+    $visited[$pKey] = true
+    JossBytes $bytes = $pages->readPage($page)
+    int $base = ($page == 1) ? 100 : 0
+    int $type = $bytes->readU8($base)
+    guard ($type == 5 || $type == 13) : {
+        throw "SQLite: B-tree page is not a rowid table"
+    }
+    int $count = $bytes->readU16BE($base + 3)
+    int $pointers = $base + (($type == 5) ? 12 : 8)
+    int $contentStart = $pointers + 2 * $count
+    guard ($contentStart <= $end) : {
+        throw "SQLite: B-tree cell pointer array is truncated"
+    }
+    int $i = 0
+    while ($i < $count) {
+        int $cell = $bytes->readU16BE($pointers + 2 * $i)
+        guard ($cell >= $contentStart && $cell < $end) : {
+            throw "SQLite: B-tree cell pointer is outside the page"
+        }
+        ($type == 5) ? {
+            guard ($cell + 4 < $end) : {
+                throw "SQLite: interior cell is truncated"
+            }
+            JossSQLiteFormat::readVarint($bytes, $cell + 4, true, $end)
+            int $child = $bytes->readU32BE($cell)
+            guard ($child > 0 && $child <= $pageCount) : {
+                throw "SQLite: interior child page is outside the image"
+            }
+            $pending[] = $child
+        } : {
+            map $payloadMeta = JossSQLiteFormat::readVarint($bytes, $cell, false, $end)
+            map $rowidMeta = JossSQLiteFormat::readVarint($bytes, intval($payloadMeta["next"]), true, $end)
+            $rows[] = self::decodeLeafCell($pages, $bytes, $payloadMeta, $rowidMeta)
+        }
+        $i++
+    }
+    ($type == 5) ? {
+        int $right = $bytes->readU32BE($base + 8)
+        guard ($right > 0 && $right <= $pageCount) : {
+            throw "SQLite: rightmost child page is outside the image"
+        }
+        $pending[] = $right
+    }
+}
+return $rows
+}
+
+private static func decodeLeafCell(JossSQLitePages $pages, JossBytes $bytes, map $payloadMeta, map $rowidMeta) : map {
+    int $usable = $pages->usableSize()
+    int $length = intval($payloadMeta["value"])
+    int $start = intval($rowidMeta["next"])
+    guard ($length >= 0 && $length <= $pages->pageCount() * $pages->pageSize()) : {
+        throw "SQLite: row payload length is outside the image"
+    }
+    int $local = JossSQLiteFormat::tableLeafLocalSize($usable, $length)
+    guard ($start + $local + (($local < $length) ? 4 : 0) <= $usable) : {
+        throw "SQLite: row payload exceeds leaf page"
+    }
+    JossBytes $payload = $bytes->slice($start, $local)
+    ($local < $length) ? {
+        self::appendOverflow($pages, $payload, $bytes->readU32BE($start + $local), $length - $local)
+    }
+    array<JossSQLiteValue> $values = self::decodeRecordValues($payload)
+    return {"rowid" : intval($rowidMeta["value"]), "values" : $values
+}
+}
+
+private static func appendOverflow(JossSQLitePages $pages, JossBytes $out, int $overflow, int $remaining) : void {
+    int $capacity = $pages->usableSize() - 4
+    int $pageCount = $pages->pageCount()
+    map<string, bool> $seen = {
+}
+while ($remaining > 0) {
+    guard ($overflow > 0 && $overflow <= $pageCount) : {
+        throw "SQLite: overflow page is outside the image"
+    }
+    string $key = strval($overflow)
+    guard (!array_key_exists($key, $seen)) : {
+        throw "SQLite: overflow chain contains a cycle"
+    }
+    $seen[$key] = true
+    JossBytes $bytes = $pages->readPage($overflow)
+    int $chunk = min($remaining, $capacity)
+    int $i = 0
+    while ($i < $chunk) {
+        $out->writeU8($bytes->readU8(4 + $i))
+        $i++
+    }
+    $remaining = $remaining - $chunk
+    $overflow = $bytes->readU32BE(0)
+}
+guard ($overflow == 0) : {
+    throw "SQLite: overflow chain continues past row payload"
+}
+}
+
+public static func decodeRecordValues(JossBytes $record) : array<JossSQLiteValue> {
+    guard ($record->len() > 0) : {
+        throw "SQLite: record is empty"
+    }
+    map $header = JossSQLiteFormat::readVarint($record, 0)
+    int $headerSize = intval($header["value"])
+    guard ($headerSize >= intval($header["next"]) && $headerSize <= $record->len()) : {
+        throw "SQLite: record header size is invalid"
+    }
+    array<int> $serials = []
+    int $cursor = intval($header["next"])
+    while ($cursor < $headerSize) {
+        map $sMeta = JossSQLiteFormat::readVarint($record, $cursor, false, $headerSize)
+        $serials[] = intval($sMeta["value"])
+        $cursor = intval($sMeta["next"])
+    }
+    guard ($cursor == $headerSize) : {
+        throw "SQLite: record serial header is truncated"
+    }
+    array<JossSQLiteValue> $values = []
+    int $payload = $headerSize
+    foreach ($serials as $st) {
+        guard ($st >= 0) : {
+            throw "SQLite: record serial type is negative"
+        }
+        ($st == 0) ? {
+            $values[] = JossSQLiteValue::nullVal()
+        }
+        : ($st == 8) ? {
+            $values[] = JossSQLiteValue::intVal(0)
+        }
+        : ($st == 9) ? {
+            $values[] = JossSQLiteValue::intVal(1)
+        }
+        : ($st >= 1 && $st <= 6) ? {
+            int $width = ($st <= 4) ? $st : (($st == 5) ? 6 : 8)
+            guard ($payload + $width <= $record->len()) : {
+                throw "SQLite: integer record field is truncated"
+            }
+            int $first = $record->readU8($payload)
+            int $iv = ($first >= 128) ? ($first - 256) : $first
+            int $bi = 1
+            while ($bi < $width) {
+                $iv = ($iv * 256) + $record->readU8($payload + $bi)
+                $bi++
+            }
+            $values[] = JossSQLiteValue::intVal($iv)
+            $payload = $payload + $width
+        }
+        : ($st == 7) ? {
+            guard ($payload + 8 <= $record->len()) : {
+                throw "SQLite: REAL record field is truncated"
+            }
+            int $hi = $record->readU32BE($payload)
+            int $lo = $record->readU32BE($payload + 4)
+            $values[] = self::ieee754BitsToValue($hi, $lo)
+            $payload = $payload + 8
+        }
+        : ($st >= 12) ? {
+            int $sz = ($st - 12) >> 1
+            guard ($sz <= $record->len() - $payload) : {
+                throw "SQLite: record field is truncated"
+            }
+            JossBytes $slice = $record->slice($payload, $sz)
+            ($st % 2 == 0) ? {
+                $values[] = JossSQLiteValue::blobVal($slice)
+            } : {
+                $values[] = JossSQLiteValue::textVal(__joss_db_bytes_text($slice))
+            }
+            $payload = $payload + $sz
+        } : {
+            throw "SQLite: reserved serial type " . strval($st)
+        }
+    }
+    guard ($payload == $record->len()) : {
+        throw "SQLite: record payload has trailing bytes"
+    }
+    return $values
+}
+
+public static func ieee754BitsToValue(int $high, int $low) : JossSQLiteValue {
+    int $sign = __joss_bit_and($high >> 31, 1)
+    int $exp = __joss_bit_and($high >> 20, 2047)
+    int $mantHi = __joss_bit_and($high, 1048575)
+    int $mantLo = __joss_bit_and($low, 4294967295)
+    ($exp == 2047) ? {
+        ($mantHi != 0 || $mantLo != 0) ? {
+            return JossSQLiteValue::nullVal()
+        }
+        float $inf = 1.0 / 0.0
+        return JossSQLiteValue::realVal(($sign == 1) ? (- $inf) : $inf)
+    }
+    ($exp == 0 && $mantHi == 0 && $mantLo == 0) ? {
+        return JossSQLiteValue::realVal(0.0)
+    }
+    float $mant = floatval($mantHi) * 4294967296.0 + floatval($mantLo)
+    float $val = ($exp == 0) ? $mant : (4503599627370496.0 + $mant)
+    int $shift = ($exp == 0) ? - 1074 : ($exp - 1075)
+    ($shift > 0) ? {
+        float $base = 2.0
+        int $rem = $shift
+        while ($rem > 0) {
+            (__joss_bit_and($rem, 1) == 1) ? {
+                $val = $val * $base
+            }
+            $rem = $rem >> 1
+            ($rem > 0) ? {
+                $base = $base * $base
+            }
+        }
+    }
+    : ($shift < 0) ? {
+        int $neg = - $shift
+        ($neg > 1022) ? {
+            // Split scaling so intermediate powers of two stay in normal float64 range.
+            $val = self::scaleByNegPow2($val, 1022)
+            $val = self::scaleByNegPow2($val, $neg - 1022)
+        } : {
+            $val = self::scaleByNegPow2($val, $neg)
+        }
+    }
+    return JossSQLiteValue::realVal(($sign == 1) ? (- $val) : $val)
+}
+
+private static func scaleByNegPow2(float $val, int $exp) : float {
+    float $base = 0.5
+    int $rem = $exp
+    while ($rem > 0) {
+        (__joss_bit_and($rem, 1) == 1) ? {
+            $val = $val * $base
+        }
+        $rem = $rem >> 1
+        ($rem > 0) ? {
+            $base = $base * $base
+        }
+    }
+    return $val
+}
+
+// Virtual catalog tables for schema introspection and schema_sqlite.joss compatibility.
+public static func virtualSchemaRows(JossPureSQLiteDatabase $db, bool $isTemp) : array<map> {
+    array<map> $rows = []
+    int $rid = 1
+    int $root = 2
+    foreach ($db->tables as $tbl) {
+        ($tbl->isTemp != $isTemp) ? {
+            continue
+        }
+        $rows[] = {
+        "__rowid" : $rid,
+        "__values" : [
+        JossSQLiteValue::textVal("table"),
+        JossSQLiteValue::textVal($tbl->name),
+        JossSQLiteValue::textVal($tbl->name),
+        JossSQLiteValue::intVal($root),
+        JossSQLiteValue::textVal($tbl->sql)
+        ]
+    }
+    $rid++
+    $root++
+}
+(!$isTemp) ? {
+    foreach ($db->indexes as $idx) {
+        ($idx->isAuto) ? {
+            continue
+        }
+        string|null $idxSql = $idx->sql
+        $rows[] = {
+        "__rowid" : $rid,
+        "__values" : [
+        JossSQLiteValue::textVal("index"),
+        JossSQLiteValue::textVal($idx->name),
+        JossSQLiteValue::textVal($idx->tblName),
+        JossSQLiteValue::intVal($root),
+        ($idxSql == null) ? JossSQLiteValue::nullVal() : JossSQLiteValue::textVal($idxSql)
+        ]
+    }
+    $rid++
+    $root++
+}
+// Synthesize autoindex rows matching SQLite's sqlite_master visibility.
+foreach ($db->tables as $tbl) {
+    ($tbl->isTemp || $tbl->isSequence) ? {
+        continue
+    }
+    array<JossSQLiteDiskObject> $autos = self::buildAutoindexes($tbl, [])
+    foreach ($autos as $autoObj) {
+        $rows[] = {
+        "__rowid" : $rid,
+        "__values" : [
+        JossSQLiteValue::textVal("index"),
+        JossSQLiteValue::textVal($autoObj->name),
+        JossSQLiteValue::textVal($autoObj->tblName),
+        JossSQLiteValue::intVal($root),
+        JossSQLiteValue::nullVal()
+        ]
+    }
+    $rid++
+    $root++
+}
+}
+}
+foreach ($db->views as $v) {
+    ($v->isTemp != $isTemp) ? {
+        continue
+    }
+    $rows[] = {
+    "__rowid" : $rid,
+    "__values" : [
+    JossSQLiteValue::textVal("view"),
+    JossSQLiteValue::textVal($v->name),
+    JossSQLiteValue::textVal($v->name),
+    JossSQLiteValue::intVal(0),
+    JossSQLiteValue::textVal($v->sql)
+    ]
+}
+$rid++
+}
+foreach ($db->triggers as $tr) {
+    ($tr->isTemp != $isTemp) ? {
+        continue
+    }
+    $rows[] = {
+    "__rowid" : $rid,
+    "__values" : [
+    JossSQLiteValue::textVal("trigger"),
+    JossSQLiteValue::textVal($tr->name),
+    JossSQLiteValue::textVal($tr->tblName),
+    JossSQLiteValue::intVal(0),
+    JossSQLiteValue::textVal($tr->sql)
+    ]
+}
+$rid++
+}
+return $rows
+}
+
+public static func pragmaTableListRows(JossPureSQLiteDatabase $db) : array<map> {
+    array<map> $rows = []
+    int $rid = 1
+    foreach ($db->tables as $tbl) {
+        string $schema = $tbl->isTemp ? "temp" : "main"
+        $rows[] = {
+        "__rowid" : $rid,
+        "__values" : [
+        JossSQLiteValue::textVal($schema),
+        JossSQLiteValue::textVal($tbl->name),
+        JossSQLiteValue::textVal("table"),
+        JossSQLiteValue::intVal($tbl->columnCount()),
+        JossSQLiteValue::intVal($tbl->def->withoutRowid ? 1 : 0),
+        JossSQLiteValue::intVal($tbl->def->strict ? 1 : 0)
+        ]
+    }
+    $rid++
+}
+foreach ($db->views as $v) {
+    string $schema = $v->isTemp ? "temp" : "main"
+    $rows[] = {
+    "__rowid" : $rid,
+    "__values" : [
+    JossSQLiteValue::textVal($schema),
+    JossSQLiteValue::textVal($v->name),
+    JossSQLiteValue::textVal("view"),
+    JossSQLiteValue::intVal(count($v->columns)),
+    JossSQLiteValue::intVal(0),
+    JossSQLiteValue::intVal(0)
+    ]
+}
+$rid++
+}
+return $rows
+}
+
+public static func pragmaTableInfoRows(JossPureSQLiteDatabase $db, string $tblName, bool $includeHidden) : array<map> {
+    JossPureSQLiteTable|null $tbl = $db->getTable($tblName)
+    guard ($tbl != null) : {
+        return[]
+    }
+    array<map> $rows = []
+    int $cid = 0
+    foreach ($tbl->def->columns as $col) {
+        (!$includeHidden && $col->hidden > 0) ? {
+            continue
+        }
+        JossSQLiteValue $dflt = JossSQLiteValue::nullVal()
+        ($col->hasDefault) ? {
+            $dflt = JossSQLiteValue::textVal($col->defaultSql)
+        }
+        array<JossSQLiteValue> $vals = [
+        JossSQLiteValue::intVal($cid),
+        JossSQLiteValue::textVal($col->name),
+        JossSQLiteValue::textVal($col->declaredType),
+        JossSQLiteValue::intVal($col->notNull ? 1 : 0),
+        $dflt,
+        JossSQLiteValue::intVal($col->primaryKeyPos)
+        ]
+        ($includeHidden) ? {
+            $vals[] = JossSQLiteValue::intVal($col->hidden)
+        }
+        $rows[] = {"__rowid" : $cid + 1, "__values" : $vals
+    }
+    $cid++
+}
+return $rows
+}
+
+public static func pragmaForeignKeyListRows(JossPureSQLiteDatabase $db, string $tblName) : array<map> {
+    JossPureSQLiteTable|null $tbl = $db->getTable($tblName)
+    guard ($tbl != null) : {
+        return[]
+    }
+    array<map> $rows = []
+    int $rid = 1
+    foreach ($tbl->def->foreignKeys as $fk) {
+        int $seq = 0
+        while ($seq < count($fk->columns)) {
+            string $fromCol = $fk->columns[$seq]
+            JossSQLiteValue $toVal = JossSQLiteValue::nullVal()
+            ($seq < count($fk->refColumns)) ? {
+                $toVal = JossSQLiteValue::textVal($fk->refColumns[$seq])
+            }
+            $rows[] = {
+            "__rowid" : $rid,
+            "__values" : [
+            JossSQLiteValue::intVal($fk->id),
+            JossSQLiteValue::intVal($seq),
+            JossSQLiteValue::textVal($fk->refTable),
+            JossSQLiteValue::textVal($fromCol),
+            $toVal,
+            JossSQLiteValue::textVal($fk->onUpdate),
+            JossSQLiteValue::textVal($fk->onDelete),
+            JossSQLiteValue::textVal("NONE")
+            ]
+        }
+        $rid++
+        $seq++
+    }
+}
+return $rows
+}
+}

@@ -84,7 +84,7 @@ USER 10001:10001
 func getDockerfile(web bool) string {
 	const runtimeBase = "FROM debian:bookworm-slim\n\n"
 	if web {
-		return dockerBuilder + runtimeBase + "ARG JOSS_RUNTIME_PACKAGES=\"libsqlite3-0 ca-certificates\"\n" + dockerRuntime + `ENV APP_ENV=production HOST=0.0.0.0 PORT=8080 DB=sqlite DB_PATH=/app/storage/database.sqlite
+		return dockerBuilder + runtimeBase + "ARG JOSS_RUNTIME_PACKAGES=\"ca-certificates\"\n" + dockerRuntime + `ENV APP_ENV=production HOST=0.0.0.0 PORT=8080 DB=sqlite DB_PATH=/app/storage/database.sqlite
 EXPOSE 8080
 ENTRYPOINT ["/app/main"]
 `

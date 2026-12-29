@@ -29,9 +29,7 @@ public class JossDbState {
         }
         JossDbState::$scope = null
         ($scope->dbHandle != 0) ? {
-            unsafe {
-                sqlite3_close($scope->dbHandle)
-            }
+            __joss_sqlite_close_handle($scope->dbHandle)
         }
         JossDatabaseTransport? $mysql = $scope->mysqlFd
         ($mysql != null) ? {

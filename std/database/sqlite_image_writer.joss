@@ -1,10 +1,16 @@
-// Builds a fresh SQLite image. The caller owns the resulting bytes and can
+// Builds a SQLite3 database image. The caller owns the resulting bytes and can
 // persist them as a new file after encoding succeeds.
 public record JossSQLiteImageRow(int $rowid, array $values)
 
 public record JossSQLiteImageTable(string $name, array<string> $columns, array<string> $types, array<JossSQLiteImageRow> $rows)
 
 public record JossSQLiteImageChild(int $page, int $largestRowid)
+
+public record JossSQLiteDiskRow(int $rowid, array<JossSQLiteDiskField> $fields)
+
+public record JossSQLiteDiskIndexEntry(array<JossSQLiteDiskField> $keys, int $rowid)
+
+public record JossSQLiteDiskObject(string $objType, string $name, string $tblName, string? $sql, array<JossSQLiteDiskRow> $rows, array<JossSQLiteDiskIndexEntry> $indexEntries, int $rowidAliasIndex)
 
 public class JossSQLiteImageWriter {
     public static func saveNew(string $path, JossBytes $image): void {
@@ -17,14 +23,102 @@ public class JossSQLiteImageWriter {
         JossOS::installFileNew($path, $image)
     }
 
-    public static func buildTable(string $name, array<string> $columns, array<string> $types, array<JossSQLiteImageRow> $rows, int $pageSize = 4096): JossBytes {
+    public static func saveNewOrEmpty(string $path, JossBytes $image): void {
+        map $header = JossSQLiteFormat::parseHeader($image)
+        int $pageSize = intval($header["pageSize"])
+        int $pageCount = $image->readU32BE(28)
+        guard ($pageCount >= 1 && $image->len() == $pageCount * $pageSize && intval($header["writeVersion"]) == 1) : {
+            throw "SQLite image is incomplete or requires a write-ahead log"
+        }
+        JossOS::installFileNew($path, $image)
+    }
+
+    // Number of record bytes stored on an index interior or leaf page before overflow.
+    public static func indexLocalSize(int $usable, int $payload): int {
+        int $maximum = intval((($usable - 12) * 64) / 255) - 23
+        ($payload <= $maximum) ? {
+            return $payload
+        }
+        int $minimum = intval((($usable - 12) * 32) / 255) - 23
+        int $local = $minimum + (($payload - $minimum) % ($usable - 4))
+        return ($local <= $maximum) ? $local : $minimum
+    }
+
+    // SQLite storage-class ordering: NULL < INT/REAL < TEXT < BLOB.
+    public static func compareDiskFields(JossSQLiteDiskField $a, JossSQLiteDiskField $b, bool $nocase = false) : int {
+        int $kindA = ($a->kind == 2 && $a->floatVal != $a->floatVal) ? 0 : $a->kind
+        int $kindB = ($b->kind == 2 && $b->floatVal != $b->floatVal) ? 0 : $b->kind
+        int $rankA = self::fieldClassRank($kindA)
+        int $rankB = self::fieldClassRank($kindB)
+        ($rankA != $rankB) ? {
+            return ($rankA < $rankB) ? - 1 : 1
+        }
+        ($rankA == 0) ? {
+            return 0
+        }
+        ($rankA == 1) ? {
+            ($kindA == 1 && $kindB == 1) ? {
+                return ($a->intVal < $b->intVal) ? - 1 : (($a->intVal > $b->intVal) ? 1 : 0)
+            }
+            ($kindA == 2 && $kindB == 2) ? {
+                return ($a->floatVal < $b->floatVal) ? - 1 : (($a->floatVal > $b->floatVal) ? 1 : 0)
+            }
+            ($kindA == 1 && $kindB == 2) ? {
+                return self::compareIntFloat($a->intVal, $b->floatVal)
+            }
+            return - self::compareIntFloat($b->intVal, $a->floatVal)
+        }
+        ($rankA == 2) ? {
+            array<int> $bytesA = __joss_view_bytes($a->textVal)
+            array<int> $bytesB = __joss_view_bytes($b->textVal)
+            int $limit = min(count($bytesA), count($bytesB))
+            int $i = 0
+            while ($i < $limit) {
+                int $ba = $bytesA[$i]
+                int $bb = $bytesB[$i]
+                ($nocase) ? {
+                    ($ba >= 65 && $ba <= 90) ? {
+                        $ba = $ba + 32
+                    }
+                    ($bb >= 65 && $bb <= 90) ? {
+                        $bb = $bb + 32
+                    }
+                }
+                ($ba != $bb) ? {
+                    return ($ba < $bb) ? - 1 : 1
+                }
+                $i++
+            }
+            return (count($bytesA) < count($bytesB)) ? - 1 : ((count($bytesA) > count($bytesB)) ? 1 : 0)
+        }
+        JossBytes|null $blobA = $a->blobVal
+        JossBytes|null $blobB = $b->blobVal
+        ($blobA != null) ? {
+            ($blobB != null) ? {
+                int $lenA = $blobA->len()
+                int $lenB = $blobB->len()
+                int $limit = min($lenA, $lenB)
+                int $i = 0
+                while ($i < $limit) {
+                    int $ba = $blobA->readU8($i)
+                    int $bb = $blobB->readU8($i)
+                    ($ba != $bb) ? {
+                        return ($ba < $bb) ? - 1 : 1
+                    }
+                    $i++
+                }
+                return ($lenA < $lenB) ? - 1 : (($lenA > $lenB) ? 1 : 0)
+            }
+        }
+        throw "SQLite BLOB comparison requires non-null JossBytes values"
+    }
+
+    public static func buildTable(string $name, array<string> $columns, array<string> $types, array<JossSQLiteImageRow> $rows, int $pageSize = 4096) : JossBytes {
         return self::buildDatabase([new JossSQLiteImageTable($name, $columns, $types, $rows)], $pageSize)
     }
 
-    public static func buildDatabase(array<JossSQLiteImageTable> $tables, int $pageSize = 4096): JossBytes {
-        guard ($pageSize >= 512 && $pageSize <= 65536 && __joss_bit_and($pageSize, $pageSize - 1) == 0) : {
-            throw "SQLite image writer received an invalid page size"
-        }
+    public static func buildDatabase(array<JossSQLiteImageTable> $tables, int $pageSize = 4096) : JossBytes {
+        self::validatePageSize($pageSize)
         guard (count($tables) > 0) : {
             throw "SQLite image writer requires at least one table"
         }
@@ -53,7 +147,552 @@ public class JossSQLiteImageWriter {
     return $image
 }
 
-private static func writeRows(JossBytes $image, int $pageSize, int $root, array<JossSQLiteImageRow> $rows, int $valueCount): void {
+public static func buildFullDatabase(array<JossSQLiteDiskObject> $objects, int $pageSize = 4096, int $changeCounter = 1, int $schemaCookie = 1) : JossBytes {
+    self::validatePageSize($pageSize)
+    JossBytes $image = new JossBytes()
+    self::allocatePage($image, $pageSize)
+    array<JossSQLiteDiskRow> $schemaRows = []
+    map<string, bool> $seen = {
+}
+foreach ($objects as $obj) {
+    string $objType = strtolower($obj->objType)
+    string $name = $obj->name
+    string $nameKey = strtolower($name)
+    guard ($name != "") : {
+        throw "SQLite schema object name cannot be empty"
+    }
+    string $dedupKey = $objType . ":" . $nameKey
+    guard (!isset($seen[$dedupKey])) : {
+        throw "SQLite schema object is duplicated: " . $name
+    }
+    $seen[$dedupKey] = true
+    int $root = 0
+    ($objType == "table") ? {
+        guard ($nameKey != "sqlite_schema" && $nameKey != "sqlite_master" && $nameKey != "sqlite_temp_schema" && $nameKey != "sqlite_temp_master") : {
+            throw "SQLite schema table name is reserved: " . $name
+        }
+        string|null $tableSql = $obj->sql
+        guard ($tableSql != null && $tableSql != "") : {
+            throw "SQLite table requires a CREATE TABLE SQL statement: " . $name
+        }
+        $root = self::allocatePage($image, $pageSize)
+        self::writeDiskRows($image, $pageSize, $root, $obj->rows, $obj->rowidAliasIndex)
+    }
+    : ($objType == "index") ? {
+        $root = self::allocatePage($image, $pageSize)
+        self::writeIndexBTree($image, $pageSize, $root, $obj->indexEntries, $obj->sql)
+    }
+    : ($objType == "view" || $objType == "trigger") ? {
+        string|null $ddlSql = $obj->sql
+        guard ($ddlSql != null && $ddlSql != "") : {
+            throw "SQLite " . $objType . " requires a SQL definition: " . $name
+        }
+        $root = 0
+    } : {
+        throw "SQLite image writer received an unsupported schema object type: " . $obj->objType
+    }
+    string|null $schemaSql = $obj->sql
+    JossSQLiteDiskField $sqlField = ($schemaSql == null) ? self::nullField() : self::textField($schemaSql)
+    array<JossSQLiteDiskField> $entryFields = [
+    self::textField($objType),
+    self::textField($name),
+    self::textField($obj->tblName),
+    self::intField($root),
+    $sqlField
+    ]
+    $schemaRows[] = new JossSQLiteDiskRow(count($schemaRows) + 1, $entryFields)
+}
+self::writeDiskRows($image, $pageSize, 1, $schemaRows, - 1)
+self::writeFullHeader($image, $pageSize, $changeCounter, $schemaCookie)
+return $image
+}
+
+private static func validatePageSize(int $pageSize) : void {
+    guard ($pageSize >= 512 && $pageSize <= 65536 && __joss_bit_and($pageSize, $pageSize - 1) == 0) : {
+        throw "SQLite image writer received an invalid page size"
+    }
+}
+
+private static func nullField() : JossSQLiteDiskField {
+    return new JossSQLiteDiskField(0, 0, 0.0, "", null)
+}
+
+private static func intField(int $value) : JossSQLiteDiskField {
+    return new JossSQLiteDiskField(1, $value, 0.0, "", null)
+}
+
+private static func textField(string $value): JossSQLiteDiskField {
+    return new JossSQLiteDiskField(3, 0, 0.0, $value, null)
+}
+
+private static func fieldClassRank(int $kind): int {
+    ($kind == 0) ? {
+        return 0
+    }
+    ($kind == 1 || $kind == 2) ? {
+        return 1
+    }
+    ($kind == 3) ? {
+        return 2
+    }
+    ($kind == 4) ? {
+        return 3
+    }
+    throw "SQLite disk field has an unsupported kind: " . strval($kind)
+}
+
+private static func compareIntFloat(int $i, float $r) : int {
+    ($r < - 9223372036854775808.0) ? {
+        return 1
+    }
+    ($r >= 9223372036854775808.0) ? {
+        return - 1
+    }
+    int $trunc = intval($r)
+    ($i < $trunc) ? {
+        return - 1
+    }
+    ($i > $trunc) ? {
+        return 1
+    }
+    float $truncFloat = floatval($trunc)
+    ($truncFloat < $r) ? {
+        return - 1
+    }
+    ($truncFloat > $r) ? {
+        return 1
+    }
+    return 0
+}
+
+private static func parseIndexSpecs(string? $sql) : array<map> {
+    guard ($sql != null) : {
+        return[]
+    }
+    string $ddl = strval($sql)
+    guard ($ddl != "") : {
+        return[]
+    }
+    array<JossSQLiteDDLToken> $tokens = JossSQLiteSchemaReader::tokenize($ddl)
+    int $open = - 1
+    int $i = 0
+    while ($i < count($tokens)) {
+        ($tokens[$i]->quote == 0 && $tokens[$i]->keyword == "(") ? {
+            $open = $i
+            break
+        }
+        $i++
+    }
+    guard ($open >= 0) : {
+        return[]
+    }
+    array<map> $specs = []
+    int $depth = 1
+    bool $nocase = false
+    bool $desc = false
+    $i = $open + 1
+    while ($i < count($tokens) && $depth > 0) {
+        JossSQLiteDDLToken $tok = $tokens[$i]
+        ($tok->quote == 0 && $tok->keyword == "(") ? {
+            $depth++
+            $i++
+            continue
+        }
+        ($tok->quote == 0 && $tok->keyword == ")") ? {
+            $depth--
+            ($depth == 0) ? {
+                $specs[] = {"nocase" : $nocase, "desc" : $desc
+            }
+            break
+        }
+        $i++
+        continue
+    }
+    ($depth == 1 && $tok->quote == 0 && $tok->keyword == ",") ? {
+        $specs[] = {"nocase" : $nocase, "desc" : $desc
+    }
+    $nocase = false
+    $desc = false
+    $i++
+    continue
+}
+($depth == 1 && $tok->quote == 0 && $tok->keyword == "collate" && $i + 1 < count($tokens)) ? {
+    $nocase = ($tokens[$i + 1]->keyword == "nocase")
+    $i = $i + 2
+    continue
+}
+($depth == 1 && $tok->quote == 0 && $tok->keyword == "desc") ? {
+    $desc = true
+}
+($depth == 1 && $tok->quote == 0 && $tok->keyword == "asc") ? {
+    $desc = false
+}
+$i++
+}
+return $specs
+}
+
+private static func compareIndexEntries(JossSQLiteDiskIndexEntry $a, JossSQLiteDiskIndexEntry $b, array<map> $specs) : int {
+    array<JossSQLiteDiskField> $keysA = $a->keys
+    array<JossSQLiteDiskField> $keysB = $b->keys
+    int $limit = min(count($keysA), count($keysB))
+    int $i = 0
+    while ($i < $limit) {
+        bool $nocase = false
+        bool $desc = false
+        ($i < count($specs)) ? {
+            $nocase = boolval($specs[$i]["nocase"])
+            $desc = boolval($specs[$i]["desc"])
+        }
+        int $cmp = self::compareDiskFields($keysA[$i], $keysB[$i], $nocase)
+        ($cmp != 0) ? {
+            return $desc ? - $cmp : $cmp
+        }
+        $i++
+    }
+    (count($keysA) != count($keysB)) ? {
+        return (count($keysA) < count($keysB)) ? - 1 : 1
+    }
+    return ($a->rowid < $b->rowid) ? - 1 : (($a->rowid > $b->rowid) ? 1 : 0)
+}
+
+private static func sortIndexEntries(array<JossSQLiteDiskIndexEntry> $entries, array<map> $specs) : array<JossSQLiteDiskIndexEntry> {
+    int $n = count($entries)
+    ($n <= 1) ? {
+        return $entries
+    }
+    array<JossSQLiteDiskIndexEntry> $sorted = []
+    foreach ($entries as $entry) {
+        $sorted[] = $entry
+    }
+    bool $inOrder = true
+    int $check = 1
+    while ($check < $n) {
+        int $cmp = self::compareIndexEntries($sorted[$check - 1], $sorted[$check], $specs)
+        guard ($cmp != 0) : {
+            throw "SQLite index contains a duplicate (key, rowid) entry"
+        }
+        ($cmp > 0) ? {
+            $inOrder = false
+            break
+        }
+        $check++
+    }
+    ($inOrder) ? {
+        return $sorted
+    }
+    array<JossSQLiteDiskIndexEntry> $work = []
+    int $fill = 0
+    while ($fill < $n) {
+        $work[] = $sorted[$fill]
+        $fill++
+    }
+    int $width = 1
+    while ($width < $n) {
+        int $left = 0
+        while ($left < $n) {
+            int $mid = min($left + $width, $n)
+            int $right = min($left + 2 * $width, $n)
+            int $i = $left
+            int $j = $mid
+            int $out = $left
+            while ($i < $mid && $j < $right) {
+                (self::compareIndexEntries($sorted[$i], $sorted[$j], $specs) <= 0) ? {
+                    $work[$out] = $sorted[$i]
+                    $i++
+                } : {
+                    $work[$out] = $sorted[$j]
+                    $j++
+                }
+                $out++
+            }
+            while ($i < $mid) {
+                $work[$out] = $sorted[$i]
+                $i++
+                $out++
+            }
+            while ($j < $right) {
+                $work[$out] = $sorted[$j]
+                $j++
+                $out++
+            }
+            $left = $left + 2 * $width
+        }
+        array<JossSQLiteDiskIndexEntry> $tmp = $sorted
+        $sorted = $work
+        $work = $tmp
+        $width = $width * 2
+    }
+    $check = 1
+    while ($check < $n) {
+        guard (self::compareIndexEntries($sorted[$check - 1], $sorted[$check], $specs) < 0) : {
+            throw "SQLite index contains a duplicate (key, rowid) entry"
+        }
+        $check++
+    }
+    return $sorted
+}
+
+private static func writeIndexBTree(JossBytes $image, int $pageSize, int $root, array<JossSQLiteDiskIndexEntry> $entries, string? $sql) : void {
+    int $n = count($entries)
+    ($n == 0) ? {
+        self::writeTypedPage($image, $pageSize, $root, [], 0, 10)
+        return
+    }
+    array<map> $specs = self::parseIndexSpecs($sql)
+    array<JossSQLiteDiskIndexEntry> $sorted = self::sortIndexEntries($entries, $specs)
+    array<JossBytes> $records = []
+    foreach ($sorted as $entry) {
+        array<JossSQLiteDiskField> $recordFields = []
+        foreach ($entry->keys as $k) {
+            $recordFields[] = $k
+        }
+        $recordFields[] = self::intField($entry->rowid)
+        $records[] = JossSQLiteRecordWriter::encodeDiskFields($recordFields)
+    }
+
+    int $used = 8
+    bool $fitsRoot = true
+    foreach ($records as $rec) {
+        $used = $used + 2 + self::indexCellSize($pageSize, $rec->len(), false)
+        ($used > $pageSize) ? {
+            $fitsRoot = false
+            break
+        }
+    }
+    ($fitsRoot) ? {
+        self::emitIndexLeafPage($image, $pageSize, $root, $records)
+        return
+    }
+
+    // Bottom-up balanced index B-tree: interior nodes hold divider records
+    // that are not duplicated in either adjacent child subtree.
+    array<int> $levelPages = []
+    array<JossBytes> $dividers = []
+    array<JossBytes> $leafBucket = []
+    $used = 8
+    int $i = 0
+    while ($i < $n) {
+        JossBytes $rec = $records[$i]
+        int $space = 2 + self::indexCellSize($pageSize, $rec->len(), false)
+        ($used + $space > $pageSize) ? {
+            ($i + 1 < $n) ? {
+                int $leafPage = self::allocatePage($image, $pageSize)
+                self::emitIndexLeafPage($image, $pageSize, $leafPage, $leafBucket)
+                $levelPages[] = $leafPage
+                $dividers[] = $rec
+                $leafBucket = []
+                $used = 8
+                $i++
+                continue
+            }
+            int $lastIdx = count($leafBucket) - 1
+            guard ($lastIdx >= 1) : {
+                throw "SQLite index leaf page cannot hold enough cells to split"
+            }
+            JossBytes $promoted = $leafBucket[$lastIdx]
+            array<JossBytes> $trimmed = []
+            int $t = 0
+            while ($t < $lastIdx) {
+                $trimmed[] = $leafBucket[$t]
+                $t++
+            }
+            int $leftPage = self::allocatePage($image, $pageSize)
+            self::emitIndexLeafPage($image, $pageSize, $leftPage, $trimmed)
+            $levelPages[] = $leftPage
+            $dividers[] = $promoted
+            int $rightPage = self::allocatePage($image, $pageSize)
+            self::emitIndexLeafPage($image, $pageSize, $rightPage, [$rec])
+            $levelPages[] = $rightPage
+            $leafBucket = []
+            break
+        }
+        $leafBucket[] = $rec
+        $used = $used + $space
+        $i++
+    }
+    (count($leafBucket) > 0) ? {
+        int $finalLeaf = self::allocatePage($image, $pageSize)
+        self::emitIndexLeafPage($image, $pageSize, $finalLeaf, $leafBucket)
+        $levelPages[] = $finalLeaf
+    }
+
+    while (true) {
+        int $divCount = count($dividers)
+        int $rootUsed = 12
+        bool $fitsInteriorRoot = true
+        int $r = 0
+        while ($r < $divCount) {
+            $rootUsed = $rootUsed + 2 + self::indexCellSize($pageSize, $dividers[$r]->len(), true)
+            ($rootUsed > $pageSize) ? {
+                $fitsInteriorRoot = false
+                break
+            }
+            $r++
+        }
+        ($fitsInteriorRoot) ? {
+            self::emitIndexInteriorPage($image, $pageSize, $root, $levelPages, $dividers, $levelPages[$divCount])
+            return
+        }
+
+        array<int> $nextPages = []
+        array<JossBytes> $nextDividers = []
+        array<int> $childBucket = []
+        array<JossBytes> $divBucket = []
+        $used = 12
+        int $k = 0
+        while ($k < $divCount) {
+            JossBytes $divRec = $dividers[$k]
+            int $space = 2 + self::indexCellSize($pageSize, $divRec->len(), true)
+            ($used + $space > $pageSize) ? {
+                ($k + 1 < $divCount) ? {
+                    int $intPage = self::allocatePage($image, $pageSize)
+                    self::emitIndexInteriorPage($image, $pageSize, $intPage, $childBucket, $divBucket, $levelPages[$k])
+                    $nextPages[] = $intPage
+                    $nextDividers[] = $divRec
+                    $childBucket = []
+                    $divBucket = []
+                    $used = 12
+                    $k++
+                    continue
+                }
+                int $lastIdx = count($divBucket) - 1
+                guard ($lastIdx >= 1) : {
+                    throw "SQLite index interior page cannot hold enough cells to split"
+                }
+                int $lastChild = $childBucket[$lastIdx]
+                JossBytes $promotedDiv = $divBucket[$lastIdx]
+                array<int> $trimmedChildren = []
+                array<JossBytes> $trimmedDivs = []
+                int $t = 0
+                while ($t < $lastIdx) {
+                    $trimmedChildren[] = $childBucket[$t]
+                    $trimmedDivs[] = $divBucket[$t]
+                    $t++
+                }
+                int $leftInt = self::allocatePage($image, $pageSize)
+                self::emitIndexInteriorPage($image, $pageSize, $leftInt, $trimmedChildren, $trimmedDivs, $lastChild)
+                $nextPages[] = $leftInt
+                $nextDividers[] = $promotedDiv
+                int $rightInt = self::allocatePage($image, $pageSize)
+                self::emitIndexInteriorPage($image, $pageSize, $rightInt, [$levelPages[$k]], [$divRec], $levelPages[$k + 1])
+                $nextPages[] = $rightInt
+                $childBucket = []
+                $divBucket = []
+                break
+            }
+            $childBucket[] = $levelPages[$k]
+            $divBucket[] = $divRec
+            $used = $used + $space
+            $k++
+        }
+        (count($divBucket) > 0) ? {
+            int $finalInt = self::allocatePage($image, $pageSize)
+            self::emitIndexInteriorPage($image, $pageSize, $finalInt, $childBucket, $divBucket, $levelPages[$divCount])
+            $nextPages[] = $finalInt
+        }
+        $levelPages = $nextPages
+        $dividers = $nextDividers
+    }
+}
+
+private static func emitIndexLeafPage(JossBytes $image, int $pageSize, int $page, array<JossBytes> $records) : void {
+    array<JossBytes> $cells = []
+    foreach ($records as $rec) {
+        $cells[] = self::indexCell($image, $pageSize, 0, $rec)
+    }
+    self::writeTypedPage($image, $pageSize, $page, $cells, 0, 10)
+}
+
+private static func emitIndexInteriorPage(JossBytes $image, int $pageSize, int $page, array<int> $children, array<JossBytes> $dividers, int $rightmost) : void {
+    array<JossBytes> $cells = []
+    int $i = 0
+    while ($i < count($dividers)) {
+        $cells[] = self::indexCell($image, $pageSize, $children[$i], $dividers[$i])
+        $i++
+    }
+    self::writeTypedPage($image, $pageSize, $page, $cells, $rightmost, 2)
+}
+
+private static func indexCellSize(int $pageSize, int $payloadLen, bool $interior) : int {
+    int $local = self::indexLocalSize($pageSize, $payloadLen)
+    JossBytes $varint = new JossBytes()
+    JossSQLiteRecordWriter::writeVarint($varint, $payloadLen)
+    return ($interior ? 4 : 0) + $varint->len() + $local + (($local < $payloadLen) ? 4 : 0)
+}
+
+private static func indexCell(JossBytes $image, int $pageSize, int $leftChild, JossBytes $record) : JossBytes {
+    int $length = $record->len()
+    int $local = self::indexLocalSize($pageSize, $length)
+    JossBytes $cell = new JossBytes()
+    ($leftChild > 0) ? {
+        $cell->writeU32BE($leftChild)
+    }
+    JossSQLiteRecordWriter::writeVarint($cell, $length)
+    int $index = 0
+    while ($index < $local) {
+        $cell->writeU8($record->readU8($index))
+        $index++
+    }
+    ($local < $length) ? {
+        self::writeOverflowChain($image, $pageSize, $cell, $record, $local)
+    }
+    return $cell
+}
+
+private static func writeDiskRows(JossBytes $image, int $pageSize, int $root, array<JossSQLiteDiskRow> $rows, int $rowidAliasIndex) : void {
+    guard ($rowidAliasIndex >= - 1) : {
+        throw "SQLite table rowid alias index is invalid"
+    }
+    int $previous = 0
+    bool $first = true
+    int $used = 8
+    array<JossBytes> $cells = []
+    array<JossSQLiteImageChild> $children = []
+    foreach ($rows as $row) {
+        guard ($first || $row->rowid > $previous) : {
+            throw "SQLite image rows require unique rowids in ascending order"
+        }
+        array<JossSQLiteDiskField> $storage = $row->fields
+        ($rowidAliasIndex >= 0) ? {
+            guard ($rowidAliasIndex < count($storage)) : {
+                throw "SQLite rowid alias column index is outside the row"
+            }
+            array<JossSQLiteDiskField> $aliased = []
+            int $col = 0
+            while ($col < count($storage)) {
+                $aliased[] = ($col == $rowidAliasIndex) ? self::nullField() : $storage[$col]
+                $col++
+            }
+            $storage = $aliased
+        }
+        JossBytes $record = JossSQLiteRecordWriter::encodeDiskFields($storage)
+        JossBytes $cell = self::leafCell($image, $pageSize, $row->rowid, $record)
+        int $space = 2 + $cell->len()
+        ($used + $space > $pageSize) ? {
+            int $page = self::allocatePage($image, $pageSize)
+            self::writePage($image, $pageSize, $page, $cells, 0)
+            $children[] = new JossSQLiteImageChild($page, $previous)
+            $cells = []
+            $used = 8
+        }
+        $cells[] = $cell
+        $used = $used + $space
+        $previous = $row->rowid
+        $first = false
+    }
+    int $rootSpace = $root == 1 ? $pageSize - 100 : $pageSize
+    (count($children) == 0 && $used <= $rootSpace) ? {
+        self::writePage($image, $pageSize, $root, $cells, 0)
+        return
+    }
+    int $page = self::allocatePage($image, $pageSize)
+    self::writePage($image, $pageSize, $page, $cells, 0)
+    $children[] = new JossSQLiteImageChild($page, $previous)
+    self::writeInteriorLevels($image, $pageSize, $root, $rootSpace, $children)
+}
+
+private static func writeRows(JossBytes $image, int $pageSize, int $root, array<JossSQLiteImageRow> $rows, int $valueCount) : void {
     int $previous = 0
     bool $first = true
     int $used = 8
@@ -196,7 +835,11 @@ while ($i < $count) {
 return $sql . ")"
 }
 
-private static func writeHeader(JossBytes $image, int $pageSize): void {
+private static func writeHeader(JossBytes $image, int $pageSize) : void {
+    self::writeFullHeader($image, $pageSize, 1, 1)
+}
+
+private static func writeFullHeader(JossBytes $image, int $pageSize, int $changeCounter, int $schemaCookie) : void {
     array<int> $signature = [83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0]
     int $offset = 0
     foreach ($signature as $byte) {
@@ -206,18 +849,19 @@ private static func writeHeader(JossBytes $image, int $pageSize): void {
     JossSQLiteImageWriter::writeU16($image, 16, $pageSize == 65536 ? 1 : $pageSize)
     $image->writeAt(18, 1)
     $image->writeAt(19, 1)
+    $image->writeAt(20, 0)
     $image->writeAt(21, 64)
     $image->writeAt(22, 32)
     $image->writeAt(23, 32)
-    $image->writeAt(27, 1) // Change counter.
+    self::writeU32($image, 24, $changeCounter)
     self::writeU32($image, 28, intval($image->len() / $pageSize))
-    $image->writeAt(43, 1) // Schema cookie.
-    $image->writeAt(47, 4) // Schema format.
-    $image->writeAt(59, 1) // UTF-8.
-    $image->writeAt(95, 1) // Version-valid-for counter.
+    self::writeU32($image, 40, $schemaCookie)
+    self::writeU32($image, 44, 4) // Schema format.
+    self::writeU32($image, 56, 1) // UTF-8.
+    self::writeU32($image, 92, $changeCounter) // Version-valid-for counter.
 }
 
-private static func leafCell(JossBytes $image, int $pageSize, int $rowid, JossBytes $record): JossBytes {
+private static func leafCell(JossBytes $image, int $pageSize, int $rowid, JossBytes $record) : JossBytes {
     int $length = $record->len()
     int $local = JossSQLiteFormat::tableLeafLocalSize($pageSize, $length)
     JossBytes $cell = new JossBytes()
@@ -229,27 +873,36 @@ private static func leafCell(JossBytes $image, int $pageSize, int $rowid, JossBy
         $index++
     }
     ($local < $length) ? {
-        int $page = self::allocatePage($image, $pageSize)
-        $cell->writeU32BE($page)
-        while ($index < $length) {
-            int $offset = ($page - 1) * $pageSize
-            int $end = $offset + $pageSize
-            int $output = $offset + 4
-            while ($index < $length && $output < $end) {
-                $image->writeAt($output, $record->readU8($index))
-                $index++
-                $output++
-            }
-            ($index < $length) ? {
-                $page = self::allocatePage($image, $pageSize)
-                self::writeU32($image, $offset, $page)
-            }
-        }
+        self::writeOverflowChain($image, $pageSize, $cell, $record, $local)
     }
     return $cell
 }
 
+private static func writeOverflowChain(JossBytes $image, int $pageSize, JossBytes $cell, JossBytes $record, int $index) : void {
+    int $length = $record->len()
+    int $page = self::allocatePage($image, $pageSize)
+    $cell->writeU32BE($page)
+    while ($index < $length) {
+        int $offset = ($page - 1) * $pageSize
+        int $end = $offset + $pageSize
+        int $output = $offset + 4
+        while ($index < $length && $output < $end) {
+            $image->writeAt($output, $record->readU8($index))
+            $index++
+            $output++
+        }
+        ($index < $length) ? {
+            $page = self::allocatePage($image, $pageSize)
+            self::writeU32($image, $offset, $page)
+        }
+    }
+}
+
 private static func writePage(JossBytes $image, int $pageSize, int $page, array<JossBytes> $cells, int $rightmost) : void {
+    self::writeTypedPage($image, $pageSize, $page, $cells, $rightmost, ($rightmost == 0) ? 13 : 5)
+}
+
+private static func writeTypedPage(JossBytes $image, int $pageSize, int $page, array<JossBytes> $cells, int $rightmost, int $pageType) : void {
     int $offset = ($page - 1) * $pageSize
     int $base = ($page == 1) ? 100 : $offset
     int $pointer = $base + (($rightmost == 0) ? 8 : 12)
@@ -268,9 +921,9 @@ private static func writePage(JossBytes $image, int $pageSize, int $page, array<
         }
         $pointer = $pointer + 2
     }
-    $image->writeAt($base, ($rightmost == 0) ? 13 : 5)
+    $image->writeAt($base, $pageType)
     self::writeU16($image, $base + 3, count($cells))
-    self::writeU16($image, $base + 5, $content)
+    self::writeU16($image, $base + 5, ($content == 65536) ? 0 : $content)
     ($rightmost != 0) ? {
         self::writeU32($image, $base + 8, $rightmost)
     }
@@ -281,7 +934,7 @@ private static func writeU32(JossBytes $image, int $offset, int $number) : void 
     self::writeU16($image, $offset + 2, $number)
 }
 
-private static func writeU16(JossBytes $image, int $offset, int $number): void {
+private static func writeU16(JossBytes $image, int $offset, int $number) : void {
     $image->writeAt($offset, $number >> 8)
     $image->writeAt($offset + 1, $number)
 }

@@ -285,8 +285,7 @@ O cliente nativo do MySQL serializa cada comando e sua resposta completa na
 conexão compartilhada quando requisições HTTP, callbacks WebSocket e tarefas
 assíncronas são executados em paralelo.
 
-No Linux, o runtime carrega `libsqlite3.so.0` na primeira chamada ao SQLite.
-Um servidor MySQL pode iniciar e atender consultas sem essa biblioteca.
+O SQLite é executado 100% em Joss puro sobre syscalls de arquivo do sistema operacional (`std/database/sqlite_pure_engine.joss`), sem carregar `libsqlite3.so.0` nem `sqlite3.dll` no Linux, macOS, Windows ou Android.
 
 Fuentes: [builder](../../pkg/core/database.go),
 [lecturas](../../pkg/core/database_read.go), [inserts](../../pkg/core/database_insert.go),

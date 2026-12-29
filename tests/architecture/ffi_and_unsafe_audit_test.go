@@ -240,28 +240,24 @@ func lineOfOffset(s string, offset int) int {
 }
 
 // TestArchitecture_FFIDynamicLibraryLifecycleAudit validates:
-//   - dlclose / FreeLibrary only appear inside approved process-wide provider
-//     cache race-loser paths.
+//   - No dynamic library loader or unloader symbols (dlopen, dlsym, dlclose,
+//     LoadLibrary*, GetProcAddress, FreeLibrary) appear in std/**/*.joss
+//     (excluding std/compiler/).
 //   - extern "C"/"win64" library "<non-empty>" blocks only appear in files
 //     authorized in std/authority.go.
-//   - Paired resource cleanup contracts for getaddrinfo/freeaddrinfo,
-//     sqlite3_open/sqlite3_close, and sqlite3_prepare/sqlite3_finalize.
+//   - Paired resource cleanup contracts for getaddrinfo/freeaddrinfo.
 func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
 	allowedRaw := parseNeedsRawMemoryAllowlist(t, repoRoot)
 	files := walkStdJossFiles(t, repoRoot)
 
-	approvedCloseFiles := map[string]bool{
-		"std/sys/sqlite.linux.joss": true,
-	}
+	approvedCloseFiles := map[string]bool{}
 
-	reUnload := regexp.MustCompile(`\b(dlclose|FreeLibrary)\b`)
-	reLoad := regexp.MustCompile(`\b(dlopen|LoadLibraryA)\b`)
+	reDynamicLoader := regexp.MustCompile(`\b(dlopen|dlsym|dlclose|LoadLibrary[A-Za-z0-9_]*|GetProcAddress|FreeLibrary)\b`)
 	reExternLib := regexp.MustCompile(`\bextern\s+"(?:C|win64)"\s+library\s+"([^"]+)"`)
 
 	var violations []string
-	var loadSites int
-	var closeSites int
+	var loaderSites int
 	var externLibSites int
 
 	for _, fullPath := range files {
@@ -280,20 +276,17 @@ func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 		codeOnly := stripJossCommentsAndStrings(raw)
 		noComments := stripJossCommentsOnly(raw)
 
-		for _, m := range reLoad.FindAllStringIndex(codeOnly, -1) {
-			loadSites++
-			_ = m
-		}
-
-		for _, m := range reUnload.FindAllStringIndex(codeOnly, -1) {
-			closeSites++
-			if !approvedCloseFiles[relSlash] {
-				sym := codeOnly[m[0]:m[1]]
-				line := lineOfOffset(codeOnly, m[0])
-				violations = append(violations, fmt.Sprintf(
-					"%s:%d: disallowed %s call; dynamic library unloading is only permitted in approved process-wide provider cache race-loser paths (std/sys/sqlite.linux.joss). Move cleanup to the provider cache or remove per-request/per-socket unload.",
-					relSlash, line, sym,
-				))
+		if !strings.HasPrefix(relSlash, "std/compiler/") {
+			for _, m := range reDynamicLoader.FindAllStringIndex(codeOnly, -1) {
+				loaderSites++
+				if !approvedCloseFiles[relSlash] {
+					sym := codeOnly[m[0]:m[1]]
+					line := lineOfOffset(codeOnly, m[0])
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: forbidden dynamic loader symbol %s; std/ must not load or unload dynamic libraries at runtime (only direct OS kernel externs are permitted).",
+						relSlash, line, sym,
+					))
+				}
 			}
 		}
 
@@ -321,8 +314,6 @@ func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 	}
 	contracts := []pairContract{
 		{relPath: "std/net/dial.joss", acquire: "joss_dial_resolve", release: "joss_dial_free"},
-		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_open", release: "sqlite3_close"},
-		{relPath: "std/database/sqlite_ffi.joss", acquire: "sqlite3_prepare", release: "sqlite3_finalize"},
 	}
 	for _, c := range contracts {
 		fullPath := filepath.Join(repoRoot, filepath.FromSlash(c.relPath))
@@ -353,8 +344,8 @@ func TestArchitecture_FFIDynamicLibraryLifecycleAudit(t *testing.T) {
 		}
 	}
 
-	t.Logf("scanned %d std/**/*.joss files (dlopen/LoadLibraryA=%d, dlclose/FreeLibrary=%d, extern-library=%d, pairs=%d)",
-		len(files), loadSites, closeSites, externLibSites, len(contracts))
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, dynamic-loader=%d, extern-library=%d, pairs=%d)",
+		len(files), loaderSites, externLibSites, len(contracts))
 
 	if len(violations) > 0 {
 		t.Fatalf("FFI dynamic library lifecycle audit failed (%d violation(s)):\n  %s",
@@ -757,7 +748,7 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 //   - native `struct ` declarations >= 6 (Phase 4B and 4D layouts).
 func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	const (
-		maxUnsafeBlocks  = 366
+		maxUnsafeBlocks  = 316
 		maxExplicitDecls = 618
 		minNativeStructs = 11
 	)
@@ -887,6 +878,126 @@ func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 
 	if len(violations) > 0 {
 		t.Fatalf("zero OpenSSL in std check failed (%d violation(s)):\n  %s",
+			len(violations), strings.Join(violations, "\n  "))
+	}
+}
+
+// TestArchitecture_OnlyOSKernelExterns enforces the Phase 4 zero-FFI policy
+// across std/**/*.joss (excluding std/compiler/):
+//   - extern declarations may only target OS kernel/base libraries or runtime
+//     intrinsics ("KERNEL32.dll", "ws2_32.dll", "bcrypt.dll", "USER32.dll",
+//     "SHELL32.dll", "/usr/lib/libSystem.B.dylib", "c", and "").
+//   - No dynamic loaders (dlopen, dlsym, dlclose, LoadLibrary*, GetProcAddress,
+//     FreeLibrary) or third-party shared libraries (sqlite3, libsqlite3,
+//     winsqlite3, libssl, libcrypto, crypt32.dll, or any other .so/.dll/.dylib)
+//     are permitted.
+func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	stdDir := filepath.Join(repoRoot, "std")
+
+	allowedLibs := map[string]bool{
+		"KERNEL32.dll":               true,
+		"ws2_32.dll":                 true,
+		"bcrypt.dll":                 true,
+		"USER32.dll":                 true,
+		"SHELL32.dll":                true,
+		"/usr/lib/libSystem.B.dylib": true,
+		"c":                          true,
+		"":                           true,
+	}
+
+	reExternLib := regexp.MustCompile(`\bextern\s+"[^"]+"\s+library\s+"([^"]*)"`)
+	reBannedLoader := regexp.MustCompile(`\b(dlopen|dlsym|dlclose|LoadLibrary[A-Za-z0-9_]*|GetProcAddress|FreeLibrary)\b`)
+	reBannedLibRef := regexp.MustCompile(`(?i)\b(libsqlite3|winsqlite3|libssl|libcrypto|crypt32\.dll)\b`)
+	reBannedSQLiteSym := regexp.MustCompile(`\bsqlite3_[A-Za-z0-9_]+\b`)
+	reSharedLibExt := regexp.MustCompile(`(?i)\.(so|dll|dylib)(\.\d+)*$`)
+
+	var violations []string
+	scanned := 0
+	externCount := 0
+
+	err := filepath.WalkDir(stdDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".joss") {
+			return nil
+		}
+		scanned++
+
+		relPath, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(relPath)
+
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		raw := string(rawBytes)
+		noComments := stripJossCommentsOnly(raw)
+		codeOnly := stripJossCommentsAndStrings(raw)
+
+		for _, m := range reExternLib.FindAllStringSubmatchIndex(noComments, -1) {
+			externCount++
+			lib := noComments[m[2]:m[3]]
+			if !allowedLibs[lib] {
+				line := lineOfOffset(noComments, m[0])
+				reason := "not in the OS kernel extern allowlist"
+				lower := strings.ToLower(lib)
+				if lower == "sqlite3" || strings.Contains(lower, "sqlite3") || strings.Contains(lower, "libssl") || strings.Contains(lower, "libcrypto") || lower == "crypt32.dll" {
+					reason = "explicitly banned third-party/non-kernel library"
+				} else if reSharedLibExt.MatchString(lib) {
+					reason = "disallowed shared library (.so/.dll/.dylib)"
+				}
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d: forbidden extern library %q (%s)",
+					relSlash, line, lib, reason,
+				))
+			}
+		}
+
+		for _, m := range reBannedLoader.FindAllStringIndex(codeOnly, -1) {
+			line := lineOfOffset(codeOnly, m[0])
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: forbidden dynamic loader symbol %q",
+				relSlash, line, codeOnly[m[0]:m[1]],
+			))
+		}
+
+		for _, m := range reBannedSQLiteSym.FindAllStringIndex(codeOnly, -1) {
+			line := lineOfOffset(codeOnly, m[0])
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: forbidden SQLite C FFI symbol %q",
+				relSlash, line, codeOnly[m[0]:m[1]],
+			))
+		}
+
+		for _, m := range reBannedLibRef.FindAllStringIndex(noComments, -1) {
+			line := lineOfOffset(noComments, m[0])
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: forbidden library reference %q",
+				relSlash, line, noComments[m[0]:m[1]],
+			))
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk std/: %v", err)
+	}
+
+	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, %d extern library declarations checked)", scanned, externCount)
+
+	if len(violations) > 0 {
+		t.Fatalf("OS-kernel-only extern audit failed (%d violation(s)):\n  %s",
 			len(violations), strings.Join(violations, "\n  "))
 	}
 }

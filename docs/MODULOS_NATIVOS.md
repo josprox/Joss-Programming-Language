@@ -149,7 +149,7 @@ puede recibir hot reload en desarrollo.
 | `UserStorage::get(token,nombre)`, `getToFile(token,nombre,destino)`, `delete(token,nombre)` | String/null, bool y bool respectivamente. Token puede ser usuario con user_token. |
 | `UserStorage::path([ruta])` | Ruta local bajo storage; no descarga objetos OCI. |
 
-La biblioteca estándar firma las solicitudes OCI desde Joss. En Linux usa `libcrypto.so.3` al firmar y en Windows usa CryptoAPI.
+La biblioteca estándar firma las solicitudes OCI en Joss puro mediante RSA-SHA256 (`std/auth/rsa_private_pure.joss`), sin OpenSSL (`libcrypto.so.3`) ni CryptoAPI.
 
 `Zip::extract(archivo,destino)` — En `run` y `build`, Joss Native extrae ZIP32 de un volumen con nombres ASCII y entradas almacenadas o DEFLATE. Requiere una carpeta de destino nueva con padre existente. Admite 4096 entradas, 128 MiB por archivo y 512 MiB en total. Si devuelve false, descarta el destino parcial.
 

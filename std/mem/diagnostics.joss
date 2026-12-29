@@ -93,10 +93,10 @@ public class JossMemDiagnostics {
             return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras HTTP/TLS saliente en " . $route . " -> revisar std/net/socket_tls_pure.joss, std/auth/tls13_connection.joss (TLS puro/glibc malloc)"
         }
         ($origin == "external_c_ffi_or_glibc" && $sqlCount > 0) ? {
-            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras SQL en " . $route . " -> revisar std/database/sqlite_ffi.joss, std/sys/sqlite.*.joss (SQLite/glibc malloc)"
+            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció tras SQL en " . $route . " -> revisar std/database/sqlite_pure_engine.joss (SQLite puro)"
         }
         ($origin == "external_c_ffi_or_glibc") ? {
-            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció en " . $route . " -> revisar fronteras extern/dlopen/glibc malloc"
+            return "[ORIGEN: LIBRERÍA EXTERNA / FFI / GLIBC] Heap Joss estable; RSS externo creció en " . $route . " -> revisar fronteras extern del SO"
         }
         ($origin == "joss_heap_growth") ? {
             return "[ORIGEN: LENGUAJE / HEAP JOSS] Crecimiento en heap administrado de Joss en " . $route . " -> revisar retención en std/mem/managed_heap.joss, cachés/estáticos o raíces vivas"
@@ -352,7 +352,6 @@ public func __joss_memory_watchdog_tick() : void {
         int $rssBeforeTrim = $rss
         JossRequestMetrics::collecting()
         joss_memory_gc_collect_raw()
-        __joss_os_malloc_trim()
         $rss = joss_memory_rss_raw()
         int $reclaimedKb = ($rssBeforeTrim > $rss && $rss > 0) ? (($rssBeforeTrim - $rss) >> 10) : 0
         ($reclaimedKb > 0) ? {

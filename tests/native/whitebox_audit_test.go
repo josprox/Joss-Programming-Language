@@ -1493,7 +1493,7 @@ print("AFTER_DROP:" . strval(Schema::hasTable("audit_users")));
 		}
 		want := "CONN:true\nCREATED:true\nHAS_TABLE:true\nHAS_COL_EMAIL:true\nHAS_COL_MISSING:false\nDROP:true\nAFTER_DROP:false"
 		if out != want {
-			t.Errorf("SQLite Schema DDL failed (missing sqlite3.h/libsqlite3 on Windows toolchain?):\ngot:\n%s\nwant:\n%s", out, want)
+			t.Errorf("SQLite Schema DDL failed:\ngot:\n%s\nwant:\n%s", out, want)
 		}
 	})
 

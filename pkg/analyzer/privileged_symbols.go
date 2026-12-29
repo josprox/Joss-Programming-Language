@@ -42,7 +42,6 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 	"__joss_checked_view_copy":            domainMem,
 	"__joss_view_base":                    domainMem,
 	"__joss_view_snapshot":                domainMem,
-	"__joss_cstr_to_string":               domainMem,
 	"__joss_buffer_create":                domainMem,
 	"__joss_buffer_grow":                  domainMem,
 	"__joss_buffer_destroy":               domainMem,
@@ -318,19 +317,7 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 	"__joss_view_tls_id":                 domainSocket,
 	"__joss_view_set_tls_id":             domainSocket,
 
-	// tls: cryptographic key helpers and SQLite FFI bindings
-	"sqlite3_open_v2":                     domainMem,
-	"sqlite3_bind_blob":                   domainMem,
-	"sqlite3_errmsg":                      domainMem,
-	"sqlite3_get_autocommit":              domainMem,
-	"sqlite3_db_mutex":                    domainMem,
-	"sqlite3_mutex_enter":                 domainMem,
-	"sqlite3_mutex_leave":                 domainMem,
-	"sqlite3_progress_handler":            domainMem,
-	"__joss_sqlite_invoke":                domainMem,
-	"__joss_linux_sqlite_dlopen":          domainMem,
-	"__joss_linux_sqlite_dlsym":           domainMem,
-	"__joss_linux_sqlite_dlclose":         domainMem,
+	// tls: cryptographic key helpers
 	"__joss_platform_rsa_sign":            domainTLS,
 	"__joss_rsa_b64_encode":               domainTLS,
 	"__joss_rsa_extract_pkcs1_from_pkcs8": domainTLS,
@@ -620,17 +607,15 @@ var internalPrivilegedMembers = map[string]privilegedDomain{
 	"JossOS::copyRaw":                    domainOS,
 	"JossOS::freadRaw":                   domainOS,
 	"JossOS::fwriteRaw":                  domainOS,
-	"__JossSQLiteProvider::address":      domainMem,
 	"JossNativeChannel::selectOperation": domainChannel,
 }
 
 // internalPrivilegedClasses is the canonical registry of raw-memory classes
 // whose direct instantiation is reserved for units authorized by sourceauth.Grant.
 var internalPrivilegedClasses = map[string]privilegedDomain{
-	"__JossSQLiteProvider": domainMem,
-	"JossRegion":           domainArena,
-	"JossRawArena":         domainArena,
-	"JossRawVec":           domainMem,
+	"JossRegion":   domainArena,
+	"JossRawArena": domainArena,
+	"JossRawVec":   domainMem,
 }
 
 func isInternalPrivilegedSymbol(name string) bool {

@@ -41,7 +41,6 @@
     },
     "joss.extern": {
       "std/auth/crypto_host.joss:joss_csprng_bytes": 1,
-      "std/database/sqlite_ffi.joss:joss_atomic_i32_load_callback": 1,
       "std/date/posix_clock.joss:clock_gettime": 1,
       "std/date/posix_clock.joss:localtime_r": 1,
       "std/date/task_timer.joss:__joss_timer_cancel": 1,
@@ -236,7 +235,6 @@
       "std/sys/io_async.darwin.joss:aio_return": 1,
       "std/sys/io_async.darwin.joss:fn___joss_file_aio_wait": 1,
       "std/sys/io_async.linux.joss:getpagesize": 1,
-      "std/sys/malloc_trim.linux.joss:malloc_trim": 1,
       "std/sys/os.joss:joss_darwin_file_aio_active": 1,
       "std/sys/os.joss:joss_darwin_file_aio_append": 1,
       "std/sys/os.joss:joss_darwin_file_aio_supported": 1,
@@ -299,32 +297,6 @@
       "std/sys/socket_io.darwin.joss:__joss_darwin_sendto_raw": 1,
       "std/sys/socket_io.darwin.joss:__joss_darwin_setsockopt_raw": 1,
       "std/sys/socket_io.darwin.joss:__joss_darwin_socket_raw": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_blob": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_int64": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_null": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_text": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_changes": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_close": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_column_count": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_column_int64": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_column_name": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_column_text": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_column_type": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_db_mutex": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_errmsg": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_finalize": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_get_autocommit": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_mutex_enter": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_mutex_leave": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_open": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_open_v2": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_prepare_v2": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_progress_handler": 1,
-      "std/sys/sqlite.darwin+windows.joss:sqlite3_step": 1,
-      "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlclose": 1,
-      "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlopen": 1,
-      "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlsym": 1,
-      "std/sys/sqlite.linux.joss:__joss_sqlite_invoke": 1,
       "std/sys/tcp_address.linux.joss:joss_linux_socket_adopt": 1,
       "std/sys/tcp_address.linux.joss:joss_linux_socket_connect": 1,
       "std/sys/timer.darwin.joss:nanosleep": 1,
@@ -393,19 +365,6 @@
       "std/http/runtime_helpers.joss:__joss_host_Plugin_path": 1
     },
     "joss.unsafe": {
-      "std/database/db_native.joss:JossDbState_finishRequest": 1,
-      "std/database/sqlite_ffi.joss:__joss_db_bind_params": 3,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_close_handle": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_execute_handle": 2,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_execute_statement": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_fail": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_open": 2,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle": 6,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_schema_cleanup": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_schema_lock": 2,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_schema_unlock": 1,
-      "std/database/sqlite_ffi.joss:__joss_sqlite_step": 3,
       "std/date/posix_clock.joss:__joss_posix_instant": 1,
       "std/date/posix_clock.joss:__joss_posix_local_offset": 1,
       "std/date/posix_clock.joss:__joss_posix_monotonic": 1,
@@ -609,7 +568,6 @@
       "std/sys/gc_probe.windows.joss:__joss_gc_measure": 1,
       "std/sys/io_async.darwin.joss:__joss_file_aio_cancel": 1,
       "std/sys/io_async.darwin.joss:__joss_file_aio_transfer": 1,
-      "std/sys/malloc_trim.linux.joss:__joss_os_malloc_trim": 1,
       "std/sys/os.joss:JossOS_allocRaw": 1,
       "std/sys/os.joss:JossOS_copyRaw": 2,
       "std/sys/os.joss:JossOS_fcloseRaw": 1,
@@ -649,29 +607,6 @@
       "std/sys/socket_io.darwin.joss:__joss_darwin_socket_result": 1,
       "std/sys/socket_io.linux-amd64.joss:__joss_platform_socket_event": 1,
       "std/sys/socket_io.linux-arm64.joss:__joss_platform_socket_event": 1,
-      "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address": 2,
-      "std/sys/sqlite.linux.joss:sqlite3_bind_blob": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_bind_int64": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_bind_null": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_bind_text": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_changes": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_close": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_column_count": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_column_int64": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_column_name": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_column_text": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_column_type": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_db_mutex": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_errmsg": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_finalize": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_get_autocommit": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_mutex_enter": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_mutex_leave": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_open": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_open_v2": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_prepare_v2": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_progress_handler": 1,
-      "std/sys/sqlite.linux.joss:sqlite3_step": 1,
       "std/sys/tcp_address.linux.joss:JossLinuxTCP_connectBytes": 2,
       "std/sys/timer.darwin.joss:__joss_timer_sleep": 1,
       "std/sys/timer.posix.joss:__joss_posix_timer_wait": 1,
@@ -2265,63 +2200,6 @@
         }
       ]
     },
-    "extern:__joss_linux_sqlite_dlclose": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlclose",
-          "platform": "linux/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_linux_sqlite_dlclose"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
-    "extern:__joss_linux_sqlite_dlopen": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlopen",
-          "platform": "linux/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_linux_sqlite_dlopen"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
-    "extern:__joss_linux_sqlite_dlsym": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.linux.joss:__joss_linux_sqlite_dlsym",
-          "platform": "linux/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_linux_sqlite_dlsym"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
     "extern:__joss_managed_alloc": {
       "family": "extern",
       "status": "pending",
@@ -3078,45 +2956,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "__joss_socket_wait_read"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:__joss_sqlite_invoke": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/sqlite.linux.joss:sqlite3_bind_blob",
-        "std/sys/sqlite.linux.joss:sqlite3_bind_int64",
-        "std/sys/sqlite.linux.joss:sqlite3_bind_null",
-        "std/sys/sqlite.linux.joss:sqlite3_bind_text",
-        "std/sys/sqlite.linux.joss:sqlite3_changes",
-        "std/sys/sqlite.linux.joss:sqlite3_close",
-        "std/sys/sqlite.linux.joss:sqlite3_column_count",
-        "std/sys/sqlite.linux.joss:sqlite3_column_int64",
-        "std/sys/sqlite.linux.joss:sqlite3_column_name",
-        "std/sys/sqlite.linux.joss:sqlite3_column_text",
-        "std/sys/sqlite.linux.joss:sqlite3_column_type",
-        "std/sys/sqlite.linux.joss:sqlite3_db_mutex",
-        "std/sys/sqlite.linux.joss:sqlite3_errmsg",
-        "std/sys/sqlite.linux.joss:sqlite3_finalize",
-        "std/sys/sqlite.linux.joss:sqlite3_get_autocommit",
-        "std/sys/sqlite.linux.joss:sqlite3_mutex_enter",
-        "std/sys/sqlite.linux.joss:sqlite3_mutex_leave",
-        "std/sys/sqlite.linux.joss:sqlite3_open",
-        "std/sys/sqlite.linux.joss:sqlite3_open_v2",
-        "std/sys/sqlite.linux.joss:sqlite3_prepare_v2",
-        "std/sys/sqlite.linux.joss:sqlite3_progress_handler",
-        "std/sys/sqlite.linux.joss:sqlite3_step"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.linux.joss:__joss_sqlite_invoke",
-          "platform": "linux/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "__joss_sqlite_invoke"
           ],
           "abi": "C"
         }
@@ -3934,7 +3773,8 @@
         "std/database/mysql_prepared_results.joss:JossMySQLPreparedResults_readFloat32",
         "std/database/mysql_prepared_results.joss:JossMySQLPreparedResults_readFloat64",
         "std/database/sqlite_record.joss:JossSQLiteRecord_real",
-        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_numberDefault"
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_numberDefault",
+        "std/database/sqlite_value.joss:JossSQLiteValue_formatReal"
       ],
       "joss_owners": [
         "std/math/decimal.joss:__joss_decimal_format"
@@ -4315,24 +4155,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "joss_abi_arm64"
-          ],
-          "abi": "C"
-        }
-      ]
-    },
-    "extern:joss_atomic_i32_load_callback": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "variants": [
-        {
-          "source": "std/database/sqlite_ffi.joss:joss_atomic_i32_load_callback",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_atomic_i32_load_callback"
           ],
           "abi": "C"
         }
@@ -5894,7 +5716,6 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/database/sqlite_ffi.joss:__joss_cstr_to_string",
         "std/mem/buffer.joss:JossBuffer_get",
         "std/mem/byte_view.joss:__joss_mem_read_u32_le",
         "std/mem/byte_view.joss:__joss_view_byte",
@@ -6039,6 +5860,16 @@
         "std/database/postgres_native.joss:__joss_pg_clear_parameters",
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
         "std/database/postgres_native.joss:__joss_postgres_connect",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_beginTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_commitTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_ensureRegistryLock",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_execInTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_execMemory",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_getPathMutex",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_loadLatestDiskSnapshot",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_open",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_registerConnection",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_removeConnection",
         "std/database/sqlserver_native.joss:__joss_sqlserver_connect",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_touchSnapshotPaused",
@@ -6098,6 +5929,16 @@
         "std/database/postgres_native.joss:__joss_pg_clear_parameters",
         "std/database/postgres_native.joss:__joss_pg_remember_parameter",
         "std/database/postgres_native.joss:__joss_postgres_connect",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_beginTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_commitTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_ensureRegistryLock",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_execInTx",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_execMemory",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_getPathMutex",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_loadLatestDiskSnapshot",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_open",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_registerConnection",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_removeConnection",
         "std/database/sqlserver_native.joss:__joss_sqlserver_connect",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_touchSnapshotPaused",
@@ -6132,7 +5973,6 @@
       "callers": [
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
-        "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
@@ -6162,7 +6002,6 @@
       "callers": [
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
-        "std/sys/sqlite.linux.joss:__JossSQLiteProvider_address",
         "std/system/worker_pool.joss:__joss_pool_start",
         "std/system/worker_pool.joss:__joss_pool_stop",
         "std/system/worker_pool.joss:__joss_pool_wait",
@@ -6586,7 +6425,6 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step",
         "std/date/worker_delay.joss:__joss_worker_delay",
         "std/mem/future_wait.joss:__joss_channel_event_register",
         "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch",
@@ -6819,25 +6657,6 @@
           "mode": "JIT+AOT",
           "labels": [
             "localtime_r"
-          ],
-          "abi": "C",
-          "library": "c"
-        }
-      ]
-    },
-    "extern:malloc_trim": {
-      "family": "extern",
-      "status": "pending",
-      "callers": [
-        "std/sys/malloc_trim.linux.joss:__joss_os_malloc_trim"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/malloc_trim.linux.joss:malloc_trim",
-          "platform": "linux/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "malloc_trim"
           ],
           "abi": "C",
           "library": "c"
@@ -7108,496 +6927,6 @@
           ],
           "abi": "win64",
           "library": "ws2_32.dll"
-        }
-      ]
-    },
-    "extern:sqlite3_bind_blob": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_bind_blob"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_blob",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_bind_blob"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_bind_int64": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_bind_int64"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_int64",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_bind_int64"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_bind_null": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_bind_null"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_null",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_bind_null"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_bind_text": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_bind_text"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_bind_text",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_bind_text"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_changes": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_execute_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_changes"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_changes",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_changes"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_close": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/db_native.joss:JossDbState_finishRequest",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_close_handle",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_open"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_close"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_close",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_close"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_column_count": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_column_count"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_column_count",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_column_count"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_column_int64": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_column_int64"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_column_int64",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_column_int64"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_column_name": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_column_name"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_column_name",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_column_name"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_column_text": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_column_text"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_column_text",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_column_text"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_column_type": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_column_type"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_column_type",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_column_type"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_db_mutex": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_cleanup",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_lock",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_db_mutex"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_db_mutex",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_db_mutex"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_errmsg": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_fail"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_errmsg"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_errmsg",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_errmsg"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_finalize": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_execute_statement",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_finalize"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_finalize",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_finalize"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_get_autocommit": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_lock"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_get_autocommit"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_get_autocommit",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_get_autocommit"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_mutex_enter": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_lock",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_mutex_enter"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_mutex_enter",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_mutex_enter"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_mutex_leave": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_cleanup",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_schema_unlock",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_mutex_leave"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_mutex_leave",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_mutex_leave"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_open": {
-      "family": "extern",
-      "status": "partial",
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_open"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_open",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_open"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_open_v2": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_open"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_open_v2"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_open_v2",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_open_v2"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_prepare_v2": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_execute_handle",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_query_handle"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_prepare_v2"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_prepare_v2",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_prepare_v2"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_progress_handler": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_progress_handler"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_progress_handler",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_progress_handler"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
-        }
-      ]
-    },
-    "extern:sqlite3_step": {
-      "family": "extern",
-      "status": "partial",
-      "callers": [
-        "std/database/sqlite_ffi.joss:__joss_sqlite_step"
-      ],
-      "joss_owners": [
-        "std/sys/sqlite.linux.joss:sqlite3_step"
-      ],
-      "variants": [
-        {
-          "source": "std/sys/sqlite.darwin+windows.joss:sqlite3_step",
-          "platform": "windows/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "sqlite3_step"
-          ],
-          "abi": "C",
-          "library": "sqlite3"
         }
       ]
     },
@@ -13090,6 +12419,8 @@
         "std/database/mysql_prepared_wire.joss:JossMySQLPreparedWire_writeParameter",
         "std/database/postgres_prepared_wire.joss:JossPostgresWire_binaryLength",
         "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeField",
+        "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_readHeaderMeta",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fromBinding",
         "std/database/sqlserver_rpc.joss:JossSqlServerRpc_declarationType",
         "std/database/sqlserver_rpc.joss:JossSqlServerRpc_parameter",
         "std/database/wire.joss:JossDbWire_pgTextLength",
@@ -13208,6 +12539,7 @@
         "std/database/postgres_scram.joss:JossPostgresScram_escapeUsername",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_byteSlice",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_tokenQuoted",
+        "std/database/sqlite_value.joss:JossSQLiteValue_intToHex",
         "std/database/sqlserver_rpc.joss:JossSqlServerRpc_markers",
         "std/date/format.joss:DateFormatter_formatEpoch",
         "std/date/timezone.joss:TimeZoneRules_abbreviation",
@@ -13654,6 +12986,7 @@
         "std/database/mysql_prepared_results.joss:JossMySQLPreparedResults_readFloat64",
         "std/database/sqlite_record.joss:JossSQLiteRecord_real",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_numberDefault",
+        "std/database/sqlite_value.joss:JossSQLiteValue_formatReal",
         "symbol:__joss_display_word"
       ],
       "joss_owners": [
@@ -18622,6 +17955,8 @@
       "status": "partial",
       "callers": [
         "ir:Lowerer.lowerExpression",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnSubstr",
         "std/strings/utf8.joss:__joss_utf8_substr"
       ],
       "joss_owners": [
@@ -18652,7 +17987,9 @@
         "std/database/model_native.joss:__joss_model_cast_attribute",
         "std/database/mysql_prepared_wire.joss:JossMySQLPreparedWire_execute",
         "std/database/postgres_prepared_wire.joss:JossPostgresWire_binaryLength",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_evalDefaultForColumn",
         "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeField",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fromBinding",
         "std/database/sqlserver_rpc.joss:JossSqlServerRpc_declarationType",
         "std/database/sqlserver_rpc.joss:JossSqlServerRpc_execute",
         "std/database/transfer_file.joss:JossDatabaseTransfer_restoreFrames",
@@ -18720,7 +18057,24 @@
         "std/auth/tls_pure_session.joss:JossPureTLSSession_writeString",
         "std/collections/extrema.joss:__joss_extreme_less",
         "std/compiler/native/host/bridge.joss:NativeWireBuffer_fromString",
-        "std/database/sqlite_ffi.joss:__joss_sqlite_bind_blob_hex",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_appendColumnToCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_normalizeCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_replaceColumnNameInCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_replaceTableNameInCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_valueSignature",
+        "std/database/sqlite_sql_lexer.joss:JossSQLLexer_sliceRaw",
+        "std/database/sqlite_sql_lexer.joss:JossSQLLexer_tokenize",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_compareText",
+        "std/database/sqlite_value.joss:JossSQLiteValue_decodeCodepoints",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnPrintf",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fromHexBlob",
+        "std/database/sqlite_value.joss:JossSQLiteValue_parseIntegerOrReal",
+        "std/database/sqlite_value.joss:JossSQLiteValue_parsePrefixFloat",
+        "std/database/sqlite_value.joss:JossSQLiteValue_parsePrefixInt",
+        "std/database/sqlite_value.joss:JossSQLiteValue_parsePrefixNumeric",
+        "std/database/sqlite_value.joss:JossSQLiteValue_parseStrictNumber",
+        "std/database/sqlite_value.joss:JossSQLiteValue_toBytes",
         "std/http/client_host.joss:__joss_host_Http_request_impl",
         "std/http/client_host.joss:__joss_http_decode_chunks",
         "std/math/number_text.joss:__joss_parse_float",
@@ -19188,6 +18542,35 @@
         "std/database/postgres_scram.joss:JossPostgresScram_parseAttributes",
         "std/database/postgres_scram.joss:JossPostgresScram_verifyServerFinal",
         "std/database/schema_host.joss:__joss_schema_change_prefix",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_appendOverflow",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_buildAutoindexes",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_loadFromDisk",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_scanTableBTree",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addTrigger",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addView",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_getIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_getTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_getTrigger",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_getView",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeTrigger",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeView",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_getPathMutex",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_lookupConnection",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_removeConnection",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_buildRowMap",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_dedupeResult",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalAggExpr",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalAggregate",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalRecursiveCTE",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execCompoundSelect",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execGroupedProjection",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_materializeTableRef",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteRowScope_lookupColumn",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_makeParamExpr",
         "std/database/transfer_file.joss:JossDatabaseTransfer_checkColumns",
         "std/http/session_host.joss:JossHTTPContext_input",
         "std/mem/index_present.joss:__joss_index_present",
@@ -19330,6 +18713,9 @@
       "callers": [
         "std/database/model_native.joss:Model_save",
         "std/database/mysql_prepared_wire.joss:JossMySQLPreparedWire_writeParameter",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_compareIndexEntries",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_loadFromDisk",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_loadLatestDiskSnapshot",
         "std/http/session_snapshot.joss:JossSessionSnapshot_encodeValue",
         "std/http/view_template.joss:JossViewTemplate_renderIfBlocks",
         "std/json/encoder.joss:JSONEncoder_encodeValue",
@@ -19717,17 +19103,114 @@
         "std/database/schema_sqlite.joss:__joss_sqlite_has_relationship",
         "std/database/schema_sqlite.joss:__joss_sqlite_rebuild_foreign",
         "std/database/sqlite_btree.joss:JossSQLiteBTree_scanPages",
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params",
         "std/database/sqlite_format.joss:JossSQLiteFormat_isHeaderSignature",
         "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_buildDatabase",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_buildFullDatabase",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_compareDiskFields",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_compareIndexEntries",
         "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_createTableSQL",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_emitIndexInteriorPage",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_parseIndexSpecs",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_sortIndexEntries",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writeDiskRows",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writeIndexBTree",
         "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writeInteriorLevels",
-        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writePage",
         "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writeRows",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_writeTypedPage",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_buildAutoindexes",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_defaultBlobHex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_evalSimplePartialWhere",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_loadFromDisk",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_pragmaForeignKeyListRows",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_pragmaTableListRows",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_scanTableBTree",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_sortRowsByRowid",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_toDiskImage",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addTrigger",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_addView",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_rebuildMaps",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeTrigger",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeView",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_syncSequenceTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_syncSequencesFromTable",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteTable_columnCount",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteTable_findColumnIndex",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteTable_findRowIndexByRowid",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_commitDiskImageLocked",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_runBatch",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_applyOnDeleteForeignKeys",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_buildRowMap",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_compareSortKeys",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_conflictDescription",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_dedupeResult",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_deleteRowAt",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_emptyNullScope",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalAggExpr",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalAggregate",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalCaseAgg",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalCaseExpr",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalExpr",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalFromJoin",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalInExpr",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalRecursiveCTE",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execAlterTable",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execCompoundSelect",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execCreateIndex",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execDMLWithCTEs",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execDelete",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execGroupedProjection",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execInsert",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execPragma",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execSelectCore",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execSelectWithCTEs",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execUpdate",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_expandStar",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_exprHasAggregate",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_findConflictRowIndex",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_findTupleMatch",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_fireTriggers",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_isAggregateQuery",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_joinMatches",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_loadCTEs",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_materializePragmaTVF",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_materializeTableRef",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_normalizeCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_nullScopeLike",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_replaceTableNameInCreateSQL",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_resolveOutputColumnNames",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_sliceResultLimit",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_sortResultWithScopes",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_validateForeignKeys",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteResult_toJossRows",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteRowScope_lookupColumn",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteRowScope_merge",
+        "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeDiskField",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_definition",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_isCurrentTimestampDefault",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_omittedValue",
-        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_parse",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_parseDetailed",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_parseForeignKeyClause",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_tablePrimaryKey",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_tableUnique",
         "std/database/sqlite_snapshot.joss:JossSQLiteSnapshot_readRows",
         "std/database/sqlite_snapshot.joss:JossSQLiteSnapshot_tableFields",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_advance",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_current",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseCaseExpr",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_peek",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_codepointInSet",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnInstr",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnPrintf",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnReplace",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnRound",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnSubstr",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnTrim",
+        "std/database/sqlite_value.joss:JossSQLiteValue_likeMatch",
         "std/database/sqlserver_ddl.joss:__joss_sqlserver_create_table_sql",
         "std/database/sqlserver_native.joss:__joss_sqlserver_read_insert_key",
         "std/database/sqlserver_native.joss:__joss_tds_check_result",
@@ -19942,7 +19425,6 @@
         "std/collections/extrema.joss:__joss_extreme_less",
         "std/database/blueprint.joss:Blueprint_default",
         "std/database/grandb.joss:GranDB_insertGetId",
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params",
         "std/date/timer.joss:__joss_delay_nanos",
         "std/http/session_snapshot.joss:JossSessionSnapshot_decodeValue",
         "std/math/math.joss:__joss_abs_mixed",
@@ -21777,16 +21259,69 @@
         "std/database/sqlite_btree.joss:JossSQLiteBTree_appendOverflow",
         "std/database/sqlite_btree.joss:JossSQLiteBTree_findInPages",
         "std/database/sqlite_btree.joss:JossSQLiteBTree_scanPages",
-        "std/database/sqlite_ffi.joss:__joss_db_bind_params",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_fieldClassRank",
+        "std/database/sqlite_image_writer.joss:JossSQLiteImageWriter_parseIndexSpecs",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_appendOverflow",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_buildAutoindexes",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_decodeRecordValues",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_evalDefaultForColumn",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteCatalog_scanTableBTree",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_clone",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_getSequence",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_hasSequence",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_removeSequence",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_renameSequence",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_setSequence",
+        "std/database/sqlite_pure_catalog.joss:JossPureSQLiteDatabase_syncSequenceTable",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_executeHandle",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_lookupConnection",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_queryHandle",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_registerConnection",
+        "std/database/sqlite_pure_engine.joss:JossPureSQLiteRegistry_removeConnection",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_copyCteMap",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_evalFromJoin",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execInsert",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_execSelectCore",
+        "std/database/sqlite_pure_exec.joss:JossPureSQLiteExecCtx_valueSignature",
         "std/database/sqlite_record.joss:JossSQLiteRecord_readField",
+        "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeDiskField",
         "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeField",
+        "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_floatToBits",
         "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_apply",
         "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_readRecords",
         "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_restoreFiles",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_numberDefault",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_omittedValue",
+        "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_parseForeignKeyClause",
         "std/database/sqlite_snapshot.joss:JossSQLiteSnapshot_parseTableSchema",
         "std/database/sqlite_snapshot.joss:JossSQLiteSnapshot_tableFields",
+        "std/database/sqlite_sql_lexer.joss:JossSQLLexer_scanNumber",
+        "std/database/sqlite_sql_lexer.joss:JossSQLLexer_scanQuoted",
+        "std/database/sqlite_sql_lexer.joss:JossSQLLexer_tokenize",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_expectIdent",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_expectKw",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_expectOp",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_expectPunct",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parse",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseAlterTable",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseCreateIndex",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseCreateTable",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseCreateTrigger",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseCreateView",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseDelete",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseDrop",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseInsert",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseOptionalAlias",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parsePragma",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parsePrimary",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseStatement",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseTableRef",
+        "std/database/sqlite_sql_parser.joss:JossSQLParser_parseUpdate",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnPrintf",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fnQuote",
+        "std/database/sqlite_value.joss:JossSQLiteValue_formatReal",
+        "std/database/sqlite_value.joss:JossSQLiteValue_fromBinding",
+        "std/database/sqlite_value.joss:JossSQLiteValue_toText",
         "std/database/sqlite_wal.joss:JossSQLiteWAL_apply",
         "std/database/sqlserver_ddl.joss:__joss_sqlserver_column_definition",
         "std/database/sqlserver_native.joss:__joss_sqlserver_read_insert_key",
@@ -22015,6 +21550,8 @@
         "std/auth/tls13_connection.joss:JossTLS13Connection_negotiate",
         "std/auth/x509_store.joss:JossX509Store_findMatching",
         "std/database/session_storage.joss:JossDatabaseSessions_initialize",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_currentTimestampUtc",
         "std/date/datetime.joss:__joss_builtin_date",
         "std/date/datetime.joss:__joss_builtin_gmdate",
         "std/date/datetime.joss:__joss_host_DateTime_now",

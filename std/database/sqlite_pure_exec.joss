@@ -1,0 +1,3195 @@
+// Pure-Joss SQLite3 SQL executor (`std/database/sqlite_pure_exec.joss`).
+// Executes parsed JossSQLStmt ASTs against a JossPureSQLiteDatabase snapshot.
+// Zero unsafe, zero extern.
+public class JossPureSQLiteResult {
+    public array<string> $columns = []
+    public array<array<JossSQLiteValue >> $rows = []
+    public array<int>$rowids = []
+    public bool $mutated = false
+    public int $changes = 0
+    public int $lastInsertRowid = 0
+
+    public func toJossRows(): array {
+        array $out = []
+        int $colCount = count($this->columns)
+        foreach ($this->rows as $row) {
+            map<string, mixed>$rec = {
+        }
+        int $c = 0
+        while ($c<$colCount) {
+            JossSQLiteValue $v = ($c<count($row)) ? $row[$c] : JossSQLiteValue::nullVal()
+            $rec[$this->columns[$c]] = $v->toJossOutput()
+            $c++
+        }
+        $out[] = $rec
+    }
+    return $out
+}
+}
+
+public class JossPureSQLiteRowScope {
+    public array<string>$sources = []
+    public array<string>$schemas = []
+    public array<array<string >> $colNames = []
+    public array<array<JossSQLiteValue >> $values = []
+    public array<int>$rowids = []
+    public array<int>$rowidAliases = []
+    public map<string, JossSQLiteValue>$extraCols = {
+}
+public JossPureSQLiteRowScope|null $outer = null
+public map<string, JossSQLiteValue> |null $newRow = null
+public map<string, JossSQLiteValue> |null $oldRow = null
+public map<string, JossSQLiteValue> |null $excludedRow = null
+
+public static func empty(): JossPureSQLiteRowScope {
+    return new JossPureSQLiteRowScope()
+}
+
+public static func single(string $schema, string $alias, array<string>$cols, array<JossSQLiteValue>$vals, int $rowid, int $rowidAlias): JossPureSQLiteRowScope {
+    JossPureSQLiteRowScope $s = new JossPureSQLiteRowScope()
+    $s->sources = [__joss_utf8_lower($alias)]
+    $s->schemas = [__joss_utf8_lower($schema)]
+    array<string>$lowCols = []
+    foreach ($cols as $c) {
+        $lowCols[] = __joss_utf8_lower($c)
+    }
+    $s->colNames = [$lowCols]
+    $s->values = [$vals]
+    $s->rowids = [$rowid]
+    $s->rowidAliases = [$rowidAlias]
+    return $s
+}
+
+public func merge(JossPureSQLiteRowScope $right): JossPureSQLiteRowScope {
+    JossPureSQLiteRowScope $m = new JossPureSQLiteRowScope()
+    $m->outer = $this->outer
+    $m->newRow = $this->newRow
+    $m->oldRow = $this->oldRow
+    $m->excludedRow = $this->excludedRow
+    int $i = 0
+    while ($i<count($this->sources)) {
+        $m->sources[] = $this->sources[$i]
+        $m->schemas[] = $this->schemas[$i]
+        $m->colNames[] = $this->colNames[$i]
+        $m->values[] = $this->values[$i]
+        $m->rowids[] = $this->rowids[$i]
+        $m->rowidAliases[] = $this->rowidAliases[$i]
+        $i++
+    }
+    $i = 0
+    while ($i<count($right->sources)) {
+        $m->sources[] = $right->sources[$i]
+        $m->schemas[] = $right->schemas[$i]
+        $m->colNames[] = $right->colNames[$i]
+        $m->values[] = $right->values[$i]
+        $m->rowids[] = $right->rowids[$i]
+        $m->rowidAliases[] = $right->rowidAliases[$i]
+        $i++
+    }
+    return $m
+}
+
+public func lookupColumn(string $schema, string $table, string $name): JossSQLiteValue|null {
+    string $nKey = __joss_utf8_lower($name)
+    string $tKey = __joss_utf8_lower($table)
+    string $sKey = __joss_utf8_lower($schema)
+
+    // Special trigger and UPSERT pseudo-table qualifiers.
+    ($tKey == "new") ? {
+        map<string, JossSQLiteValue> |null $nr = $this->newRow
+        ($nr != null) ? {
+            (array_key_exists($nKey, $nr)) ? {
+                return $nr[$nKey]
+            }
+        }
+        return JossSQLiteValue::nullVal()
+    }
+    ($tKey == "old") ? {
+        map<string, JossSQLiteValue> |null $or = $this->oldRow
+        ($or != null) ? {
+            (array_key_exists($nKey, $or)) ? {
+                return $or[$nKey]
+            }
+        }
+        return JossSQLiteValue::nullVal()
+    }
+    ($tKey == "excluded") ? {
+        map<string, JossSQLiteValue> |null $ex = $this->excludedRow
+        ($ex != null) ? {
+            (array_key_exists($nKey, $ex)) ? {
+                return $ex[$nKey]
+            }
+        }
+        return JossSQLiteValue::nullVal()
+    }
+
+    // Check ordinary columns across sources.
+    int $si = 0
+    while ($si<count($this->sources)) {
+        ($tKey != "" && $this->sources[$si] != $tKey) ? {
+            $si++
+            continue
+        }
+        ($sKey != "" && $this->schemas[$si] != "" && $this->schemas[$si] != $sKey) ? {
+            $si++
+            continue
+        }
+        array<string>$cols = $this->colNames[$si]
+        int $ci = 0
+        while ($ci<count($cols)) {
+            ($cols[$ci] == $nKey) ? {
+                array<JossSQLiteValue>$vals = $this->values[$si]
+                return ($ci<count($vals)) ? $vals[$ci] : JossSQLiteValue::nullVal()
+            }
+            $ci++
+        }
+        $si++
+    }
+
+    // Check hidden rowid aliases if no ordinary column matched.
+    ($nKey == "rowid" || $nKey == "_rowid_" || $nKey == "oid") ? {
+        $si = 0
+        while ($si<count($this->sources)) {
+            ($tKey != "" && $this->sources[$si] != $tKey) ? {
+                $si++
+                continue
+            }
+            return JossSQLiteValue::intVal($this->rowids[$si])
+        }
+    }
+
+    // Unqualified extra aliases (for HAVING / ORDER BY).
+    ($tKey == "" && array_key_exists($nKey, $this->extraCols)) ? {
+        return $this->extraCols[$nKey]
+    }
+
+    // Walk outer scope for correlated subqueries.
+    JossPureSQLiteRowScope|null $outerScope = $this->outer
+    ($outerScope != null) ? {
+        return $outerScope->lookupColumn($schema, $table, $name)
+    }
+    return null
+}
+}
+
+public class JossPureSQLiteExecCtx {
+    public JossPureSQLiteDatabase $db = new JossPureSQLiteDatabase()
+    public array<JossSQLiteValue>$params = []
+    public bool $interruptible = true
+    public int $ops = 0
+    public bool $foreignKeys = false
+    public bool $legacyAlterTable = false
+    public bool $mutated = false
+    public int $changes = 0
+    public int $lastInsertRowid = 0
+    public int $triggerDepth = 0
+    public map<string, JossPureSQLiteResult>$ctes = {
+}
+public map<string, JossSQLiteValue> |null $triggerNew = null
+public map<string, JossSQLiteValue> |null $triggerOld = null
+
+public func tick() : void {
+    (!$this->interruptible) ? {
+        return
+    }
+    $this->ops = $this->ops + 1
+    ($this->ops >= 1000) ? {
+        $this->ops = 0
+        check_cancellation()
+    }
+}
+
+public static func execute(JossPureSQLiteDatabase $db, JossSQLStmt $stmt, array<JossSQLiteValue>$params, bool $foreignKeys, bool $legacyAlterTable, bool $interruptible, int $lastInsertRowid = 0) : JossPureSQLiteResult {
+    JossPureSQLiteExecCtx $ctx = new JossPureSQLiteExecCtx()
+    $ctx->db = $db
+    $ctx->params = $params
+    $ctx->foreignKeys = $foreignKeys
+    $ctx->legacyAlterTable = $legacyAlterTable
+    $ctx->interruptible = $interruptible
+    $ctx->lastInsertRowid = $lastInsertRowid
+    JossPureSQLiteResult $res = $ctx->execStmt($stmt)
+    $res->mutated = $ctx->mutated
+    $res->changes = $ctx->changes
+    $res->lastInsertRowid = $ctx->lastInsertRowid
+    return $res
+}
+
+private func baseScope() : JossPureSQLiteRowScope {
+    JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::empty()
+    $sc->newRow = $this->triggerNew
+    $sc->oldRow = $this->triggerOld
+    return $sc
+}
+
+public func execStmt(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    $this->tick()
+    string $k = $stmt->kind
+    ($k == "SELECT") ? {
+        return $this->execSelectWithCTEs($stmt, $this->baseScope())
+    }
+    ($k == "INSERT") ? {
+        return $this->execDMLWithCTEs($stmt, "INSERT")
+    }
+    ($k == "UPDATE") ? {
+        return $this->execDMLWithCTEs($stmt, "UPDATE")
+    }
+    ($k == "DELETE") ? {
+        return $this->execDMLWithCTEs($stmt, "DELETE")
+    }
+    ($k == "CREATE_TABLE") ? {
+        return $this->execCreateTable($stmt)
+    }
+    ($k == "ALTER_TABLE") ? {
+        return $this->execAlterTable($stmt)
+    }
+    ($k == "DROP") ? {
+        return $this->execDrop($stmt)
+    }
+    ($k == "CREATE_INDEX") ? {
+        return $this->execCreateIndex($stmt)
+    }
+    ($k == "CREATE_VIEW") ? {
+        return $this->execCreateView($stmt)
+    }
+    ($k == "CREATE_TRIGGER") ? {
+        return $this->execCreateTrigger($stmt)
+    }
+    ($k == "PRAGMA") ? {
+        return $this->execPragma($stmt)
+    }
+    throw "SQLite: unsupported statement kind '" . $k . "'"
+}
+
+// -------------------------------------------------------------------------
+// SELECT / CTE / Compound / Join / Group / Having / Order / Limit
+// -------------------------------------------------------------------------
+private func loadCTEs(JossSQLStmt $stmt, JossPureSQLiteRowScope $outer) : void {
+    foreach ($stmt->ctes as $cte) {
+        JossSQLStmt|null $cteQuery = $cte->query
+        guard ($cteQuery != null) : {
+            throw "SQLite: CTE '" . $cte->name . "' is missing query"
+        }
+        string $cteKey = __joss_utf8_lower($cte->name)
+        ($stmt->hasRecursiveCte && $cteQuery->compoundNext != null && ($cteQuery->compoundOp == "UNION_ALL" || $cteQuery->compoundOp == "UNION")) ? {
+            JossPureSQLiteResult $recRes = $this->evalRecursiveCTE($cte, $cteQuery, $outer)
+            $this->ctes[$cteKey] = $recRes
+        } : {
+            JossPureSQLiteResult $cteRes = $this->execSelectWithCTEs($cteQuery, $outer)
+            (count($cte->columns)>0) ? {
+                $cteRes->columns = $cte->columns
+            }
+            $this->ctes[$cteKey] = $cteRes
+        }
+    }
+}
+
+private func execDMLBody(JossSQLStmt $stmt, string $kind) : JossPureSQLiteResult {
+    ($kind == "INSERT") ? {
+        return $this->execInsert($stmt)
+    }
+    ($kind == "UPDATE") ? {
+        return $this->execUpdate($stmt)
+    }
+    return $this->execDelete($stmt)
+}
+
+private func execDMLWithCTEs(JossSQLStmt $stmt, string $kind) : JossPureSQLiteResult {
+    (count($stmt->ctes) == 0) ? {
+        return $this->execDMLBody($stmt, $kind)
+    }
+    map<string, JossPureSQLiteResult>$savedCtes = self::copyCteMap($this->ctes)
+    try {
+        $this->loadCTEs($stmt, $this->baseScope())
+        JossPureSQLiteResult $res = $this->execDMLBody($stmt, $kind)
+        $this->ctes = $savedCtes
+        return $res
+    }  catch ($err) {
+        $this->ctes = $savedCtes
+        throw $err
+    }
+}
+
+private func execSelectWithCTEs(JossSQLStmt $stmt, JossPureSQLiteRowScope $outer) : JossPureSQLiteResult {
+    (count($stmt->ctes) == 0) ? {
+        return $this->execCompoundSelect($stmt, $outer)
+    }
+    map<string, JossPureSQLiteResult>$savedCtes = self::copyCteMap($this->ctes)
+    try {
+        $this->loadCTEs($stmt, $outer)
+        JossPureSQLiteResult $finalRes = $this->execCompoundSelect($stmt, $outer)
+        $this->ctes = $savedCtes
+        return $finalRes
+    }  catch ($err) {
+        $this->ctes = $savedCtes
+        throw $err
+    }
+}
+
+private func evalRecursiveCTE(JossSQLCTEDef $cte, JossSQLStmt $cteQuery, JossPureSQLiteRowScope $outer) : JossPureSQLiteResult {
+    string $op = $cteQuery->compoundOp
+    JossSQLStmt|null $recTerm = $cteQuery->compoundNext
+    guard ($recTerm != null) : {
+        throw "SQLite: recursive CTE '" . $cte->name . "' is missing recursive term"
+    }
+    // Build isolated anchor query without compound tail.
+    JossSQLStmt $anchor = self::cloneSelectCore($cteQuery)
+    JossPureSQLiteResult $acc = $this->execSelectCore($anchor, $outer)
+    (count($cte->columns)>0) ? {
+        $acc->columns = $cte->columns
+    }
+    array<string>$cols = $acc->columns
+    JossPureSQLiteResult $working = new JossPureSQLiteResult()
+    $working->columns = $cols
+    $working->rows = $acc->rows
+    string $cteKey = __joss_utf8_lower($cte->name)
+    map<string, bool>$seen = {
+}
+($op == "UNION") ? {
+    foreach ($acc->rows as $r) {
+        $seen[self::rowSignature($r)] = true
+    }
+}
+int $iters = 0
+while (count($working->rows)>0) {
+    $iters++
+    $this->tick()
+    guard ($iters <= 100000) : {
+        throw "SQLite: recursive CTE '" . $cte->name . "' exceeded iteration limit"
+    }
+    $this->ctes[$cteKey] = $working
+    JossPureSQLiteResult $step = $this->execSelectCore($recTerm, $outer)
+    array<array<JossSQLiteValue >> $nextRows = []
+    foreach ($step->rows as $sr) {
+        $this->tick()
+        ($op == "UNION") ? {
+            string $sig = self::rowSignature($sr)
+            (!array_key_exists($sig, $seen)) ? {
+                $seen[$sig] = true
+                $acc->rows[] = $sr
+                $nextRows[] = $sr
+            }
+        } : {
+            $acc->rows[] = $sr
+            $nextRows[] = $sr
+        }
+    }
+    $working = new JossPureSQLiteResult()
+    $working->columns = $cols
+    $working->rows = $nextRows
+}
+// Apply compound-level ORDER BY / LIMIT / OFFSET if present.
+(count($cteQuery->orderBy)>0) ? {
+    $this->sortResult($acc, $cteQuery->orderBy, $outer)
+}
+$this->sliceResultLimit($acc, $cteQuery->limit, $cteQuery->offset, $outer)
+return $acc
+}
+
+private func execCompoundSelect(JossSQLStmt $stmt, JossPureSQLiteRowScope $outer) : JossPureSQLiteResult {
+    JossPureSQLiteResult $res = $this->execSelectCore($stmt, $outer)
+    JossSQLStmt $cur = $stmt
+    while ($cur->compoundNext != null) {
+        string $op = $cur->compoundOp
+        JossSQLStmt|null $nextStmt = $cur->compoundNext
+        ($nextStmt != null) ? {
+            JossPureSQLiteResult $rhs = $this->execSelectCore($nextStmt, $outer)
+            ($op == "UNION_ALL") ? {
+                foreach ($rhs->rows as $r) {
+                    $res->rows[] = $r
+                    $res->rowids[] = 0
+                }
+            }
+            : ($op == "UNION") ? {
+                map<string, bool>$seen = {
+            }
+            array<array<JossSQLiteValue >> $merged = []
+            foreach ($res->rows as $r) {
+                string $sig = self::rowSignature($r)
+                (!array_key_exists($sig, $seen)) ? {
+                    $seen[$sig] = true
+                    $merged[] = $r
+                }
+            }
+            foreach ($rhs->rows as $r) {
+                string $sig = self::rowSignature($r)
+                (!array_key_exists($sig, $seen)) ? {
+                    $seen[$sig] = true
+                    $merged[] = $r
+                }
+            }
+            $res->rows = $merged
+            $res->rowids = self::zeroRowids(count($merged))
+        }
+        : ($op == "INTERSECT") ? {
+            map<string, bool>$rightSet = {
+        }
+        foreach ($rhs->rows as $r) {
+            $rightSet[self::rowSignature($r)] = true
+        }
+        map<string, bool>$seen = {
+    }
+    array<array<JossSQLiteValue >> $kept = []
+    foreach ($res->rows as $r) {
+        string $sig = self::rowSignature($r)
+        (array_key_exists($sig, $rightSet) && !array_key_exists($sig, $seen)) ? {
+            $seen[$sig] = true
+            $kept[] = $r
+        }
+    }
+    $res->rows = $kept
+    $res->rowids = self::zeroRowids(count($kept))
+}
+: ($op == "EXCEPT") ? {
+    map<string, bool>$rightSet = {
+}
+foreach ($rhs->rows as $r) {
+    $rightSet[self::rowSignature($r)] = true
+}
+map<string, bool>$seen = {
+}
+array<array<JossSQLiteValue >> $kept = []
+foreach ($res->rows as $r) {
+    string $sig = self::rowSignature($r)
+    (!array_key_exists($sig, $rightSet) && !array_key_exists($sig, $seen)) ? {
+        $seen[$sig] = true
+        $kept[] = $r
+    }
+}
+$res->rows = $kept
+$res->rowids = self::zeroRowids(count($kept))
+}
+$cur = $nextStmt
+} : {
+    break
+}
+}
+(count($stmt->orderBy)>0 && $stmt->compoundNext != null) ? {
+    $this->sortResult($res, $stmt->orderBy, $outer)
+}
+$this->sliceResultLimit($res, $stmt->limit, $stmt->offset, $outer)
+return $res
+}
+
+private func execSelectCore(JossSQLStmt $stmt, JossPureSQLiteRowScope $outer) : JossPureSQLiteResult {
+    ($stmt->isValuesOnly) ? {
+        JossPureSQLiteResult $vr = new JossPureSQLiteResult()
+        int $colCount = (count($stmt->valuesRows)>0) ? count($stmt->valuesRows[0]) : 0
+        int $ci = 0
+        while ($ci<$colCount) {
+            $vr->columns[] = "column" . strval($ci + 1)
+            $ci++
+        }
+        foreach ($stmt->valuesRows as $vRow) {
+            $this->tick()
+            array<JossSQLiteValue>$vals = []
+            foreach ($vRow as $ex) {
+                $vals[] = $this->evalExpr($ex, $outer)
+            }
+            $vr->rows[] = $vals
+            $vr->rowids[] = 0
+        }
+        return $vr
+    }
+
+    // Build FROM / JOIN row scopes.
+    array<JossPureSQLiteRowScope>$scopes = []
+    (count($stmt->from) == 0) ? {
+        JossPureSQLiteRowScope $one = JossPureSQLiteRowScope::empty()
+        $one->outer = $outer
+        $one->newRow = $this->triggerNew
+        $one->oldRow = $this->triggerOld
+        $scopes[] = $one
+    } : {
+        $scopes = $this->evalFromJoin($stmt->from, $outer)
+    }
+
+    // Apply WHERE filter.
+    JossSQLExpr|null $whereExpr = $stmt->where
+    ($whereExpr != null) ? {
+        array<JossPureSQLiteRowScope>$filtered = []
+        foreach ($scopes as $sc) {
+            $this->tick()
+            JossSQLiteValue $wv = $this->evalExpr($whereExpr, $sc)
+            ($wv->isTruthy()) ? {
+                $filtered[] = $sc
+            }
+        }
+        $scopes = $filtered
+    }
+
+    bool $hasAgg = $this->isAggregateQuery($stmt)
+    JossPureSQLiteResult $out = new JossPureSQLiteResult()
+
+    ($hasAgg) ? {
+        $this->execGroupedProjection($stmt, $scopes, $out, $outer)
+        ($stmt->distinct) ? {
+            $this->dedupeResult($out)
+        }
+        (count($stmt->orderBy)>0 && $stmt->compoundNext == null) ? {
+            $this->sortResult($out, $stmt->orderBy, $outer)
+        }
+    } : {
+        // Determine output columns (expanding * and table.*).
+        array<string>$colNames = $this->resolveOutputColumnNames($stmt->selectItems, $scopes)
+        $out->columns = $colNames
+        foreach ($scopes as $sc) {
+            $this->tick()
+            array<JossSQLiteValue>$rowVals = $this->projectSelectItems($stmt->selectItems, $sc)
+            $out->rows[] = $rowVals
+            $out->rowids[] = (count($sc->rowids) == 1) ? $sc->rowids[0] : 0
+        }
+        // Sort before DISTINCT so row indices stay aligned with pre-dedupe scopes.
+        (count($stmt->orderBy)>0 && $stmt->compoundNext == null) ? {
+            $this->sortResultWithScopes($out, $stmt->orderBy, $scopes, $outer)
+        }
+        ($stmt->distinct) ? {
+            $this->dedupeResult($out)
+        }
+    }
+    return $out
+}
+
+private func evalFromJoin(array<JossSQLTableRef>$from, JossPureSQLiteRowScope $outer) : array<JossPureSQLiteRowScope> {
+    map $firstMat = $this->materializeTableRef($from[0], $outer)
+    array<JossPureSQLiteRowScope>$acc = $firstMat["scopes"]
+    int $i = 1
+    while ($i<count($from)) {
+        JossSQLTableRef $ref = $from[$i]
+        map $rightMat = $this->materializeTableRef($ref, $outer)
+        array<JossPureSQLiteRowScope>$rScopes = $rightMat["scopes"]
+        array<string>$rCols = $rightMat["cols"]
+        string $rAlias = strval($rightMat["alias"])
+        string $rSchema = strval($rightMat["schema"])
+        string $jt = $ref->joinType
+        JossSQLExpr|null $onExpr = $ref->joinOn
+        array<string>$usingCols = $ref->joinUsing
+
+        array<JossPureSQLiteRowScope>$nextAcc = []
+        ($jt == "RIGHT") ? {
+            foreach ($rScopes as $rs) {
+                bool $matched = false
+                foreach ($acc as $ls) {
+                    $this->tick()
+                    JossPureSQLiteRowScope $joined = $ls->merge($rs)
+                    ($this->joinMatches($joined, $ls, $rs, $onExpr, $usingCols)) ? {
+                        $nextAcc[] = $joined
+                        $matched = true
+                    }
+                }
+                (!$matched) ? {
+                    JossPureSQLiteRowScope $nullLeft = (count($acc)>0) ? self::nullScopeLike($acc[0]) : JossPureSQLiteRowScope::empty()
+                    JossPureSQLiteRowScope $padded = $nullLeft->merge($rs)
+                    $padded->outer = $outer
+                    $nextAcc[] = $padded
+                }
+            }
+        } : {
+            foreach ($acc as $ls) {
+                bool $matched = false
+                foreach ($rScopes as $rs) {
+                    $this->tick()
+                    JossPureSQLiteRowScope $joined = $ls->merge($rs)
+                    ($jt == "CROSS" || $this->joinMatches($joined, $ls, $rs, $onExpr, $usingCols)) ? {
+                        $nextAcc[] = $joined
+                        $matched = true
+                    }
+                }
+                ($jt == "LEFT" && !$matched) ? {
+                    JossPureSQLiteRowScope $nullRight = self::emptyNullScope($rSchema, $rAlias, $rCols)
+                    $nextAcc[] = $ls->merge($nullRight)
+                }
+            }
+        }
+        $acc = $nextAcc
+        $i++
+    }
+    return $acc
+}
+
+private func joinMatches(JossPureSQLiteRowScope $joined, JossPureSQLiteRowScope $ls, JossPureSQLiteRowScope $rs, JossSQLExpr|null $onExpr, array<string>$usingCols) : bool {
+    (count($usingCols)>0) ? {
+        foreach ($usingCols as $uc) {
+            JossSQLiteValue|null $lv = $ls->lookupColumn("", "", $uc)
+            JossSQLiteValue|null $rv = $rs->lookupColumn("", "", $uc)
+            ($lv == null) ? {
+                return false
+            }
+            ($rv == null) ? {
+                return false
+            }
+            ($lv->isNull() || $rv->isNull()) ? {
+                return false
+            }
+            (!JossSQLiteValue::equals($lv, $rv)) ? {
+                return false
+            }
+        }
+    }
+    ($onExpr != null) ? {
+        return $this->evalExpr($onExpr, $joined)->isTruthy()
+    }
+    return true
+}
+
+private func materializeTableRef(JossSQLTableRef $ref, JossPureSQLiteRowScope $outer) : map {
+    array<JossPureSQLiteRowScope>$scopes = []
+    ($ref->kind == "SUBQUERY") ? {
+        JossSQLStmt|null $sub = $ref->subquery
+        guard ($sub != null) : {
+            throw "SQLite: derived subquery is missing"
+        }
+        JossPureSQLiteResult $res = $this->execSelectWithCTEs($sub, $outer)
+        string $alias = ($ref->alias != "") ? $ref->alias : ""
+        int $ri = 0
+        while ($ri<count($res->rows)) {
+            $this->tick()
+            JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("", $alias, $res->columns, $res->rows[$ri], 0, - 1)
+            $sc->outer = $outer
+            $sc->newRow = $this->triggerNew
+            $sc->oldRow = $this->triggerOld
+            $scopes[] = $sc
+            $ri++
+        }
+        return {"scopes" : $scopes, "cols" : $res->columns, "alias" : $alias, "schema" : ""
+    }
+}
+
+string $nameLow = __joss_utf8_lower($ref->name)
+string $schemaLow = __joss_utf8_lower($ref->schema)
+string $alias = ($ref->alias != "") ? $ref->alias : $ref->name
+
+// Table-valued PRAGMAs.
+($ref->kind == "PRAGMA_TVF" || $nameLow == "pragma_table_list" || $nameLow == "pragma_table_info" || $nameLow == "pragma_table_xinfo" || $nameLow == "pragma_foreign_key_list") ? {
+    return $this->materializePragmaTVF($nameLow, $ref->args, $alias, $outer)
+}
+
+// Virtual catalog tables: sqlite_master / sqlite_schema / temp.sqlite_master.
+($nameLow == "sqlite_master" || $nameLow == "sqlite_schema" || $nameLow == "sqlite_temp_master" || $nameLow == "sqlite_temp_schema") ? {
+    bool $isTemp = ($schemaLow == "temp" || str_contains($nameLow, "temp"))
+    array<string>$cols = ["type", "name", "tbl_name", "rootpage", "sql"]
+    array<map>$vRows = JossPureSQLiteCatalog::virtualSchemaRows($this->db, $isTemp)
+    foreach ($vRows as $vr) {
+        $this->tick()
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single($isTemp ? "temp" : "main", $alias, $cols, $vr["__values"], intval($vr["__rowid"]), - 1)
+        $sc->outer = $outer
+        $sc->newRow = $this->triggerNew
+        $sc->oldRow = $this->triggerOld
+        $scopes[] = $sc
+    }
+    return {"scopes" : $scopes, "cols" : $cols, "alias" : $alias, "schema" : $isTemp ? "temp" : "main"
+}
+}
+
+// CTE lookup (only when unqualified).
+($schemaLow == "" && array_key_exists($nameLow, $this->ctes)) ? {
+    JossPureSQLiteResult $cteRes = $this->ctes[$nameLow]
+    foreach ($cteRes->rows as $cteRow) {
+        $this->tick()
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("", $alias, $cteRes->columns, $cteRow, 0, - 1)
+        $sc->outer = $outer
+        $sc->newRow = $this->triggerNew
+        $sc->oldRow = $this->triggerOld
+        $scopes[] = $sc
+    }
+    return {"scopes" : $scopes, "cols" : $cteRes->columns, "alias" : $alias, "schema" : ""
+}
+}
+
+// Base table.
+JossPureSQLiteTable|null $tbl = $this->db->getTable($ref->name)
+($tbl != null) ? {
+    array<string>$cols = []
+    foreach ($tbl->def->columns as $c) {
+        $cols[] = $c->name
+    }
+    foreach ($tbl->rows as $tblRow) {
+        $this->tick()
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single($tbl->isTemp ? "temp" : "main", $alias, $cols, $tblRow->values, $tblRow->rowid, $tbl->def->rowidAliasIndex)
+        $sc->outer = $outer
+        $sc->newRow = $this->triggerNew
+        $sc->oldRow = $this->triggerOld
+        $scopes[] = $sc
+    }
+    return {"scopes" : $scopes, "cols" : $cols, "alias" : $alias, "schema" : $tbl->isTemp ? "temp" : "main"
+}
+}
+
+// View.
+JossPureSQLiteView|null $view = $this->db->getView($ref->name)
+($view != null) ? {
+    JossSQLStmt $vs = JossSQLParser::parse($view->sql)
+    JossSQLStmt|null $vq = $vs->viewQuery
+    guard ($vq != null) : {
+        throw "SQLite: view '" . $view->name . "' has no query"
+    }
+    JossPureSQLiteResult $vRes = $this->execSelectWithCTEs($vq, $outer)
+    array<string>$cols = (count($view->columns)>0) ? $view->columns : $vRes->columns
+    foreach ($vRes->rows as $viewRow) {
+        $this->tick()
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single($view->isTemp ? "temp" : "main", $alias, $cols, $viewRow, 0, - 1)
+        $sc->outer = $outer
+        $sc->newRow = $this->triggerNew
+        $sc->oldRow = $this->triggerOld
+        $scopes[] = $sc
+    }
+    return {"scopes" : $scopes, "cols" : $cols, "alias" : $alias, "schema" : $view->isTemp ? "temp" : "main"
+}
+}
+
+throw "SQLite: no such table: " . $ref->name
+}
+
+private func materializePragmaTVF(string $nameLow, array<JossSQLExpr>$args, string $alias, JossPureSQLiteRowScope $outer) : map {
+    array<string>$cols = []
+    array<map>$vRows = []
+    ($nameLow == "pragma_table_list") ? {
+        $cols = ["schema", "name", "type", "ncol", "wr", "strict"]
+        $vRows = JossPureSQLiteCatalog::pragmaTableListRows($this->db)
+    }
+    : ($nameLow == "pragma_table_info" || $nameLow == "pragma_table_xinfo") ? {
+        bool $includeHidden = ($nameLow == "pragma_table_xinfo")
+        $cols = $includeHidden ? ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"] : ["cid", "name", "type", "notnull", "dflt_value", "pk"]
+        string $tblName = (count($args)>0) ? $this->evalExpr($args[0], $outer)->toText() : ""
+        $vRows = JossPureSQLiteCatalog::pragmaTableInfoRows($this->db, $tblName, $includeHidden)
+    }
+    : ($nameLow == "pragma_foreign_key_list") ? {
+        $cols = ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"]
+        string $tblName = (count($args)>0) ? $this->evalExpr($args[0], $outer)->toText() : ""
+        $vRows = JossPureSQLiteCatalog::pragmaForeignKeyListRows($this->db, $tblName)
+    } : {
+        throw "SQLite: unsupported table-valued PRAGMA: " . $nameLow
+    }
+
+    array<JossPureSQLiteRowScope>$scopes = []
+    foreach ($vRows as $vr) {
+        $this->tick()
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("main", $alias, $cols, $vr["__values"], intval($vr["__rowid"]), - 1)
+        $sc->outer = $outer
+        $scopes[] = $sc
+    }
+    return {"scopes" : $scopes, "cols" : $cols, "alias" : $alias, "schema" : "main"
+}
+}
+
+private func isAggregateQuery(JossSQLStmt $stmt) : bool {
+    (count($stmt->groupBy)> 0 || $stmt->having != null) ? {
+        return true
+    }
+    foreach ($stmt->selectItems as $item) {
+        JossSQLExpr|null $ex = $item->expr
+        ($ex != null) ? {
+            ($this->exprHasAggregate($ex)) ? {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+private func exprHasAggregate(JossSQLExpr $expr) : bool {
+    ($expr->kind == "CALL") ? {
+        string $fn = __joss_utf8_lower($expr->name)
+        ($fn == "count" || $fn == "sum" || $fn == "total" || $fn == "avg" || $fn == "group_concat") ? {
+            return true
+        }
+        (($fn == "min" || $fn == "max") && ($expr->star || $expr->distinct || count($expr->args) == 1)) ? {
+            return true
+        }
+    }
+    // Do not descend into subqueries.
+    ($expr->kind == "SUBQUERY" || $expr->kind == "EXISTS" || $expr->kind == "NOT_EXISTS") ? {
+        return false
+    }
+    JossSQLExpr|null $l = $expr->left
+    ($l != null) ? {
+        ($this->exprHasAggregate($l)) ? {
+            return true
+        }
+    }
+    JossSQLExpr|null $r = $expr->right
+    ($r != null) ? {
+        ($this->exprHasAggregate($r)) ? {
+            return true
+        }
+    }
+    JossSQLExpr|null $el = $expr->elseExpr
+    ($el != null) ? {
+        ($this->exprHasAggregate($el)) ? {
+            return true
+        }
+    }
+    JossSQLExpr|null $es = $expr->escapeExpr
+    ($es != null) ? {
+        ($this->exprHasAggregate($es)) ? {
+            return true
+        }
+    }
+    foreach ($expr->args as $a) {
+        ($this->exprHasAggregate($a)) ? {
+            return true
+        }
+    }
+    foreach ($expr->whenExprs as $w) {
+        ($this->exprHasAggregate($w)) ? {
+            return true
+        }
+    }
+    foreach ($expr->thenExprs as $t) {
+        ($this->exprHasAggregate($t)) ? {
+            return true
+        }
+    }
+    return false
+}
+
+private func execGroupedProjection(JossSQLStmt $stmt, array<JossPureSQLiteRowScope> $scopes, JossPureSQLiteResult $out, JossPureSQLiteRowScope $outer) : void {
+    array<array<JossPureSQLiteRowScope >> $groups = []
+    (count($stmt->groupBy) == 0) ? {
+        $groups[] = $scopes
+    } : {
+        map<string, int>$groupIdx = {
+    }
+    foreach ($scopes as $sc) {
+        $this->tick()
+        array<JossSQLiteValue>$keys = []
+        foreach ($stmt->groupBy as $gb) {
+            $keys[] = $this->evalExpr($gb, $sc)
+        }
+        string $sig = self::rowSignature($keys)
+        (array_key_exists($sig, $groupIdx)) ? {
+            int $gi = intval($groupIdx[$sig])
+            $groups[$gi][] = $sc
+        } : {
+            $groupIdx[$sig] = count($groups)
+            $groups[] = [$sc]
+        }
+    }
+}
+
+array<string>$colNames = $this->resolveOutputColumnNames($stmt->selectItems, $scopes)
+$out->columns = $colNames
+JossSQLExpr|null $havingExpr = $stmt->having
+foreach ($groups as $grp) {
+    $this->tick()
+    array<JossSQLiteValue>$rowVals = []
+    map<string, JossSQLiteValue>$aliasMap = {
+}
+int $colPos = 0
+foreach ($stmt->selectItems as $item) {
+    ($item->kind == "EXPR") ? {
+        JossSQLExpr|null $ex = $item->expr
+        JossSQLiteValue $v = ($ex != null) ? $this->evalAggExpr($ex, $grp, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+        $rowVals[] = $v
+        ($colPos<count($colNames)) ? {
+            $aliasMap[__joss_utf8_lower($colNames[$colPos])] = $v
+        }
+        ($item->alias != "") ? {
+            $aliasMap[__joss_utf8_lower($item->alias)] = $v
+        }
+        $colPos++
+    }
+    : ($item->kind == "STAR" || $item->kind == "TABLE_STAR") ? {
+        (count($grp)>0) ? {
+            array<JossSQLiteValue>$expanded = $this->expandStar($item, $grp[0])
+            foreach ($expanded as $ev) {
+                $rowVals[] = $ev
+                $colPos++
+            }
+        }
+    }
+}
+($havingExpr != null) ? {
+    JossSQLiteValue $hv = $this->evalAggExpr($havingExpr, $grp, $aliasMap, $outer)
+    (!$hv->isTruthy()) ? {
+        continue
+    }
+}
+$out->rows[] = $rowVals
+$out->rowids[] = 0
+}
+}
+
+private func evalAggExpr(JossSQLExpr $expr, array<JossPureSQLiteRowScope>$group, map<string, JossSQLiteValue>$aliasMap, JossPureSQLiteRowScope $outer) : JossSQLiteValue {
+    string $k = $expr->kind
+    ($k == "CALL") ? {
+        string $fn = __joss_utf8_lower($expr->name)
+        bool $isAggCall = ($fn == "count" || $fn == "sum" || $fn == "total" || $fn == "avg" || $fn == "group_concat") || (($fn == "min" || $fn == "max") && ($expr->star || $expr->distinct || count($expr->args) == 1))
+        ($isAggCall) ? {
+            return $this->evalAggregate($fn, $expr, $group, $aliasMap, $outer)
+        }
+        ($fn == "coalesce") ? {
+            foreach ($expr->args as $a) {
+                JossSQLiteValue $av = $this->evalAggExpr($a, $group, $aliasMap, $outer)
+                (!$av->isNull()) ? {
+                    return $av
+                }
+            }
+            return JossSQLiteValue::nullVal()
+        }
+        ($fn == "ifnull" && count($expr->args) == 2) ? {
+            JossSQLiteValue $av = $this->evalAggExpr($expr->args[0], $group, $aliasMap, $outer)
+            return $av->isNull() ? $this->evalAggExpr($expr->args[1], $group, $aliasMap, $outer) : $av
+        }
+        ($fn == "changes" && count($expr->args) == 0) ? {
+            return JossSQLiteValue::intVal($this->changes)
+        }
+        ($fn == "last_insert_rowid" && count($expr->args) == 0) ? {
+            return JossSQLiteValue::intVal($this->lastInsertRowid)
+        }
+        array<JossSQLiteValue>$argVals = []
+        foreach ($expr->args as $a) {
+            $argVals[] = $this->evalAggExpr($a, $group, $aliasMap, $outer)
+        }
+        return JossSQLiteValue::callScalar($expr->name, $argVals)
+    }
+    ($k == "BINARY") ? {
+        return $this->evalBinaryExpr($expr, true, $group, $aliasMap, $outer)
+    }
+    ($k == "UNARY") ? {
+        JossSQLExpr|null $l = $expr->left
+        JossSQLiteValue $lv = ($l != null) ? $this->evalAggExpr($l, $group, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+        return self::applyUnary($expr->op, $lv)
+    }
+    ($k == "IS_NULL" || $k == "IS_NOT_NULL") ? {
+        JossSQLExpr|null $l = $expr->left
+        JossSQLiteValue $lv = ($l != null) ? $this->evalAggExpr($l, $group, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+        bool $res = ($k == "IS_NULL") ? $lv->isNull() : !$lv->isNull()
+        return JossSQLiteValue::intVal($res ? 1 : 0)
+    }
+    ($k == "CAST") ? {
+        JossSQLExpr|null $l = $expr->left
+        JossSQLiteValue $lv = ($l != null) ? $this->evalAggExpr($l, $group, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+        return JossSQLiteValue::cast($lv, $expr->typeName)
+    }
+    ($k == "COLLATE") ? {
+        JossSQLExpr|null $l = $expr->left
+        return ($l != null) ? $this->evalAggExpr($l, $group, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+    }
+    ($k == "CASE") ? {
+        return $this->evalCaseAgg($expr, $group, $aliasMap, $outer)
+    }
+    ($k == "COLUMN" && $expr->table == "" && array_key_exists(__joss_utf8_lower($expr->name), $aliasMap)) ? {
+        return $aliasMap[__joss_utf8_lower($expr->name)]
+    }
+    JossPureSQLiteRowScope $rep = (count($group)> 0) ? $group[0] : $outer
+    return $this->evalExpr($expr, $rep)
+}
+
+private func evalAggregate(string $fn, JossSQLExpr $expr, array<JossPureSQLiteRowScope> $group, map<string, JossSQLiteValue> $aliasMap, JossPureSQLiteRowScope $outer) : JossSQLiteValue {
+    ($fn == "count" && $expr->star) ? {
+        return JossSQLiteValue::intVal(count($group))
+    }
+    guard (count($expr->args) >= 1) : {
+        throw "SQLite: aggregate " . $fn . "() requires an argument"
+    }
+    JossSQLExpr $arg = $expr->args[0]
+    array<JossSQLiteValue> $vals = []
+    map<string, bool> $seen = {
+}
+foreach ($group as $sc) {
+    $this->tick()
+    JossSQLiteValue $v = $this->evalExpr($arg, $sc)
+    ($v->isNull()) ? {
+        continue
+    }
+    ($expr->distinct) ? {
+        string $sig = self::valueSignature($v)
+        (array_key_exists($sig, $seen)) ? {
+            continue
+        }
+        $seen[$sig] = true
+    }
+    $vals[] = $v
+}
+($fn == "count") ? {
+    return JossSQLiteValue::intVal(count($vals))
+}
+($fn == "sum" || $fn == "total") ? {
+    (count($vals) == 0) ? {
+        return ($fn == "total") ? JossSQLiteValue::realVal(0.0) : JossSQLiteValue::nullVal()
+    }
+    JossSQLiteValue $acc = ($fn == "total") ? JossSQLiteValue::realVal(0.0) : JossSQLiteValue::intVal(0)
+    foreach ($vals as $v) {
+        $acc = JossSQLiteValue::add($acc, $v)
+    }
+    return $acc
+}
+($fn == "avg") ? {
+    (count($vals) == 0) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    float $sum = 0.0
+    foreach ($vals as $v) {
+        $sum = $sum + $v->toFloat()
+    }
+    return JossSQLiteValue::realVal($sum / floatval(count($vals)))
+}
+($fn == "min" || $fn == "max") ? {
+    (count($vals) == 0) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    bool $wantMax = ($fn == "max")
+    JossSQLiteValue $best = $vals[0]
+    int $i = 1
+    while ($i < count($vals)) {
+        int $cmp = JossSQLiteValue::compare($vals[$i], $best)
+        (($wantMax && $cmp > 0) || (!$wantMax && $cmp < 0)) ? {
+            $best = $vals[$i]
+        }
+        $i++
+    }
+    return $best
+}
+($fn == "group_concat") ? {
+    (count($vals) == 0) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    string $sep = ","
+    (count($expr->args) >= 2) ? {
+        JossPureSQLiteRowScope $rep = (count($group) > 0) ? $group[0] : $outer
+        $sep = $this->evalExpr($expr->args[1], $rep)->toText()
+    }
+    array<string> $parts = []
+    foreach ($vals as $v) {
+        $parts[] = $v->toText()
+    }
+    return JossSQLiteValue::textVal(implode($sep, $parts))
+}
+throw "SQLite: unsupported aggregate function '" . $fn . "'"
+}
+
+private func resolveOutputColumnNames(array<JossSQLSelectItem> $items, array<JossPureSQLiteRowScope> $scopes) : array<string> {
+    array<string> $names = []
+    foreach ($items as $item) {
+        ($item->kind == "STAR") ? {
+            (count($scopes) > 0) ? {
+                foreach ($scopes[0]->colNames as $srcCols) {
+                    foreach ($srcCols as $cn) {
+                        $names[] = $cn
+                    }
+                }
+            }
+        }
+        : ($item->kind == "TABLE_STAR") ? {
+            (count($scopes) > 0) ? {
+                string $tKey = __joss_utf8_lower($item->table)
+                int $si = 0
+                while ($si < count($scopes[0]->sources)) {
+                    ($scopes[0]->sources[$si] == $tKey) ? {
+                        foreach ($scopes[0]->colNames[$si] as $cn) {
+                            $names[] = $cn
+                        }
+                    }
+                    $si++
+                }
+            }
+        } : {
+            ($item->alias != "") ? {
+                $names[] = $item->alias
+            } : {
+                JossSQLExpr|null $ex = $item->expr
+                ($ex != null) ? {
+                    ($ex->kind == "COLUMN") ? {
+                        $names[] = $ex->name
+                    } : {
+                        $names[] = $item->rawText
+                    }
+                } : {
+                    $names[] = $item->rawText
+                }
+            }
+        }
+    }
+    return $names
+}
+
+private func projectSelectItems(array<JossSQLSelectItem> $items, JossPureSQLiteRowScope $sc) : array<JossSQLiteValue> {
+    array<JossSQLiteValue> $vals = []
+    foreach ($items as $item) {
+        ($item->kind == "STAR" || $item->kind == "TABLE_STAR") ? {
+            foreach ($this->expandStar($item, $sc) as $ev) {
+                $vals[] = $ev
+            }
+        } : {
+            JossSQLExpr|null $ex = $item->expr
+            $vals[] = ($ex != null) ? $this->evalExpr($ex, $sc) : JossSQLiteValue::nullVal()
+        }
+    }
+    return $vals
+}
+
+private func expandStar(JossSQLSelectItem $item, JossPureSQLiteRowScope $sc) : array<JossSQLiteValue> {
+    array<JossSQLiteValue> $vals = []
+    string $tKey = ($item->kind == "TABLE_STAR") ? __joss_utf8_lower($item->table) : ""
+    int $si = 0
+    while ($si < count($sc->values)) {
+        ($tKey == "" || $sc->sources[$si] == $tKey) ? {
+            foreach ($sc->values[$si] as $v) {
+                $vals[] = $v
+            }
+        }
+        $si++
+    }
+    return $vals
+}
+
+private func dedupeResult(JossPureSQLiteResult $res) : void {
+    map<string, bool> $seen = {
+}
+array<array<JossSQLiteValue >> $nextRows = []
+array<int>$nextRids = []
+int $i = 0
+while ($i<count($res->rows)) {
+    string $sig = self::rowSignature($res->rows[$i])
+    (!array_key_exists($sig, $seen)) ? {
+        $seen[$sig] = true
+        $nextRows[] = $res->rows[$i]
+        $nextRids[] = ($i<count($res->rowids)) ? $res->rowids[$i] : 0
+    }
+    $i++
+}
+$res->rows = $nextRows
+$res->rowids = $nextRids
+}
+
+private func sortResult(JossPureSQLiteResult $res, array<JossSQLOrderItem>$orderBy, JossPureSQLiteRowScope $outer) : void {
+    array<JossPureSQLiteRowScope>$emptyScopes = []
+    $this->sortResultWithScopes($res, $orderBy, $emptyScopes, $outer)
+}
+
+private func sortResultWithScopes(JossPureSQLiteResult $res, array<JossSQLOrderItem>$orderBy, array<JossPureSQLiteRowScope>$scopes, JossPureSQLiteRowScope|null $outer = null) : void {
+    int $n = count($res->rows)
+    ($n <= 1 || count($orderBy) == 0) ? {
+        return
+    }
+    array<array<JossSQLiteValue >> $keys = []
+    array<bool>$descs = []
+    array<bool>$nocases = []
+    array<string>$nullsOpts = []
+    foreach ($orderBy as $oi) {
+        $descs[] = $oi->desc
+        $nocases[] = (__joss_utf8_upper($oi->collate) == "NOCASE")
+        $nullsOpts[] = $oi->nulls
+    }
+
+    int $ri = 0
+    while ($ri<$n) {
+        $this->tick()
+        array<JossSQLiteValue>$rowVals = $res->rows[$ri]
+        int $rid = ($ri<count($res->rowids)) ? $res->rowids[$ri] : 0
+        JossPureSQLiteRowScope $sc = ($ri<count($scopes)) ? $scopes[$ri] : JossPureSQLiteRowScope::single("", "", $res->columns, $rowVals, $rid, - 1)
+        ($ri >= count($scopes) && $outer != null) ? {
+            $sc->outer = $outer
+        }
+        // Output column names/aliases always take precedence in ORDER BY.
+        map<string, JossSQLiteValue>$extras = {
+    }
+    int $ci = 0
+    while ($ci<count($res->columns) && $ci<count($rowVals)) {
+        $extras[__joss_utf8_lower($res->columns[$ci])] = $rowVals[$ci]
+        $ci++
+    }
+    $sc->extraCols = $extras
+
+    array<JossSQLiteValue>$rowKeys = []
+    foreach ($orderBy as $oi) {
+        JossSQLExpr|null $oe = $oi->expr
+        ($oe != null) ? {
+            ($oe->kind == "INT" && $oe->intVal >= 1 && $oe->intVal <= count($rowVals)) ? {
+                $rowKeys[] = $rowVals[$oe->intVal - 1]
+            } : {
+                $rowKeys[] = $this->evalExpr($oe, $sc)
+            }
+        } : {
+            $rowKeys[] = JossSQLiteValue::nullVal()
+        }
+    }
+    $keys[] = $rowKeys
+    $ri++
+}
+
+// Stable bottom-up merge sort on index array.
+array<int>$idx = []
+array<int>$work = []
+int $i = 0
+while ($i<$n) {
+    $idx[] = $i
+    $work[] = $i
+    $i++
+}
+int $width = 1
+while ($width<$n) {
+    int $left = 0
+    while ($left<$n) {
+        int $mid = min($left + $width, $n)
+        int $right = min($left + 2 * $width, $n)
+        int $a = $left
+        int $b = $mid
+        int $outPos = $left
+        while ($a<$mid && $b<$right) {
+            $this->tick()
+            (self::compareSortKeys($keys[$idx[$a]], $keys[$idx[$b]], $descs, $nocases, $nullsOpts) <= 0) ? {
+                $work[$outPos] = $idx[$a]
+                $a++
+            } : {
+                $work[$outPos] = $idx[$b]
+                $b++
+            }
+            $outPos++
+        }
+        while ($a<$mid) {
+            $work[$outPos] = $idx[$a]
+            $a++
+            $outPos++
+        }
+        while ($b<$right) {
+            $work[$outPos] = $idx[$b]
+            $b++
+            $outPos++
+        }
+        $left = $left + 2 * $width
+    }
+    array<int>$tmp = $idx
+    $idx = $work
+    $work = $tmp
+    $width = $width * 2
+}
+
+array<array<JossSQLiteValue >> $sortedRows = []
+array<int>$sortedRids = []
+foreach ($idx as $pos) {
+    $sortedRows[] = $res->rows[$pos]
+    $sortedRids[] = ($pos<count($res->rowids)) ? $res->rowids[$pos] : 0
+}
+$res->rows = $sortedRows
+$res->rowids = $sortedRids
+}
+
+private static func compareSortKeys(array<JossSQLiteValue>$a, array<JossSQLiteValue>$b, array<bool>$descs, array<bool>$nocases, array<string>$nullsOpts) : int {
+    int $i = 0
+    while ($i<count($a)) {
+        JossSQLiteValue $va = $a[$i]
+        JossSQLiteValue $vb = $b[$i]
+        bool $aNull = $va->isNull()
+        bool $bNull = $vb->isNull()
+        ($aNull != $bNull) ? {
+            string $nOpt = $nullsOpts[$i]
+            ($nOpt == "FIRST") ? {
+                return $aNull ? - 1 : 1
+            }
+            ($nOpt == "LAST") ? {
+                return $aNull ? 1 : - 1
+            }
+            int $nc = $aNull ? - 1 : 1
+            return $descs[$i] ? (- $nc) : $nc
+        }
+        int $cmp = JossSQLiteValue::compare($va, $vb, $nocases[$i])
+        ($cmp != 0) ? {
+            return $descs[$i] ? (- $cmp) : $cmp
+        }
+        $i++
+    }
+    return 0
+}
+
+private func sliceResultLimit(JossPureSQLiteResult $res, JossSQLExpr|null $limitExpr, JossSQLExpr|null $offsetExpr, JossPureSQLiteRowScope $outer) : void {
+    ($limitExpr == null && $offsetExpr == null) ? {
+        return
+    }
+    int $offset = 0
+    ($offsetExpr != null) ? {
+        $offset = $this->evalExpr($offsetExpr, $outer)->toInt()
+        ($offset<0) ? {
+            $offset = 0
+        }
+    }
+    int $limit = - 1
+    ($limitExpr != null) ? {
+        $limit = $this->evalExpr($limitExpr, $outer)->toInt()
+    }
+    int $total = count($res->rows)
+    ($offset >= $total || $limit == 0) ? {
+        $res->rows = []
+        $res->rowids = []
+        return
+    }
+    int $end = ($limit<0) ? $total : min($total, $offset + $limit)
+    array<array<JossSQLiteValue >> $nextRows = []
+    array<int>$nextRids = []
+    int $i = $offset
+    while ($i<$end) {
+        $nextRows[] = $res->rows[$i]
+        $nextRids[] = ($i<count($res->rowids)) ? $res->rowids[$i] : 0
+        $i++
+    }
+    $res->rows = $nextRows
+    $res->rowids = $nextRids
+}
+
+// -------------------------------------------------------------------------
+// Expressions
+// -------------------------------------------------------------------------
+private func evalExpr(JossSQLExpr $expr, JossPureSQLiteRowScope $scope) : JossSQLiteValue {
+    string $k = $expr->kind
+    ($k == "NULL") ? {
+        return JossSQLiteValue::nullVal()
+    }
+    ($k == "INT") ? {
+        return JossSQLiteValue::intVal($expr->intVal)
+    }
+    ($k == "FLOAT") ? {
+        return JossSQLiteValue::realVal($expr->floatVal)
+    }
+    ($k == "STRING") ? {
+        return JossSQLiteValue::textVal($expr->textVal)
+    }
+    ($k == "BLOB") ? {
+        return JossSQLiteValue::fromHexBlob($expr->textVal)
+    }
+    ($k == "BOOL") ? {
+        return JossSQLiteValue::intVal($expr->boolVal ? 1 : 0)
+    }
+    ($k == "CURRENT_TIMESTAMP") ? {
+        return JossSQLiteValue::textVal(JossSQLiteValue::currentTimestampUtc())
+    }
+    ($k == "CURRENT_DATE") ? {
+        return JossSQLiteValue::callScalar("current_date", [])
+    }
+    ($k == "CURRENT_TIME") ? {
+        return JossSQLiteValue::callScalar("current_time", [])
+    }
+    ($k == "PARAM") ? {
+        int $idx = $expr->paramIndex
+        ($idx >= 0 && $idx<count($this->params)) ? {
+            return $this->params[$idx]
+        }
+        return JossSQLiteValue::nullVal()
+    }
+    ($k == "COLUMN") ? {
+        JossSQLiteValue|null $found = $scope->lookupColumn($expr->schema, $expr->table, $expr->name)
+        guard ($found != null) : {
+            string $q = ($expr->table != "") ? ($expr->table . "." . $expr->name) : $expr->name
+            throw "SQLite: no such column: " . $q
+        }
+        return $found
+    }
+    ($k == "COLLATE") ? {
+        JossSQLExpr|null $l = $expr->left
+        return ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    }
+    ($k == "UNARY") ? {
+        JossSQLExpr|null $l = $expr->left
+        JossSQLiteValue $lv = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+        return self::applyUnary($expr->op, $lv)
+    }
+    ($k == "BINARY") ? {
+        return $this->evalBinaryExpr($expr, false, [$scope], {
+    }, $scope)
+}
+($k == "IS_NULL" || $k == "IS_NOT_NULL") ? {
+    JossSQLExpr|null $l = $expr->left
+    JossSQLiteValue $lv = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    bool $res = ($k == "IS_NULL") ? $lv->isNull() : !$lv->isNull()
+    return JossSQLiteValue::intVal($res ? 1 : 0)
+}
+($k == "LIKE" || $k == "NOT_LIKE") ? {
+    JossSQLExpr|null $l = $expr->left
+    JossSQLExpr|null $r = $expr->right
+    JossSQLiteValue $lv = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    JossSQLiteValue $rv = ($r != null) ? $this->evalExpr($r, $scope) : JossSQLiteValue::nullVal()
+    ($lv->isNull() || $rv->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    string $esc = ""
+    JossSQLExpr|null $ee = $expr->escapeExpr
+    ($ee != null) ? {
+        JossSQLiteValue $ev = $this->evalExpr($ee, $scope)
+        ($ev->isNull()) ? {
+            return JossSQLiteValue::nullVal()
+        }
+        $esc = $ev->toText()
+    }
+    bool $matched = JossSQLiteValue::likeMatch($lv->toText(), $rv->toText(), $esc)
+    return JossSQLiteValue::intVal((($k == "LIKE") ? $matched : !$matched) ? 1 : 0)
+}
+($k == "BETWEEN" || $k == "NOT_BETWEEN") ? {
+    JossSQLExpr|null $l = $expr->left
+    JossSQLiteValue $val = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    JossSQLiteValue $lo = (count($expr->args) >= 1) ? $this->evalExpr($expr->args[0], $scope) : JossSQLiteValue::nullVal()
+    JossSQLiteValue $hi = (count($expr->args) >= 2) ? $this->evalExpr($expr->args[1], $scope) : JossSQLiteValue::nullVal()
+    JossSQLiteValue $ge = self::evalCmp(">=", $val, $lo, false)
+    JossSQLiteValue $le = self::evalCmp("<=", $val, $hi, false)
+    JossSQLiteValue $inRange = self::sqlAnd($ge, $le)
+    return ($k == "BETWEEN") ? $inRange : self::sqlNot($inRange)
+}
+($k == "IN" || $k == "NOT_IN") ? {
+    return $this->evalInExpr($expr, $scope)
+}
+($k == "EXISTS" || $k == "NOT_EXISTS") ? {
+    JossSQLStmt|null $sub = $expr->subquery
+    guard ($sub != null) : {
+        return JossSQLiteValue::intVal(0)
+    }
+    JossPureSQLiteResult $sr = $this->execSelectWithCTEs($sub, $scope)
+    bool $has = count($sr->rows)>0
+    return JossSQLiteValue::intVal((($k == "EXISTS") ? $has : !$has) ? 1 : 0)
+}
+($k == "SUBQUERY") ? {
+    JossSQLStmt|null $sub = $expr->subquery
+    guard ($sub != null) : {
+        return JossSQLiteValue::nullVal()
+    }
+    JossPureSQLiteResult $sr = $this->execSelectWithCTEs($sub, $scope)
+    (count($sr->rows) == 0 || count($sr->rows[0]) == 0) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    return $sr->rows[0][0]
+}
+($k == "CAST") ? {
+    JossSQLExpr|null $l = $expr->left
+    JossSQLiteValue $lv = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    return JossSQLiteValue::cast($lv, $expr->typeName)
+}
+($k == "CASE") ? {
+    return $this->evalCaseExpr($expr, $scope)
+}
+($k == "CALL") ? {
+    string $fn = __joss_utf8_lower($expr->name)
+    ($fn == "coalesce") ? {
+        foreach ($expr->args as $a) {
+            JossSQLiteValue $av = $this->evalExpr($a, $scope)
+            (!$av->isNull()) ? {
+                return $av
+            }
+        }
+        return JossSQLiteValue::nullVal()
+    }
+    ($fn == "ifnull" && count($expr->args) == 2) ? {
+        JossSQLiteValue $av = $this->evalExpr($expr->args[0], $scope)
+        return $av->isNull() ? $this->evalExpr($expr->args[1], $scope) : $av
+    }
+    ($fn == "iif" && count($expr->args) == 3) ? {
+        return $this->evalExpr($expr->args[0], $scope)->isTruthy() ? $this->evalExpr($expr->args[1], $scope) : $this->evalExpr($expr->args[2], $scope)
+    }
+    ($fn == "changes" && count($expr->args) == 0) ? {
+        return JossSQLiteValue::intVal($this->changes)
+    }
+    ($fn == "last_insert_rowid" && count($expr->args) == 0) ? {
+        return JossSQLiteValue::intVal($this->lastInsertRowid)
+    }
+    ($fn == "raise" && count($expr->args) >= 2) ? {
+        string $msg = $this->evalExpr($expr->args[1], $scope)->toText()
+        throw "SQLite: " . $msg
+    }
+    array<JossSQLiteValue>$argVals = []
+    foreach ($expr->args as $a) {
+        $argVals[] = $this->evalExpr($a, $scope)
+    }
+    return JossSQLiteValue::callScalar($expr->name, $argVals)
+}
+throw "SQLite: unsupported expression kind '" . $k . "'"
+}
+
+private func evalBinaryExpr(JossSQLExpr $expr, bool $isAgg, array<JossPureSQLiteRowScope>$group, map<string, JossSQLiteValue>$aliasMap, JossPureSQLiteRowScope $scope) : JossSQLiteValue {
+    string $op = $expr->op
+    JossSQLExpr|null $lExpr = $expr->left
+    JossSQLExpr|null $rExpr = $expr->right
+    JossSQLiteValue $lv = ($lExpr != null) ? ($isAgg ? $this->evalAggExpr($lExpr, $group, $aliasMap, $scope) : $this->evalExpr($lExpr, $scope)) : JossSQLiteValue::nullVal()
+    ($op == "AND") ? {
+        (!$lv->isNull() && !$lv->isTruthy()) ? {
+            return JossSQLiteValue::intVal(0)
+        }
+        JossSQLiteValue $rv = ($rExpr != null) ? ($isAgg ? $this->evalAggExpr($rExpr, $group, $aliasMap, $scope) : $this->evalExpr($rExpr, $scope)) : JossSQLiteValue::nullVal()
+        return self::sqlAnd($lv, $rv)
+    }
+    ($op == "OR") ? {
+        (!$lv->isNull() && $lv->isTruthy()) ? {
+            return JossSQLiteValue::intVal(1)
+        }
+        JossSQLiteValue $rv = ($rExpr != null) ? ($isAgg ? $this->evalAggExpr($rExpr, $group, $aliasMap, $scope) : $this->evalExpr($rExpr, $scope)) : JossSQLiteValue::nullVal()
+        return self::sqlOr($lv, $rv)
+    }
+    JossSQLiteValue $rv = ($rExpr != null) ? ($isAgg ? $this->evalAggExpr($rExpr, $group, $aliasMap, $scope) : $this->evalExpr($rExpr, $scope)) : JossSQLiteValue::nullVal()
+    bool $nocase = (self::exprCollation($lExpr) == "NOCASE" || self::exprCollation($rExpr) == "NOCASE")
+
+    ($op == "+") ? {
+        return JossSQLiteValue::add($lv, $rv)
+    }
+    ($op == "-") ? {
+        return JossSQLiteValue::sub($lv, $rv)
+    }
+    ($op == "*") ? {
+        return JossSQLiteValue::mul($lv, $rv)
+    }
+    ($op == "/") ? {
+        return JossSQLiteValue::div($lv, $rv)
+    }
+    ($op == "%") ? {
+        return JossSQLiteValue::mod($lv, $rv)
+    }
+    ($op == "||") ? {
+        return JossSQLiteValue::concat($lv, $rv)
+    }
+    ($op == "&") ? {
+        return ($lv->isNull() || $rv->isNull()) ? JossSQLiteValue::nullVal() : JossSQLiteValue::intVal(__joss_bit_and($lv->toInt(), $rv->toInt()))
+    }
+    ($op == "|") ? {
+        return ($lv->isNull() || $rv->isNull()) ? JossSQLiteValue::nullVal() : JossSQLiteValue::intVal(__joss_bit_or($lv->toInt(), $rv->toInt()))
+    }
+    ($op == "<<") ? {
+        return ($lv->isNull() || $rv->isNull()) ? JossSQLiteValue::nullVal() : JossSQLiteValue::intVal($lv->toInt() << $rv->toInt())
+    }
+    ($op == ">>") ? {
+        return ($lv->isNull() || $rv->isNull()) ? JossSQLiteValue::nullVal() : JossSQLiteValue::intVal($lv->toInt() >> $rv->toInt())
+    }
+    ($op == "=" || $op == "==" || $op == "!=" || $op == "<>" || $op == "<" || $op == "<=" || $op == ">" || $op == ">=" || $op == "IS" || $op == "IS NOT") ? {
+        return self::evalCmp($op, $lv, $rv, $nocase)
+    }
+    throw "SQLite: unsupported binary operator '" . $op . "'"
+}
+
+private func evalInExpr(JossSQLExpr $expr, JossPureSQLiteRowScope $scope) : JossSQLiteValue {
+    bool $neg = ($expr->kind == "NOT_IN")
+    JossSQLExpr|null $l = $expr->left
+    JossSQLiteValue $lhs = ($l != null) ? $this->evalExpr($l, $scope) : JossSQLiteValue::nullVal()
+    array<JossSQLiteValue>$candidates = []
+    JossSQLStmt|null $sub = $expr->subquery
+    ($sub != null) ? {
+        JossPureSQLiteResult $sr = $this->execSelectWithCTEs($sub, $scope)
+        foreach ($sr->rows as $row) {
+            (count($row)>0) ? {
+                $candidates[] = $row[0]
+            }
+        }
+    } : {
+        foreach ($expr->args as $a) {
+            $candidates[] = $this->evalExpr($a, $scope)
+        }
+    }
+    (count($candidates) == 0) ? {
+        return JossSQLiteValue::intVal($neg ? 1 : 0)
+    }
+    ($lhs->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    bool $nocase = (self::exprCollation($l) == "NOCASE")
+    bool $sawNull = false
+    foreach ($candidates as $cand) {
+        ($cand->isNull()) ? {
+            $sawNull = true
+            continue
+        }
+        (JossSQLiteValue::equals($lhs, $cand, $nocase)) ? {
+            return JossSQLiteValue::intVal($neg ? 0 : 1)
+        }
+    }
+    ($sawNull) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    return JossSQLiteValue::intVal($neg ? 1 : 0)
+}
+
+private func evalCaseExpr(JossSQLExpr $expr, JossPureSQLiteRowScope $scope) : JossSQLiteValue {
+    JossSQLExpr|null $baseExpr = $expr->left
+    ($baseExpr != null) ? {
+        JossSQLiteValue $baseVal = $this->evalExpr($baseExpr, $scope)
+        int $i = 0
+        while ($i<count($expr->whenExprs)) {
+            JossSQLiteValue $wv = $this->evalExpr($expr->whenExprs[$i], $scope)
+            (!$baseVal->isNull() && !$wv->isNull() && JossSQLiteValue::equals($baseVal, $wv)) ? {
+                return $this->evalExpr($expr->thenExprs[$i], $scope)
+            }
+            $i++
+        }
+    } : {
+        int $i = 0
+        while ($i<count($expr->whenExprs)) {
+            ($this->evalExpr($expr->whenExprs[$i], $scope)->isTruthy()) ? {
+                return $this->evalExpr($expr->thenExprs[$i], $scope)
+            }
+            $i++
+        }
+    }
+    JossSQLExpr|null $el = $expr->elseExpr
+    return ($el != null) ? $this->evalExpr($el, $scope) : JossSQLiteValue::nullVal()
+}
+
+private func evalCaseAgg(JossSQLExpr $expr, array<JossPureSQLiteRowScope>$group, map<string, JossSQLiteValue>$aliasMap, JossPureSQLiteRowScope $outer) : JossSQLiteValue {
+    JossSQLExpr|null $baseExpr = $expr->left
+    ($baseExpr != null) ? {
+        JossSQLiteValue $baseVal = $this->evalAggExpr($baseExpr, $group, $aliasMap, $outer)
+        int $i = 0
+        while ($i<count($expr->whenExprs)) {
+            JossSQLiteValue $wv = $this->evalAggExpr($expr->whenExprs[$i], $group, $aliasMap, $outer)
+            (!$baseVal->isNull() && !$wv->isNull() && JossSQLiteValue::equals($baseVal, $wv)) ? {
+                return $this->evalAggExpr($expr->thenExprs[$i], $group, $aliasMap, $outer)
+            }
+            $i++
+        }
+    } : {
+        int $i = 0
+        while ($i<count($expr->whenExprs)) {
+            ($this->evalAggExpr($expr->whenExprs[$i], $group, $aliasMap, $outer)->isTruthy()) ? {
+                return $this->evalAggExpr($expr->thenExprs[$i], $group, $aliasMap, $outer)
+            }
+            $i++
+        }
+    }
+    JossSQLExpr|null $el = $expr->elseExpr
+    return ($el != null) ? $this->evalAggExpr($el, $group, $aliasMap, $outer) : JossSQLiteValue::nullVal()
+}
+
+private static func exprCollation(JossSQLExpr|null $expr) : string {
+    guard ($expr != null) : {
+        return ""
+    }
+    ($expr->kind == "COLLATE") ? {
+        return __joss_utf8_upper($expr->collate)
+    }
+    return ""
+}
+
+private static func applyUnary(string $op, JossSQLiteValue $v) : JossSQLiteValue {
+    ($op == "NOT") ? {
+        return self::sqlNot($v)
+    }
+    ($op == "-") ? {
+        return JossSQLiteValue::negate($v)
+    }
+    ($op == "+") ? {
+        return $v
+    }
+    ($op == "~") ? {
+        return $v->isNull() ? JossSQLiteValue::nullVal() : JossSQLiteValue::intVal(__joss_bit_xor($v->toInt(), - 1))
+    }
+    throw "SQLite: unsupported unary operator '" . $op . "'"
+}
+
+private static func sqlNot(JossSQLiteValue $v) : JossSQLiteValue {
+    ($v->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    return JossSQLiteValue::intVal($v->isTruthy() ? 0 : 1)
+}
+
+private static func sqlAnd(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+    ((!$a->isNull() && !$a->isTruthy()) || (!$b->isNull() && !$b->isTruthy())) ? {
+        return JossSQLiteValue::intVal(0)
+    }
+    ($a->isNull() || $b->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    return JossSQLiteValue::intVal(1)
+}
+
+private static func sqlOr(JossSQLiteValue $a, JossSQLiteValue $b) : JossSQLiteValue {
+    ((!$a->isNull() && $a->isTruthy()) || (!$b->isNull() && $b->isTruthy())) ? {
+        return JossSQLiteValue::intVal(1)
+    }
+    ($a->isNull() || $b->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    return JossSQLiteValue::intVal(0)
+}
+
+private static func evalCmp(string $op, JossSQLiteValue $a, JossSQLiteValue $b, bool $nocase) : JossSQLiteValue {
+    ($op == "IS") ? {
+        ($a->isNull() && $b->isNull()) ? {
+            return JossSQLiteValue::intVal(1)
+        }
+        ($a->isNull() || $b->isNull()) ? {
+            return JossSQLiteValue::intVal(0)
+        }
+        return JossSQLiteValue::intVal(JossSQLiteValue::equals($a, $b, $nocase) ? 1 : 0)
+    }
+    ($op == "IS NOT") ? {
+        ($a->isNull() && $b->isNull()) ? {
+            return JossSQLiteValue::intVal(0)
+        }
+        ($a->isNull() || $b->isNull()) ? {
+            return JossSQLiteValue::intVal(1)
+        }
+        return JossSQLiteValue::intVal(JossSQLiteValue::equals($a, $b, $nocase) ? 0 : 1)
+    }
+    ($a->isNull() || $b->isNull()) ? {
+        return JossSQLiteValue::nullVal()
+    }
+    int $cmp = JossSQLiteValue::compare($a, $b, $nocase)
+    bool $ok = match ($op) {
+        "=", "==" => ($cmp == 0),
+        "!=", "<>" => ($cmp != 0),
+        "<" => ($cmp<0),
+        "<=" => ($cmp <= 0),
+        ">" => ($cmp>0),
+        ">=" => ($cmp >= 0),
+        default => false
+    }
+    return JossSQLiteValue::intVal($ok ? 1 : 0)
+}
+
+// -------------------------------------------------------------------------
+// INSERT / UPDATE / DELETE
+// -------------------------------------------------------------------------
+private func execInsert(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    int $colCount = $tbl->columnCount()
+    array<int>$targetIdx = []
+    (count($stmt->columns) == 0) ? {
+        int $ci = 0
+        while ($ci<$colCount) {
+            $targetIdx[] = $ci
+            $ci++
+        }
+    } : {
+        foreach ($stmt->columns as $cn) {
+            int $ci = $tbl->findColumnIndex($cn)
+            ($ci >= 0) ? {
+                $targetIdx[] = $ci
+            }
+            : ($tbl->isRowidColumnName($cn)) ? {
+                $targetIdx[] = - 2
+            } : {
+                throw "SQLite: table " . $tbl->name . " has no column named " . $cn
+            }
+        }
+    }
+
+    // Gather source rows.
+    array<array<JossSQLiteValue >> $sourceRows = []
+    ($stmt->defaultValues) ? {
+        $sourceRows[] = []
+    }
+    : ($stmt->insertSelect != null) ? {
+        JossSQLStmt|null $sel = $stmt->insertSelect
+        guard ($sel != null) : {
+            throw "SQLite: INSERT SELECT query is missing"
+        }
+        JossPureSQLiteRowScope $srcScope = $this->baseScope()
+        JossPureSQLiteResult $sr = $this->execSelectWithCTEs($sel, $srcScope)
+        $sourceRows = $sr->rows
+    } : {
+        JossPureSQLiteRowScope $srcScope = $this->baseScope()
+        foreach ($stmt->valuesRows as $vRow) {
+            $this->tick()
+            array<JossSQLiteValue>$vals = []
+            foreach ($vRow as $ex) {
+                $vals[] = $this->evalExpr($ex, $srcScope)
+            }
+            $sourceRows[] = $vals
+        }
+    }
+
+    JossPureSQLiteResult $retRes = new JossPureSQLiteResult()
+    bool $hasReturning = count($stmt->returning)>0
+    ($hasReturning) ? {
+        array<string>$tCols = self::tableColumnNames($tbl)
+        JossPureSQLiteRowScope $dummy = JossPureSQLiteRowScope::single("main", $tbl->name, $tCols, self::nullValues($colCount), 0, $tbl->def->rowidAliasIndex)
+        $retRes->columns = $this->resolveOutputColumnNames($stmt->returning, [$dummy])
+    }
+
+    int $aliasIdx = $tbl->def->rowidAliasIndex
+    bool $hasAutoincrement = ($aliasIdx >= 0 && $tbl->def->columns[$aliasIdx]->autoincrement)
+
+    foreach ($sourceRows as $srcVals) {
+        $this->tick()
+        (!$stmt->defaultValues) ? {
+            guard (count($srcVals) == count($targetIdx)) : {
+                throw "SQLite: table " . $tbl->name . " has " . strval(count($targetIdx)) . " target columns but " . strval(count($srcVals)) . " values were supplied"
+            }
+        }
+
+        // Initialize row with column defaults.
+        array<JossSQLiteValue>$newVals = []
+        int $ci = 0
+        while ($ci<$colCount) {
+            $newVals[] = JossPureSQLiteCatalog::evalDefaultForColumn($tbl->def->columns[$ci])
+            $ci++
+        }
+        bool $explicitRowid = false
+        int $rowid = 0
+        int $pi = 0
+        while ($pi<count($srcVals)) {
+            int $ti = $targetIdx[$pi]
+            ($ti == - 2) ? {
+                (!$srcVals[$pi]->isNull()) ? {
+                    $rowid = $srcVals[$pi]->toInt()
+                    $explicitRowid = true
+                }
+            } : {
+                JossSQLiteValue $coerced = $tbl->def->columns[$ti]->strictAny? $srcVals[$pi] : $srcVals[$pi]->applyAffinity($tbl->def->columns[$ti]->affinity)
+                $newVals[$ti] = $coerced
+                ($ti == $aliasIdx && !$coerced->isNull()) ? {
+                    $rowid = $coerced->toInt()
+                    $explicitRowid = true
+                }
+            }
+            $pi++
+        }
+
+        // Fire BEFORE INSERT triggers.
+        map<string, JossSQLiteValue>$newMap = self::buildRowMap($tbl, $newVals, $rowid)
+        $this->fireTriggers($tbl->name, "BEFORE", "INSERT", $newMap, null, [])
+
+        // Assign rowid if omitted/NULL.
+        (!$explicitRowid) ? {
+            $rowid = $tbl->nextRowid
+            ($tbl->nextRowid<9223372036854775807) ? {
+                $tbl->nextRowid = $tbl->nextRowid + 1
+            }
+        } : {
+            ($rowid >= $tbl->nextRowid && $rowid<9223372036854775807) ? {
+                $tbl->nextRowid = $rowid + 1
+            }
+        }
+        ($aliasIdx >= 0) ? {
+            $newVals[$aliasIdx] = JossSQLiteValue::intVal($rowid)
+        }
+
+        // Validate NOT NULL constraints.
+        bool $skipRow = false
+        $ci = 0
+        while ($ci<$colCount) {
+            ($tbl->def->columns[$ci]->notNull && $newVals[$ci]->isNull()) ? {
+                ($stmt->conflictAction == "IGNORE") ? {
+                    $skipRow = true
+                    break
+                }
+                throw "SQLite: NOT NULL constraint failed: " . $tbl->name . "." . $tbl->def->columns[$ci]->name
+            }
+            $ci++
+        }
+        ($skipRow) ? {
+            continue
+        }
+
+        // Check rowid / PK / UNIQUE conflicts.
+        int $conflictIdx = $this->findConflictRowIndex($tbl, $rowid, $newVals, - 1)
+        ($conflictIdx >= 0) ? {
+            ($stmt->conflictAction == "IGNORE" || ($stmt->hasOnConflict && $stmt->onConflictAction == "DO_NOTHING")) ? {
+                continue
+            }
+            ($stmt->conflictAction == "REPLACE") ? {
+                while ($conflictIdx >= 0) {
+                    $this->deleteRowAt($tbl, $conflictIdx)
+                    $conflictIdx = $this->findConflictRowIndex($tbl, $rowid, $newVals, - 1)
+                }
+            }
+            : ($stmt->hasOnConflict && $stmt->onConflictAction == "DO_UPDATE") ? {
+                JossPureSQLiteRow $existingRow = $tbl->rows[$conflictIdx]
+                map<string, JossSQLiteValue>$exclMap = self::buildRowMap($tbl, $newVals, $rowid)
+                array<string>$tCols = self::tableColumnNames($tbl)
+                JossPureSQLiteRowScope $upScope = JossPureSQLiteRowScope::single("main", $tbl->name, $tCols, $existingRow->values, $existingRow->rowid, $aliasIdx)
+                $upScope->excludedRow = $exclMap
+                bool $doIt = true
+                JossSQLExpr|null $ocWhere = $stmt->onConflictWhere
+                ($ocWhere != null) ? {
+                    $doIt = $this->evalExpr($ocWhere, $upScope)->isTruthy()
+                }
+                (!$doIt) ? {
+                    continue
+                }
+                array<JossSQLiteValue>$updatedVals = self::copyValues($existingRow->values)
+                int $updatedRid = $existingRow->rowid
+                foreach ($stmt->onConflictSet as $asg) {
+                    int $ai = $tbl->findColumnIndex($asg->column)
+                    guard ($ai >= 0) : {
+                        throw "SQLite: no such column: " . $asg->column
+                    }
+                    JossSQLExpr|null $ae = $asg->expr
+                    JossSQLiteValue $raw = ($ae != null) ? $this->evalExpr($ae, $upScope) : JossSQLiteValue::nullVal()
+                    JossSQLiteValue $val = $tbl->def->columns[$ai]->strictAny? $raw : $raw->applyAffinity($tbl->def->columns[$ai]->affinity)
+                    $updatedVals[$ai] = $val
+                    ($ai == $aliasIdx && !$val->isNull()) ? {
+                        $updatedRid = $val->toInt()
+                    }
+                }
+                ($aliasIdx >= 0) ? {
+                    $updatedVals[$aliasIdx] = JossSQLiteValue::intVal($updatedRid)
+                }
+                $this->validateNotNull($tbl, $updatedVals)
+                int $otherConflict = $this->findConflictRowIndex($tbl, $updatedRid, $updatedVals, $conflictIdx)
+                guard ($otherConflict<0) : {
+                    throw "SQLite: UNIQUE constraint failed: " . $tbl->name
+                }
+                $this->validateForeignKeys($tbl, $updatedVals)
+                $tbl->rows[$conflictIdx] = new JossPureSQLiteRow($updatedRid, $updatedVals)
+                ($tbl->isSequence) ? {
+                    $this->db->syncSequencesFromTable()
+                }
+                $this->mutated = true
+                $this->changes = $this->changes + 1
+                ($hasReturning) ? {
+                    JossPureSQLiteRowScope $rSc = JossPureSQLiteRowScope::single("main", $tbl->name, $tCols, $updatedVals, $updatedRid, $aliasIdx)
+                    $retRes->rows[] = $this->projectSelectItems($stmt->returning, $rSc)
+                    $retRes->rowids[] = $updatedRid
+                }
+                continue
+            } : {
+                string $desc = $this->conflictDescription($tbl, $rowid, $newVals, $conflictIdx)
+                throw "SQLite: UNIQUE constraint failed: " . $desc
+            }
+        }
+
+        // Validate FOREIGN KEY constraints when enabled.
+        $this->validateForeignKeys($tbl, $newVals)
+
+        $tbl->rows[] = new JossPureSQLiteRow($rowid, $newVals)
+        $this->mutated = true
+        $this->changes = $this->changes + 1
+        $this->lastInsertRowid = $rowid
+
+        ($hasAutoincrement) ? {
+            int $curSeq = $this->db->getSequence($tbl->name)
+            ($rowid>$curSeq) ? {
+                $this->db->setSequence($tbl->name, $rowid)
+            }
+        }
+        ($tbl->isSequence) ? {
+            $this->db->syncSequencesFromTable()
+        }
+
+        // Fire AFTER INSERT triggers.
+        map<string, JossSQLiteValue>$afterMap = self::buildRowMap($tbl, $newVals, $rowid)
+        $this->fireTriggers($tbl->name, "AFTER", "INSERT", $afterMap, null, [])
+
+        ($hasReturning) ? {
+            array<string>$tCols = self::tableColumnNames($tbl)
+            JossPureSQLiteRowScope $rSc = JossPureSQLiteRowScope::single("main", $tbl->name, $tCols, $newVals, $rowid, $aliasIdx)
+            $retRes->rows[] = $this->projectSelectItems($stmt->returning, $rSc)
+            $retRes->rowids[] = $rowid
+        }
+    }
+    return $retRes
+}
+
+private func execUpdate(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    string $alias = ($stmt->alias != "") ? $stmt->alias : $tbl->name
+    array<string>$tCols = self::tableColumnNames($tbl)
+    int $aliasIdx = $tbl->def->rowidAliasIndex
+
+    array<int>$updatedColIdxs = []
+    array<string>$updatedColNames = []
+    foreach ($stmt->assignments as $asg) {
+        int $ci = $tbl->findColumnIndex($asg->column)
+        ($ci >= 0) ? {
+            $updatedColIdxs[] = $ci
+            $updatedColNames[] = $tbl->def->columns[$ci]->name
+        }
+        : ($tbl->isRowidColumnName($asg->column)) ? {
+            $updatedColIdxs[] = - 2
+            $updatedColNames[] = $asg->column
+        } : {
+            throw "SQLite: no such column: " . $asg->column
+        }
+    }
+
+    JossPureSQLiteResult $retRes = new JossPureSQLiteResult()
+    bool $hasReturning = count($stmt->returning)>0
+    ($hasReturning) ? {
+        JossPureSQLiteRowScope $dummy = JossPureSQLiteRowScope::single("main", $alias, $tCols, self::nullValues($tbl->columnCount()), 0, $aliasIdx)
+        $retRes->columns = $this->resolveOutputColumnNames($stmt->returning, [$dummy])
+    }
+
+    // Snapshot matching row indices first so triggers/updates don't re-visit rows.
+    array<int>$matchIdxs = []
+    JossSQLExpr|null $whereExpr = $stmt->where
+    int $i = 0
+    while ($i<count($tbl->rows)) {
+        $this->tick()
+        JossPureSQLiteRow $row = $tbl->rows[$i]
+        ($whereExpr != null) ? {
+            JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("main", $alias, $tCols, $row->values, $row->rowid, $aliasIdx)
+            $sc->newRow = $this->triggerNew
+            $sc->oldRow = $this->triggerOld
+            (!$this->evalExpr($whereExpr, $sc)->isTruthy()) ? {
+                $i++
+                continue
+            }
+        }
+        $matchIdxs[] = $i
+        $i++
+    }
+
+    foreach ($matchIdxs as $ri) {
+        $this->tick()
+        ($ri >= count($tbl->rows)) ? {
+            continue
+        }
+        JossPureSQLiteRow $oldRow = $tbl->rows[$ri]
+        JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("main", $alias, $tCols, $oldRow->values, $oldRow->rowid, $aliasIdx)
+        $sc->newRow = $this->triggerNew
+        $sc->oldRow = $this->triggerOld
+        array<JossSQLiteValue>$newVals = self::copyValues($oldRow->values)
+        int $newRid = $oldRow->rowid
+        int $ai = 0
+        while ($ai<count($stmt->assignments)) {
+            JossSQLExpr|null $ae = $stmt->assignments[$ai]->expr
+            JossSQLiteValue $raw = ($ae != null) ? $this->evalExpr($ae, $sc) : JossSQLiteValue::nullVal()
+            int $ci = $updatedColIdxs[$ai]
+            ($ci == - 2) ? {
+                $newRid = $raw->toInt()
+            } : {
+                JossSQLiteValue $val = $tbl->def->columns[$ci]->strictAny? $raw : $raw->applyAffinity($tbl->def->columns[$ci]->affinity)
+                $newVals[$ci] = $val
+                ($ci == $aliasIdx && !$val->isNull()) ? {
+                    $newRid = $val->toInt()
+                }
+            }
+            $ai++
+        }
+        ($aliasIdx >= 0) ? {
+            $newVals[$aliasIdx] = JossSQLiteValue::intVal($newRid)
+        }
+
+        map<string, JossSQLiteValue>$oldMap = self::buildRowMap($tbl, $oldRow->values, $oldRow->rowid)
+        map<string, JossSQLiteValue>$newMap = self::buildRowMap($tbl, $newVals, $newRid)
+        $this->fireTriggers($tbl->name, "BEFORE", "UPDATE", $newMap, $oldMap, $updatedColNames)
+
+        bool $skip = false
+        int $colCheck = 0
+        while ($colCheck<$tbl->columnCount()) {
+            ($tbl->def->columns[$colCheck]->notNull && $newVals[$colCheck]->isNull()) ? {
+                ($stmt->conflictAction == "IGNORE") ? {
+                    $skip = true
+                    break
+                }
+                throw "SQLite: NOT NULL constraint failed: " . $tbl->name . "." . $tbl->def->columns[$colCheck]->name
+            }
+            $colCheck++
+        }
+        ($skip) ? {
+            continue
+        }
+
+        int $conflict = $this->findConflictRowIndex($tbl, $newRid, $newVals, $ri)
+        ($conflict >= 0) ? {
+            ($stmt->conflictAction == "IGNORE") ? {
+                continue
+            }
+            throw "SQLite: UNIQUE constraint failed: " . $this->conflictDescription($tbl, $newRid, $newVals, $conflict)
+        }
+        $this->validateForeignKeys($tbl, $newVals)
+
+        $tbl->rows[$ri] = new JossPureSQLiteRow($newRid, $newVals)
+        ($tbl->isSequence) ? {
+            $this->db->syncSequencesFromTable()
+        }
+        $this->mutated = true
+        $this->changes = $this->changes + 1
+
+        $this->fireTriggers($tbl->name, "AFTER", "UPDATE", $newMap, $oldMap, $updatedColNames)
+
+        ($hasReturning) ? {
+            JossPureSQLiteRowScope $rSc = JossPureSQLiteRowScope::single("main", $alias, $tCols, $newVals, $newRid, $aliasIdx)
+            $retRes->rows[] = $this->projectSelectItems($stmt->returning, $rSc)
+            $retRes->rowids[] = $newRid
+        }
+    }
+    return $retRes
+}
+
+private func execDelete(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    string $alias = ($stmt->alias != "") ? $stmt->alias : $tbl->name
+    array<string>$tCols = self::tableColumnNames($tbl)
+    int $aliasIdx = $tbl->def->rowidAliasIndex
+
+    JossPureSQLiteResult $retRes = new JossPureSQLiteResult()
+    bool $hasReturning = count($stmt->returning)>0
+    ($hasReturning) ? {
+        JossPureSQLiteRowScope $dummy = JossPureSQLiteRowScope::single("main", $alias, $tCols, self::nullValues($tbl->columnCount()), 0, $aliasIdx)
+        $retRes->columns = $this->resolveOutputColumnNames($stmt->returning, [$dummy])
+    }
+
+    array<JossPureSQLiteRow>$toDelete = []
+    array<JossPureSQLiteRow>$kept = []
+    JossSQLExpr|null $whereExpr = $stmt->where
+    foreach ($tbl->rows as $row) {
+        $this->tick()
+        bool $hit = true
+        ($whereExpr != null) ? {
+            JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("main", $alias, $tCols, $row->values, $row->rowid, $aliasIdx)
+            $sc->newRow = $this->triggerNew
+            $sc->oldRow = $this->triggerOld
+            $hit = $this->evalExpr($whereExpr, $sc)->isTruthy()
+        }
+        ($hit) ? {
+            $toDelete[] = $row
+        } : {
+            $kept[] = $row
+        }
+    }
+
+    // Handle ON DELETE foreign keys and triggers for each deleted row.
+    $tbl->rows = $kept
+    foreach ($toDelete as $delRow) {
+        $this->tick()
+        map<string, JossSQLiteValue>$oldMap = self::buildRowMap($tbl, $delRow->values, $delRow->rowid)
+        $this->fireTriggers($tbl->name, "BEFORE", "DELETE", null, $oldMap, [])
+        ($this->foreignKeys) ? {
+            $this->applyOnDeleteForeignKeys($tbl, $delRow)
+        }
+        $this->mutated = true
+        $this->changes = $this->changes + 1
+        $this->fireTriggers($tbl->name, "AFTER", "DELETE", null, $oldMap, [])
+        ($hasReturning) ? {
+            JossPureSQLiteRowScope $rSc = JossPureSQLiteRowScope::single("main", $alias, $tCols, $delRow->values, $delRow->rowid, $aliasIdx)
+            $retRes->rows[] = $this->projectSelectItems($stmt->returning, $rSc)
+            $retRes->rowids[] = $delRow->rowid
+        }
+    }
+    ($tbl->isSequence) ? {
+        $this->db->syncSequencesFromTable()
+    }
+    return $retRes
+}
+
+private func deleteRowAt(JossPureSQLiteTable $tbl, int $dropIdx) : void {
+    array<JossPureSQLiteRow>$next = []
+    int $i = 0
+    while ($i<count($tbl->rows)) {
+        ($i != $dropIdx) ? {
+            $next[] = $tbl->rows[$i]
+        }
+        $i++
+    }
+    $tbl->rows = $next
+}
+
+// -------------------------------------------------------------------------
+// Constraint & Trigger Helpers
+// -------------------------------------------------------------------------
+private func validateNotNull(JossPureSQLiteTable $tbl, array<JossSQLiteValue>$vals) : void {
+    int $i = 0
+    while ($i<$tbl->columnCount()) {
+        ($tbl->def->columns[$i]->notNull && $vals[$i]->isNull()) ? {
+            throw "SQLite: NOT NULL constraint failed: " . $tbl->name . "." . $tbl->def->columns[$i]->name
+        }
+        $i++
+    }
+}
+
+private func findConflictRowIndex(JossPureSQLiteTable $tbl, int $rowid, array<JossSQLiteValue>$vals, int $ignoreIdx) : int {
+    // Rowid uniqueness.
+    int $i = 0
+    while ($i<count($tbl->rows)) {
+        ($i != $ignoreIdx && $tbl->rows[$i]->rowid == $rowid) ? {
+            return $i
+        }
+        $i++
+    }
+
+    // Non-rowid PRIMARY KEY.
+    (count($tbl->def->primaryKeyColumns)>0 && $tbl->def->rowidAliasIndex<0) ? {
+        int $pkHit = $this->findTupleMatch($tbl, $tbl->def->primaryKeyColumns, [], $vals, $ignoreIdx)
+        ($pkHit >= 0) ? {
+            return $pkHit
+        }
+    }
+
+    // Table/column UNIQUE constraints.
+    foreach ($tbl->def->uniqueGroups as $ug) {
+        int $uHit = $this->findTupleMatch($tbl, $ug, [], $vals, $ignoreIdx)
+        ($uHit >= 0) ? {
+            return $uHit
+        }
+    }
+
+    // Explicit CREATE UNIQUE INDEX constraints.
+    string $tKey = __joss_utf8_lower($tbl->name)
+    foreach ($this->db->indexes as $idx) {
+        ($idx->unique && !$idx->isAuto && __joss_utf8_lower($idx->tblName) == $tKey) ? {
+            ($idx->whereExpr != null) ? {
+                // Only check partial index if the new row satisfies the WHERE.
+                JossPureSQLiteRowScope $sc = JossPureSQLiteRowScope::single("main", $tbl->name, self::tableColumnNames($tbl), $vals, $rowid, $tbl->def->rowidAliasIndex)
+                JossSQLExpr|null $we = $idx->whereExpr
+                ($we != null) ? {
+                    (!$this->evalExpr($we, $sc)->isTruthy()) ? {
+                        continue
+                    }
+                }
+            }
+            int $idxHit = $this->findTupleMatch($tbl, $idx->columns, $idx->collates, $vals, $ignoreIdx)
+            ($idxHit >= 0) ? {
+                return $idxHit
+            }
+        }
+    }
+    return - 1
+}
+
+private func findTupleMatch(JossPureSQLiteTable $tbl, array<string>$colNames, array<string>$collates, array<JossSQLiteValue>$vals, int $ignoreIdx) : int {
+    (count($colNames) == 0) ? {
+        return - 1
+    }
+    array<int>$colIdxs = []
+    foreach ($colNames as $cn) {
+        int $ci = $tbl->findColumnIndex($cn)
+        ($ci<0) ? {
+            return - 1
+        }
+        // SQLite UNIQUE ignores rows containing NULL in any key column.
+        ($vals[$ci]->isNull()) ? {
+            return - 1
+        }
+        $colIdxs[] = $ci
+    }
+    int $i = 0
+    while ($i<count($tbl->rows)) {
+        ($i == $ignoreIdx) ? {
+            $i++
+            continue
+        }
+        JossPureSQLiteRow $existing = $tbl->rows[$i]
+        bool $allEq = true
+        int $k = 0
+        while ($k<count($colIdxs)) {
+            int $ci = $colIdxs[$k]
+            bool $nocase = ($k<count($collates) && __joss_utf8_upper($collates[$k]) == "NOCASE")
+            ($existing->values[$ci]->isNull() || !JossSQLiteValue::equals($existing->values[$ci], $vals[$ci], $nocase)) ? {
+                $allEq = false
+                break
+            }
+            $k++
+        }
+        ($allEq) ? {
+            return $i
+        }
+        $i++
+    }
+    return - 1
+}
+
+private func conflictDescription(JossPureSQLiteTable $tbl, int $rowid, array<JossSQLiteValue>$vals, int $conflictIdx) : string {
+    ($conflictIdx >= 0 && $tbl->rows[$conflictIdx]->rowid == $rowid && $tbl->def->rowidAliasIndex >= 0) ? {
+        return $tbl->name . "." . $tbl->def->rowidAlias
+    }
+    (count($tbl->def->primaryKeyColumns)>0 && $tbl->def->rowidAliasIndex<0) ? {
+        ($this->findTupleMatch($tbl, $tbl->def->primaryKeyColumns, [], $vals, - 1) >= 0) ? {
+            return $tbl->name . "." . implode(", " . $tbl->name . ".", $tbl->def->primaryKeyColumns)
+        }
+    }
+    foreach ($tbl->def->uniqueGroups as $ug) {
+        ($this->findTupleMatch($tbl, $ug, [], $vals, - 1) >= 0) ? {
+            return $tbl->name . "." . implode(", " . $tbl->name . ".", $ug)
+        }
+    }
+    return $tbl->name
+}
+
+private func validateForeignKeys(JossPureSQLiteTable $tbl, array<JossSQLiteValue>$vals) : void {
+    (!$this->foreignKeys || count($tbl->def->foreignKeys) == 0) ? {
+        return
+    }
+    foreach ($tbl->def->foreignKeys as $fk) {
+        bool $anyNull = false
+        array<JossSQLiteValue>$childKeys = []
+        foreach ($fk->columns as $cn) {
+            int $ci = $tbl->findColumnIndex($cn)
+            guard ($ci >= 0) : {
+                throw "SQLite: foreign key mismatch on " . $tbl->name
+            }
+            ($vals[$ci]->isNull()) ? {
+                $anyNull = true
+                break
+            }
+            $childKeys[] = $vals[$ci]
+        }
+        ($anyNull) ? {
+            continue
+        }
+        JossPureSQLiteTable|null $parent = $this->db->getTable($fk->refTable)
+        guard ($parent != null) : {
+            throw "SQLite: no such table: " . $fk->refTable
+        }
+        array<string>$refCols = (count($fk->refColumns)> 0) ? $fk->refColumns : $parent->def->primaryKeyColumns
+        guard (count($refCols) == count($childKeys)) : {
+            throw "SQLite: foreign key mismatch on " . $tbl->name
+        }
+        array<int> $pIdxs = []
+        foreach ($refCols as $rc) {
+            int $pi = $parent->findColumnIndex($rc)
+            guard ($pi >= 0) : {
+                throw "SQLite: foreign key mismatch referencing " . $parent->name . "." . $rc
+            }
+            $pIdxs[] = $pi
+        }
+        bool $found = false
+        foreach ($parent->rows as $pr) {
+            bool $match = true
+            int $k = 0
+            while ($k < count($pIdxs)) {
+                int $pi = $pIdxs[$k]
+                ($pr->values[$pi]->isNull() || !JossSQLiteValue::equals($pr->values[$pi], $childKeys[$k])) ? {
+                    $match = false
+                    break
+                }
+                $k++
+            }
+            ($match) ? {
+                $found = true
+                break
+            }
+        }
+        guard ($found) : {
+            throw "SQLite: FOREIGN KEY constraint failed"
+        }
+    }
+}
+
+private func applyOnDeleteForeignKeys(JossPureSQLiteTable $parent, JossPureSQLiteRow $delRow) : void {
+    string $pKey = __joss_utf8_lower($parent->name)
+    foreach ($this->db->tables as $child) {
+        foreach ($child->def->foreignKeys as $fk) {
+            (__joss_utf8_lower($fk->refTable) != $pKey) ? {
+                continue
+            }
+            array<string> $refCols = (count($fk->refColumns) > 0) ? $fk->refColumns : $parent->def->primaryKeyColumns
+            (count($refCols) != count($fk->columns)) ? {
+                continue
+            }
+            array<int> $pIdxs = []
+            array<int> $cIdxs = []
+            bool $ok = true
+            int $k = 0
+            while ($k < count($refCols)) {
+                int $pi = $parent->findColumnIndex($refCols[$k])
+                int $ci = $child->findColumnIndex($fk->columns[$k])
+                ($pi < 0 || $ci < 0) ? {
+                    $ok = false
+                    break
+                }
+                $pIdxs[] = $pi
+                $cIdxs[] = $ci
+                $k++
+            }
+            (!$ok) ? {
+                continue
+            }
+            string $action = __joss_utf8_upper($fk->onDelete)
+            array<JossPureSQLiteRow> $nextChildRows = []
+            array<JossPureSQLiteRow> $cascaded = []
+            foreach ($child->rows as $cr) {
+                bool $matches = true
+                $k = 0
+                while ($k < count($pIdxs)) {
+                    JossSQLiteValue $pv = $delRow->values[$pIdxs[$k]]
+                    JossSQLiteValue $cv = $cr->values[$cIdxs[$k]]
+                    ($pv->isNull() || $cv->isNull() || !JossSQLiteValue::equals($pv, $cv)) ? {
+                        $matches = false
+                        break
+                    }
+                    $k++
+                }
+                (!$matches) ? {
+                    $nextChildRows[] = $cr
+                    continue
+                }
+                ($action == "CASCADE") ? {
+                    $cascaded[] = $cr
+                }
+                : ($action == "SET NULL") ? {
+                    array<JossSQLiteValue> $uVals = self::copyValues($cr->values)
+                    foreach ($cIdxs as $ci) {
+                        ($child->def->columns[$ci]->notNull) ? {
+                            throw "SQLite: NOT NULL constraint failed: " . $child->name . "." . $child->def->columns[$ci]->name
+                        }
+                        $uVals[$ci] = JossSQLiteValue::nullVal()
+                    }
+                    $nextChildRows[] = new JossPureSQLiteRow($cr->rowid, $uVals)
+                }
+                : ($action == "SET DEFAULT") ? {
+                    array<JossSQLiteValue> $uVals = self::copyValues($cr->values)
+                    foreach ($cIdxs as $ci) {
+                        $uVals[$ci] = JossPureSQLiteCatalog::evalDefaultForColumn($child->def->columns[$ci])
+                    }
+                    $nextChildRows[] = new JossPureSQLiteRow($cr->rowid, $uVals)
+                } : {
+                    throw "SQLite: FOREIGN KEY constraint failed"
+                }
+            }
+            $child->rows = $nextChildRows
+            foreach ($cascaded as $cDel) {
+                $this->applyOnDeleteForeignKeys($child, $cDel)
+            }
+        }
+    }
+}
+
+private func fireTriggers(string $tblName, string $timing, string $event, map<string, JossSQLiteValue> |null $newMap, map<string, JossSQLiteValue> |null $oldMap, array<string> $updatedCols) : void {
+    array<JossPureSQLiteTrigger> $triggers = $this->db->tableTriggers($tblName, $timing, $event)
+    (count($triggers) == 0) ? {
+        return
+    }
+    guard ($this->triggerDepth < 16) : {
+        throw "SQLite: trigger recursion limit exceeded"
+    }
+    map<string, JossSQLiteValue> |null $prevNew = $this->triggerNew
+    map<string, JossSQLiteValue> |null $prevOld = $this->triggerOld
+    $this->triggerDepth = $this->triggerDepth + 1
+    $this->triggerNew = $newMap
+    $this->triggerOld = $oldMap
+    try {
+        foreach ($triggers as $tr) {
+            ($event == "UPDATE" && count($tr->updateCols) > 0) ? {
+                bool $hitCol = false
+                foreach ($tr->updateCols as $tc) {
+                    string $tcLow = __joss_utf8_lower($tc)
+                    foreach ($updatedCols as $uc) {
+                        (__joss_utf8_lower($uc) == $tcLow) ? {
+                            $hitCol = true
+                            break
+                        }
+                    }
+                }
+                (!$hitCol) ? {
+                    continue
+                }
+            }
+            JossSQLExpr|null $we = $tr->whenExpr
+            ($we != null) ? {
+                JossPureSQLiteRowScope $wSc = JossPureSQLiteRowScope::empty()
+                $wSc->newRow = $newMap
+                $wSc->oldRow = $oldMap
+                (!$this->evalExpr($we, $wSc)->isTruthy()) ? {
+                    continue
+                }
+            }
+            array<JossSQLStmt> $body = JossSQLParser::parseStatements($tr->bodySql)
+            foreach ($body as $bs) {
+                $this->execStmt($bs)
+            }
+        }
+        $this->triggerNew = $prevNew
+        $this->triggerOld = $prevOld
+        $this->triggerDepth = $this->triggerDepth - 1
+    }  catch ($err) {
+        $this->triggerNew = $prevNew
+        $this->triggerOld = $prevOld
+        $this->triggerDepth = $this->triggerDepth - 1
+        throw $err
+    }
+}
+
+// -------------------------------------------------------------------------
+// DDL Statements
+// -------------------------------------------------------------------------
+private func execCreateTable(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    string $name = $stmt->table
+    JossPureSQLiteTable|null $existing = $this->db->getTable($name)
+    ($existing != null) ? {
+        ($stmt->ifNotExists) ? {
+            return new JossPureSQLiteResult()
+        }
+        throw "SQLite: table " . $name . " already exists"
+    }
+    string $normalizedSql = self::normalizeCreateSQL($stmt->rawSql)
+    JossSQLiteTableDef $def = JossSQLiteSchemaReader::parseDetailed($normalizedSql)
+    guard (!$def->withoutRowid) : {
+        throw "SQLite: WITHOUT ROWID tables are not supported"
+    }
+    JossPureSQLiteTable $tbl = new JossPureSQLiteTable()
+    $tbl->name = $name
+    $tbl->sql = $normalizedSql
+    $tbl->def = $def
+    $tbl->isTemp = $stmt->isTemp
+    $tbl->isSequence = (__joss_utf8_lower($name) == "sqlite_sequence")
+    $this->db->addTable($tbl)
+    $this->mutated = true
+    return new JossPureSQLiteResult()
+}
+
+private func execAlterTable(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    ($stmt->alterOp == "ADD_COLUMN") ? {
+        guard ($tbl->findColumnIndex($stmt->columnName) < 0) : {
+            throw "SQLite: duplicate column name: " . $stmt->columnName
+        }
+        string $newSql = self::appendColumnToCreateSQL($tbl->sql, $stmt->columnDefSql)
+        JossSQLiteTableDef $newDef = JossSQLiteSchemaReader::parseDetailed($newSql)
+        int $newColIdx = count($newDef->columns) - 1
+        JossSQLiteColumn $newCol = $newDef->columns[$newColIdx]
+        ($newCol->notNull && !$newCol->hasDefault && count($tbl->rows) > 0) ? {
+            throw "SQLite: Cannot add a NOT NULL column with default value NULL"
+        }
+        $tbl->sql = $newSql
+        $tbl->def = $newDef
+        JossSQLiteValue $dfltVal = JossPureSQLiteCatalog::evalDefaultForColumn($newCol)
+        array<JossPureSQLiteRow> $nextRows = []
+        foreach ($tbl->rows as $row) {
+            array<JossSQLiteValue> $vals = self::copyValues($row->values)
+            $vals[] = $dfltVal
+            $nextRows[] = new JossPureSQLiteRow($row->rowid, $vals)
+        }
+        $tbl->rows = $nextRows
+        $this->mutated = true
+        return new JossPureSQLiteResult()
+    }
+    ($stmt->alterOp == "RENAME_TABLE") ? {
+        guard ($this->db->getTable($stmt->newName) == null) : {
+            throw "SQLite: there is already another table or index with this name: " . $stmt->newName
+        }
+        string $oldName = $tbl->name
+        string $oldKey = __joss_utf8_lower($oldName)
+        $tbl->name = $stmt->newName
+        $tbl->sql = self::replaceTableNameInCreateSQL($tbl->sql, $stmt->newName)
+        $tbl->def->name = $stmt->newName
+        $this->db->renameSequence($oldName, $stmt->newName)
+        foreach ($this->db->indexes as $idx) {
+            (__joss_utf8_lower($idx->tblName) == $oldKey) ? {
+                $idx->tblName = $stmt->newName
+            }
+        }
+        foreach ($this->db->triggers as $tr) {
+            (__joss_utf8_lower($tr->tblName) == $oldKey) ? {
+                $tr->tblName = $stmt->newName
+            }
+        }
+        $this->db->rebuildMaps()
+        $this->mutated = true
+        return new JossPureSQLiteResult()
+    }
+    ($stmt->alterOp == "RENAME_COLUMN") ? {
+        int $ci = $tbl->findColumnIndex($stmt->oldName)
+        guard ($ci >= 0) : {
+            throw "SQLite: no such column: " . $stmt->oldName
+        }
+        guard ($tbl->findColumnIndex($stmt->newName) < 0) : {
+            throw "SQLite: duplicate column name: " . $stmt->newName
+        }
+        string $newSql = self::replaceColumnNameInCreateSQL($tbl->sql, $stmt->oldName, $stmt->newName)
+        $tbl->sql = $newSql
+        $tbl->def = JossSQLiteSchemaReader::parseDetailed($newSql)
+        $this->mutated = true
+        return new JossPureSQLiteResult()
+    }
+    throw "SQLite: unsupported ALTER TABLE operation: " . $stmt->alterOp
+}
+
+private func execDrop(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    string $ot = $stmt->objectType
+    ($ot == "TABLE") ? {
+        JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->name)
+        ($tbl == null) ? {
+            ($stmt->ifExists) ? {
+                return new JossPureSQLiteResult()
+            }
+            throw "SQLite: no such table: " . $stmt->name
+        }
+        $this->db->removeIndexesForTable($tbl->name)
+        $this->db->removeTriggersForTable($tbl->name)
+        $this->db->removeSequence($tbl->name)
+        $this->db->removeTable($tbl->name)
+        $this->mutated = true
+        return new JossPureSQLiteResult()
+    }
+    ($ot == "INDEX") ? {
+        bool $removed = $this->db->removeIndex($stmt->name)
+        (!$removed && !$stmt->ifExists) ? {
+            throw "SQLite: no such index: " . $stmt->name
+        }
+        ($removed) ? {
+            $this->mutated = true
+        }
+        return new JossPureSQLiteResult()
+    }
+    ($ot == "VIEW") ? {
+        bool $removed = $this->db->removeView($stmt->name)
+        (!$removed && !$stmt->ifExists) ? {
+            throw "SQLite: no such view: " . $stmt->name
+        }
+        ($removed) ? {
+            $this->mutated = true
+        }
+        return new JossPureSQLiteResult()
+    }
+    ($ot == "TRIGGER") ? {
+        bool $removed = $this->db->removeTrigger($stmt->name)
+        (!$removed && !$stmt->ifExists) ? {
+            throw "SQLite: no such trigger: " . $stmt->name
+        }
+        ($removed) ? {
+            $this->mutated = true
+        }
+        return new JossPureSQLiteResult()
+    }
+    throw "SQLite: unsupported DROP target: " . $ot
+}
+
+private func execCreateIndex(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    ($this->db->getIndex($stmt->name) != null) ? {
+        ($stmt->ifNotExists) ? {
+            return new JossPureSQLiteResult()
+        }
+        throw "SQLite: index " . $stmt->name . " already exists"
+    }
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    string $normalizedSql = self::normalizeCreateSQL($stmt->rawSql)
+    JossPureSQLiteIndex $idx = JossPureSQLiteCatalog::buildIndexFromStmt($stmt->name, $tbl->name, $normalizedSql, $stmt)
+    foreach ($idx->columns as $cn) {
+        guard ($tbl->findColumnIndex($cn) >= 0 || $tbl->isRowidColumnName($cn)) : {
+            throw "SQLite: no such column: " . $cn
+        }
+    }
+    ($idx->unique) ? {
+        int $i = 0
+        while ($i < count($tbl->rows)) {
+            JossPureSQLiteRow $row = $tbl->rows[$i]
+            int $hit = $this->findTupleMatch($tbl, $idx->columns, $idx->collates, $row->values, $i)
+            guard ($hit < 0) : {
+                throw "SQLite: UNIQUE constraint failed: " . $tbl->name
+            }
+            $i++
+        }
+    }
+    $this->db->addIndex($idx)
+    $this->mutated = true
+    return new JossPureSQLiteResult()
+}
+
+private func execCreateView(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    ($this->db->getView($stmt->name) != null) ? {
+        ($stmt->ifNotExists) ? {
+            return new JossPureSQLiteResult()
+        }
+        throw "SQLite: view " . $stmt->name . " already exists"
+    }
+    JossPureSQLiteView $v = new JossPureSQLiteView()
+    $v->name = $stmt->name
+    $v->sql = self::normalizeCreateSQL($stmt->rawSql)
+    $v->columns = $stmt->columns
+    $v->isTemp = $stmt->isTemp
+    $this->db->addView($v)
+    $this->mutated = true
+    return new JossPureSQLiteResult()
+}
+
+private func execCreateTrigger(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    ($this->db->getTrigger($stmt->name) != null) ? {
+        ($stmt->ifNotExists) ? {
+            return new JossPureSQLiteResult()
+        }
+        throw "SQLite: trigger " . $stmt->name . " already exists"
+    }
+    JossPureSQLiteTable|null $tbl = $this->db->getTable($stmt->table)
+    guard ($tbl != null) : {
+        throw "SQLite: no such table: " . $stmt->table
+    }
+    JossPureSQLiteTrigger $tr = new JossPureSQLiteTrigger()
+    $tr->name = $stmt->name
+    $tr->tblName = $tbl->name
+    $tr->sql = self::normalizeCreateSQL($stmt->rawSql)
+    $tr->timing = $stmt->triggerTiming
+    $tr->event = $stmt->triggerEvent
+    $tr->updateCols = $stmt->triggerUpdateCols
+    $tr->whenExpr = $stmt->triggerWhen
+    $tr->bodySql = $stmt->triggerBodySql
+    $tr->isTemp = $stmt->isTemp
+    $this->db->addTrigger($tr)
+    $this->mutated = true
+    return new JossPureSQLiteResult()
+}
+
+// -------------------------------------------------------------------------
+// PRAGMAs
+// -------------------------------------------------------------------------
+private func execPragma(JossSQLStmt $stmt) : JossPureSQLiteResult {
+    string $name = __joss_utf8_lower($stmt->name)
+    JossPureSQLiteResult $res = new JossPureSQLiteResult()
+    ($name == "foreign_keys") ? {
+        ($stmt->pragmaHasValue) ? {
+            $this->foreignKeys = self::pragmaBool($stmt->pragmaValue)
+        } : {
+            $res->columns = ["foreign_keys"]
+            $res->rows[] = [JossSQLiteValue::intVal($this->foreignKeys ? 1 : 0)]
+            $res->rowids[] = 1
+        }
+        return $res
+    }
+    ($name == "legacy_alter_table") ? {
+        ($stmt->pragmaHasValue) ? {
+            $this->legacyAlterTable = self::pragmaBool($stmt->pragmaValue)
+        } : {
+            $res->columns = ["legacy_alter_table"]
+            $res->rows[] = [JossSQLiteValue::intVal($this->legacyAlterTable ? 1 : 0)]
+            $res->rowids[] = 1
+        }
+        return $res
+    }
+    ($name == "cache_size") ? {
+        $res->columns = ["cache_size"]
+        int $val = - 2000
+        ($stmt->pragmaHasValue) ? {
+            JossSQLExpr|null $pv = $stmt->pragmaValue
+            ($pv != null) ? {
+                $val = $this->evalExpr($pv, JossPureSQLiteRowScope::empty())->toInt()
+            }
+        }
+        $res->rows[] = [JossSQLiteValue::intVal($val)]
+        $res->rowids[] = 1
+        return $res
+    }
+    ($name == "page_size") ? {
+        ($stmt->pragmaHasValue) ? {
+            JossSQLExpr|null $pv = $stmt->pragmaValue
+            ($pv != null) ? {
+                int $want = $this->evalExpr($pv, JossPureSQLiteRowScope::empty())->toInt()
+                bool $validSize = ($want >= 512 && $want <= 65536 && __joss_bit_and($want, $want - 1) == 0)
+                bool $emptySchema = (count($this->db->tables) == 0 && count($this->db->indexes) == 0 && count($this->db->views) == 0 && count($this->db->triggers) == 0)
+                ($validSize && $emptySchema) ? {
+                    $this->db->pageSize = $want
+                    $this->mutated = true
+                }
+            }
+            return $res
+        }
+        $res->columns = ["page_size"]
+        $res->rows[] = [JossSQLiteValue::intVal($this->db->pageSize)]
+        $res->rowids[] = 1
+        return $res
+    }
+    ($name == "journal_mode") ? {
+        $res->columns = ["journal_mode"]
+        $res->rows[] = [JossSQLiteValue::textVal("delete")]
+        $res->rowids[] = 1
+        return $res
+    }
+    ($name == "encoding") ? {
+        $res->columns = ["encoding"]
+        $res->rows[] = [JossSQLiteValue::textVal("UTF-8")]
+        $res->rowids[] = 1
+        return $res
+    }
+    ($name == "table_info" || $name == "table_xinfo") ? {
+        bool $includeHidden = ($name == "table_xinfo")
+        $res->columns = $includeHidden ? ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"] : ["cid", "name", "type", "notnull", "dflt_value", "pk"]
+        string $tblName = self::pragmaTextArg($stmt->pragmaValue)
+        foreach (JossPureSQLiteCatalog::pragmaTableInfoRows($this->db, $tblName, $includeHidden) as $r) {
+            $res->rows[] = $r["__values"]
+            $res->rowids[] = intval($r["__rowid"])
+        }
+        return $res
+    }
+    ($name == "table_list") ? {
+        $res->columns = ["schema", "name", "type", "ncol", "wr", "strict"]
+        foreach (JossPureSQLiteCatalog::pragmaTableListRows($this->db) as $r) {
+            $res->rows[] = $r["__values"]
+            $res->rowids[] = intval($r["__rowid"])
+        }
+        return $res
+    }
+    ($name == "foreign_key_list") ? {
+        $res->columns = ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"]
+        string $tblName = self::pragmaTextArg($stmt->pragmaValue)
+        foreach (JossPureSQLiteCatalog::pragmaForeignKeyListRows($this->db, $tblName) as $r) {
+            $res->rows[] = $r["__values"]
+            $res->rowids[] = intval($r["__rowid"])
+        }
+        return $res
+    }
+    ($name == "foreign_key_check") ? {
+        $res->columns = ["table", "rowid", "parent", "fkid"]
+        string $filterTbl = __joss_utf8_lower(self::pragmaTextArg($stmt->pragmaValue))
+        foreach ($this->db->tables as $tbl) {
+            ($filterTbl != "" && __joss_utf8_lower($tbl->name) != $filterTbl) ? {
+                continue
+            }
+            foreach ($tbl->def->foreignKeys as $fk) {
+                JossPureSQLiteTable|null $parent = $this->db->getTable($fk->refTable)
+                foreach ($tbl->rows as $row) {
+                    bool $anyNull = false
+                    array<JossSQLiteValue> $cVals = []
+                    foreach ($fk->columns as $cn) {
+                        int $ci = $tbl->findColumnIndex($cn)
+                        ($ci < 0 || $row->values[$ci]->isNull()) ? {
+                            $anyNull = true
+                            break
+                        }
+                        $cVals[] = $row->values[$ci]
+                    }
+                    ($anyNull) ? {
+                        continue
+                    }
+                    bool $ok = false
+                    ($parent != null) ? {
+                        array<string> $refCols = (count($fk->refColumns) > 0) ? $fk->refColumns : $parent->def->primaryKeyColumns
+                        (count($refCols) == count($cVals)) ? {
+                            foreach ($parent->rows as $pr) {
+                                bool $hit = true
+                                int $k = 0
+                                while ($k < count($refCols)) {
+                                    int $pi = $parent->findColumnIndex($refCols[$k])
+                                    ($pi < 0 || $pr->values[$pi]->isNull() || !JossSQLiteValue::equals($pr->values[$pi], $cVals[$k])) ? {
+                                        $hit = false
+                                        break
+                                    }
+                                    $k++
+                                }
+                                ($hit) ? {
+                                    $ok = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    (!$ok) ? {
+                        $res->rows[] = [
+                        JossSQLiteValue::textVal($tbl->name),
+                        JossSQLiteValue::intVal($row->rowid),
+                        JossSQLiteValue::textVal($fk->refTable),
+                        JossSQLiteValue::intVal($fk->id)
+                        ]
+                        $res->rowids[] = count($res->rows)
+                    }
+                }
+            }
+        }
+        return $res
+    }
+    ($name == "integrity_check" || $name == "quick_check") ? {
+        $res->columns = [$name]
+        foreach ($this->db->tables as $tbl) {
+            int $ri = 0
+            while ($ri < count($tbl->rows)) {
+                JossPureSQLiteRow $r = $tbl->rows[$ri]
+                int $conf = $this->findConflictRowIndex($tbl, $r->rowid, $r->values, $ri)
+                ($conf >= 0) ? {
+                    $res->rows[] = [JossSQLiteValue::textVal("UNIQUE constraint failed on " . $tbl->name)]
+                    $res->rowids[] = count($res->rows)
+                }
+                $ri++
+            }
+        }
+        (count($res->rows) == 0) ? {
+            $res->rows[] = [JossSQLiteValue::textVal("ok")]
+            $res->rowids[] = 1
+        }
+        return $res
+    }
+    // Standard tuning PRAGMAs that have no effect on pure rollback-mode snapshots.
+    ($name == "busy_timeout" || $name == "synchronous" || $name == "temp_store" || $name == "mmap_size" || $name == "wal_autocheckpoint") ? {
+        return $res
+    }
+    throw "SQLite: unsupported PRAGMA '" . $stmt->name . "'"
+}
+
+private static func pragmaBool(JossSQLExpr|null $expr) : bool {
+    guard ($expr != null) : {
+        return false
+    }
+    ($expr->kind == "BOOL") ? {
+        return $expr->boolVal
+    }
+    ($expr->kind == "INT") ? {
+        return $expr->intVal != 0
+    }
+    ($expr->kind == "STRING" || $expr->kind == "COLUMN") ? {
+        string $s = __joss_utf8_lower(($expr->kind == "STRING") ? $expr->textVal : $expr->name)
+        return $s == "on" || $s == "true" || $s == "yes" || $s == "1"
+    }
+    return false
+}
+
+private static func pragmaTextArg(JossSQLExpr|null $expr) : string {
+    guard ($expr != null) : {
+        return ""
+    }
+    ($expr->kind == "STRING") ? {
+        return $expr->textVal
+    }
+    ($expr->kind == "COLUMN") ? {
+        return $expr->name
+    }
+    return ""
+}
+
+// -------------------------------------------------------------------------
+// Utility Helpers
+// -------------------------------------------------------------------------
+private static func tableColumnNames(JossPureSQLiteTable $tbl) : array<string> {
+    array<string> $names = []
+    foreach ($tbl->def->columns as $c) {
+        $names[] = $c->name
+    }
+    return $names
+}
+
+private static func buildRowMap(JossPureSQLiteTable $tbl, array<JossSQLiteValue> $vals, int $rowid) : map<string, JossSQLiteValue> {
+    map<string, JossSQLiteValue> $m = {
+}
+int $i = 0
+while ($i < $tbl->columnCount()) {
+    JossSQLiteValue $v = ($i < count($vals)) ? $vals[$i] : JossSQLiteValue::nullVal()
+    $m[__joss_utf8_lower($tbl->def->columns[$i]->name)] = $v
+    $i++
+}
+(!$tbl->def->withoutRowid) ? {
+    (!array_key_exists("rowid", $m)) ? {
+        $m["rowid"] = JossSQLiteValue::intVal($rowid)
+    }
+}
+return $m
+}
+
+private static func copyValues(array<JossSQLiteValue> $src) : array<JossSQLiteValue> {
+    array<JossSQLiteValue> $dst = []
+    foreach ($src as $v) {
+        $dst[] = $v
+    }
+    return $dst
+}
+
+private static func nullValues(int $count) : array<JossSQLiteValue> {
+    array<JossSQLiteValue> $dst = []
+    int $i = 0
+    while ($i < $count) {
+        $dst[] = JossSQLiteValue::nullVal()
+        $i++
+    }
+    return $dst
+}
+
+private static func zeroRowids(int $count) : array<int> {
+    array<int> $r = []
+    int $i = 0
+    while ($i < $count) {
+        $r[] = 0
+        $i++
+    }
+    return $r
+}
+
+private static func copyCteMap(map<string, JossPureSQLiteResult> $src) : map<string, JossPureSQLiteResult> {
+    map<string, JossPureSQLiteResult> $dst = {
+}
+foreach ($src as $k => $v) {
+    $dst[strval($k)] = $v
+}
+return $dst
+}
+
+private static func cloneSelectCore(JossSQLStmt $src) : JossSQLStmt {
+    JossSQLStmt $s = new JossSQLStmt()
+    $s->kind = "SELECT"
+    $s->distinct = $src->distinct
+    $s->isValuesOnly = $src->isValuesOnly
+    $s->valuesRows = $src->valuesRows
+    $s->selectItems = $src->selectItems
+    $s->from = $src->from
+    $s->where = $src->where
+    $s->groupBy = $src->groupBy
+    $s->having = $src->having
+    return $s
+}
+
+private static func emptyNullScope(string $schema, string $alias, array<string> $cols) : JossPureSQLiteRowScope {
+    return JossPureSQLiteRowScope::single($schema, $alias, $cols, self::nullValues(count($cols)), 0, - 1)
+}
+
+private static func nullScopeLike(JossPureSQLiteRowScope $template) : JossPureSQLiteRowScope {
+    JossPureSQLiteRowScope $n = new JossPureSQLiteRowScope()
+    int $i = 0
+    while ($i < count($template->sources)) {
+        $n->sources[] = $template->sources[$i]
+        $n->schemas[] = $template->schemas[$i]
+        $n->colNames[] = $template->colNames[$i]
+        $n->values[] = self::nullValues(count($template->colNames[$i]))
+        $n->rowids[] = 0
+        $n->rowidAliases[] = - 1
+        $i++
+    }
+    return $n
+}
+
+private static func valueSignature(JossSQLiteValue $v) : string {
+    ($v->kind == 0) ? {
+        return "N"
+    }
+    ($v->kind == 1) ? {
+        return "I:" . strval($v->intVal)
+    }
+    ($v->kind == 2) ? {
+        return "R:" . JossSQLiteValue::formatReal($v->floatVal)
+    }
+    ($v->kind == 3) ? {
+        return "T:" . strval(__joss_view_size($v->textVal)) . ":" . $v->textVal
+    }
+    return "B:" . $v->toHex()
+}
+
+private static func rowSignature(array<JossSQLiteValue> $row) : string {
+    array<string> $parts = []
+    foreach ($row as $v) {
+        $parts[] = self::valueSignature($v)
+    }
+    return implode("\x02", $parts)
+}
+
+private static func normalizeCreateSQL(string $sql) : string {
+    array<JossSQLiteDDLToken> $tokens = JossSQLiteSchemaReader::tokenize($sql)
+    int $n = count($tokens)
+    guard ($n >= 4 && $tokens[0]->quote == 0 && $tokens[0]->keyword == "create") : {
+        return $sql
+    }
+    int $idx = 1
+    ($idx < $n && $tokens[$idx]->quote == 0 && ($tokens[$idx]->keyword == "temp" || $tokens[$idx]->keyword == "temporary" || $tokens[$idx]->keyword == "unique")) ? {
+        $idx++
+    }
+    guard ($idx < $n && $tokens[$idx]->quote == 0) : {
+        return $sql
+    }
+    string $objKw = $tokens[$idx]->keyword
+    guard ($objKw == "table" || $objKw == "index" || $objKw == "view" || $objKw == "trigger") : {
+        return $sql
+    }
+    $idx++
+    int $removeStart = - 1
+    ($idx + 2 < $n && $tokens[$idx]->quote == 0 && $tokens[$idx]->keyword == "if" && $tokens[$idx + 1]->quote == 0 && $tokens[$idx + 1]->keyword == "not" && $tokens[$idx + 2]->quote == 0 && $tokens[$idx + 2]->keyword == "exists") ? {
+        $removeStart = $tokens[$idx]->start
+        $idx = $idx + 3
+    }
+    ($idx + 1 < $n && $tokens[$idx + 1]->quote == 0 && $tokens[$idx + 1]->keyword == ".") ? {
+        ($removeStart < 0) ? {
+            $removeStart = $tokens[$idx]->start
+        }
+        $idx = $idx + 2
+    }
+    ($removeStart < 0 || $idx >= $n) ? {
+        return $sql
+    }
+    int $removeEnd = $tokens[$idx]->start
+    int $byteLen = __joss_view_size($sql)
+    return JossSQLLexer::sliceRaw($sql, 0, $removeStart) . JossSQLLexer::sliceRaw($sql, $removeEnd, $byteLen)
+}
+
+private static func appendColumnToCreateSQL(string $sql, string $colDefSql) : string {
+    int $depth = 0
+    int $start = - 1
+    int $quote = 0
+    bool $lineComment = false
+    bool $blockComment = false
+    int $len = __joss_view_size($sql)
+    JossByteView $view = new JossByteView($sql, 0, $len)
+    int $i = 0
+    while ($i < $len) {
+        int $b = $view->get($i)
+        int $next = $view->byteOrZero($i + 1)
+        $lineComment ? {
+            ($b == 10 || $b == 13) ? {
+                $lineComment = false
+            }
+        }
+        : $blockComment ? {
+            ($b == 42 && $next == 47) ? {
+                $blockComment = false
+                $i++
+            }
+        }
+        : ($quote != 0) ? {
+            ($b == $quote) ? {
+                ($quote != 93 && $next == $quote) ? {
+                    $i++
+                } : {
+                    $quote = 0
+                }
+            }
+        } : {
+            ($b == 45 && $next == 45) ? {
+                $lineComment = true
+                $i++
+            }
+            : ($b == 47 && $next == 42) ? {
+                $blockComment = true
+                $i++
+            }
+            : ($b == 34 || $b == 39 || $b == 96) ? {
+                $quote = $b
+            }
+            : ($b == 91) ? {
+                $quote = 93
+            }
+            : ($b == 40) ? {
+                ($start < 0) ? {
+                    $start = $i
+                }
+                $depth++
+            }
+            : ($b == 41 && $start >= 0) ? {
+                $depth--
+                ($depth == 0) ? {
+                    return $view->snapshot(0, $i) . ", " . $colDefSql . $view->snapshot($i, $len - $i)
+                }
+            }
+        }
+        $i++
+    }
+    throw "SQLite: could not alter CREATE TABLE definition"
+}
+
+private static func replaceTableNameInCreateSQL(string $sql, string $newName) : string {
+    string $normalized = self::normalizeCreateSQL($sql)
+    array<JossSQLiteDDLToken> $tokens = JossSQLiteSchemaReader::tokenize($normalized)
+    int $idx = 1
+    ($idx < count($tokens) && $tokens[$idx]->quote == 0 && ($tokens[$idx]->keyword == "temp" || $tokens[$idx]->keyword == "temporary")) ? {
+        $idx++
+    }
+    guard ($idx + 1 < count($tokens) && $tokens[$idx]->quote == 0 && $tokens[$idx]->keyword == "table") : {
+        throw "SQLite: invalid CREATE TABLE SQL during rename"
+    }
+    $idx++
+    int $start = $tokens[$idx]->start
+    int $end = $tokens[$idx]->end
+    int $byteLen = __joss_view_size($normalized)
+    string $quoted = "\"" . str_replace("\"", "\"\"", $newName) . "\""
+    return JossSQLLexer::sliceRaw($normalized, 0, $start) . $quoted . JossSQLLexer::sliceRaw($normalized, $end, $byteLen)
+}
+
+private static func replaceColumnNameInCreateSQL(string $sql, string $oldName, string $newName) : string {
+    array<JossSQLiteDDLToken> $tokens = JossSQLiteSchemaReader::tokenize($sql)
+    string $oldLow = __joss_utf8_lower($oldName)
+    int $depth = 0
+    bool $atDefStart = false
+    int $byteLen = __joss_view_size($sql)
+    foreach ($tokens as $tok) {
+        ($tok->quote == 0 && $tok->keyword == "(") ? {
+            ($depth == 0) ? {
+                $atDefStart = true
+            }
+            $depth++
+            continue
+        }
+        ($tok->quote == 0 && $tok->keyword == ")") ? {
+            $depth--
+            continue
+        }
+        ($depth == 1 && $tok->quote == 0 && $tok->keyword == ",") ? {
+            $atDefStart = true
+            continue
+        }
+        ($depth == 1 && $atDefStart) ? {
+            $atDefStart = false
+            (__joss_utf8_lower($tok->text) == $oldLow) ? {
+                string $quoted = "\"" . str_replace("\"", "\"\"", $newName) . "\""
+                return JossSQLLexer::sliceRaw($sql, 0, $tok->start) . $quoted . JossSQLLexer::sliceRaw($sql, $tok->end, $byteLen)
+            }
+        }
+    }
+    return $sql
+}
+}

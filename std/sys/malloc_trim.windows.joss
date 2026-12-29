@@ -1,3 +1,0 @@
-public func __joss_os_malloc_trim(): int {
-    return 0
-}
