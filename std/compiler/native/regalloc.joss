@@ -149,7 +149,7 @@ public class NativeLinearScanAllocator {
             // No instruction has been emitted yet. Evict the entire colder
             // interval, keeping one location for all of its uses and edges.
             int $spill = $cur->vreg
-            ($chosen < 0 && $cur->crossesCall) ? {
+            ($chosen < 0) ? {
                 int $victim = - 1
                 int $cost = $useCost [$cur->vreg]
                 int $last = - 1
