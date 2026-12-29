@@ -1,30 +1,105 @@
-# Rendimiento y eliminación de código muerto
+# Plan Maestro: Rendimiento Nativo y Eliminación de Código Muerto
 
-**Estado** · Fase 0 en ejecución. Las fases 1 a 8 permanecen abiertas hasta reunir evidencia de sus criterios de salida. Este plan continúa la [auditoría de dependencias](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos del [plan maestro](PLAN_MAESTRO.md).
+> **Estado:** Fase 0 en ejecución · Fases 1 a 8 abiertas hasta reunir evidencia de salida.
+> **Continuidad:** Extiende [PLAN_CERO_FFI_SOLO_KERNEL.md](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos de [PLAN_MAESTRO.md](PLAN_MAESTRO.md) y `AGENTS.md`.
+> **Metodología:** Espiral estricta por fases (`Análisis → Diseño → Implementación → Pruebas → Gate local → CI 6/6 en verde`) con **orquestador + subagentes** directamente en `main`.
 
-**Restricción para todas las fases** · Cero FFI de terceros. La lógica compartida se escribe en Joss. Solo se admiten las primitivas de SO autorizadas y las instrucciones físicas de cada CPU. Go, Rust y C sirven como controles independientes de laboratorio. Sus ejecutables, compiladores y bibliotecas no se enlazan ni se distribuyen con Joss. Ejecutar `TestArchitecture_OnlyOSKernelExterns`, el inventario y la verificación de semillas en cada cambio. No introducir dependencias opcionales para acelerar una carga.
+---
 
-Las metas exploratorias son menos de 10 ms para una firma RSA-2048, menos de 100 ms para 512 KiB por HTTPS local y menos de 30 MiB de RSS en la carga de medios. Contrastar los 150–250 ms por consulta remota con la latencia de red y el tiempo del servidor SQL. No tratar estas cifras como resultados ni extrapolar la red local a OCI.
+## 1. Misión y Filosofía
 
-**Objetivo de rendimiento** · Acercarse a C y Go compilados en cada carga equivalente. Para cada bucle publicar la razón de las medianas de Joss respecto de cada control. La paridad requiere que las diferencias estén dentro del margen de variación y que se mantengan corrección y consumo. No inferir rendimiento global de un solo ejemplo.
+**Misión:** llevar el rendimiento de **Joss Native** al nivel de **Rust, Go y C** —operaciones de cómputo e indexación en **nanosegundos**, rutas web/SQL/criptografía en **microsegundos a milisegundos bajos**— manteniendo seguridad de memoria, viabilidad y fiabilidad absolutas, **sin reintroducir FFI de terceros**.
 
-## 0. Establecer una referencia reproducible
+Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejoras: **JosSecurity**, **GranDB**, servidores HTTP/WebSocket, clientes HTTPS/TLS, el propio compilador y futuras aplicaciones.
 
+### Gobierno de ejecución (Orquestador + Subagentes)
+
+- **Rol del Orquestador:** auditar diseño, coordinar subagentes en paralelo cuando sean independientes, ejecutar benchmarks y gates de verificación, actualizar este tablero, hacer commit/push en `main` y vigilar GitHub Actions mediante un **monitor pasivo** (sin quemar tokens haciendo polling).
+- **Rol de los Subagentes:** toda edición de código, pruebas, benchmarks y documentación se delega a subagentes `self` o `research`.
+- **Prohibido avanzar sin verde:** no se pasa a la siguiente fase si falla una prueba, se detecta una regresión > 3 % en p95/RSS/compilación o queda un aviso estático nuevo en `stderr`.
+- **Reglas inviolables:**
+  1. **Cero FFI de terceros:** solo primitivas autorizadas del kernel del SO e instrucciones nativas de cada CPU (`TestArchitecture_OnlyOSKernelExterns`).
+  2. **Una implementación compartida en Joss:** lógica común en `std/` y diferencias físicas aisladas por ISA/ABI/SO.
+  3. **Cero stubs silenciosos ni atajos:** prohibido omitir trabajo real, desactivar validaciones TLS/X.509/SQLite o falsear benchmarks.
+  4. **Semillas reproducibles:** todo cambio en `std/compiler/native/**` exige regenerar y comprobar las 6 semillas (`backendseed --generate`, `--check`, `--reproduce`).
+  5. **Validación transversal:** `AGENTS.md` §7, `nativeinventory --check`, `TestArchitecture_OnlyOSKernelExterns` y **6/6 runners** en `Joss CI` y `Memory Safety & Sanitizers CI`.
+
+---
+
+## 2. Diagnóstico Actual y Metas Cuantitativas
+
+### 2.1 Brechas medidas vs objetivos
+
+| Operación | Línea base real (29 dic 2026) | Objetivo inicial | Objetivo estirado |
+|---|---:|---:|---:|
+| Firma RSA-2048 | `639,95 ms` (previo `1.982,20 ms`) | `< 10 ms` | `< 2 ms` |
+| Descarga HTTPS local 512 KiB | `3.068,65 ms` (previo `15.623,05 ms`) | `< 100 ms` | `< 15 ms` |
+| Consumo de memoria (prueba de medios) | `118,68 MiB` (~99 MiB en app) | `< 30 MiB` | `< 16 MiB` |
+| Bucle entero 3M pasos | `55,20 ms` (`18,4 ns/op`, 3,22× vs C) | `≤ 18 ms` (`≤ 6 ns/op`) | `≤ 17 ms` |
+| Bucle indexado `array<int>` 3M pasos | `227,60 ms` (`75,9 ns/op`, 8,39× vs C) | `≤ 30 ms` (`≤ 10 ns/op`) | `≤ 26 ms` |
+| Petición HTTP local (`tutorial-web`) | `5,43 ms` CPU / `10,66 ms` p95 | `< 500 µs` CPU / `< 1 ms` p95 | `< 150 µs` CPU |
+| Consulta SQL remota | `150–250 ms` | Separar red/servidor vs Joss | Pooling + prepared |
+
+> Estos objetivos orientan la optimización; no son resultados comprobados hasta quedar registrados con evidencia en el **Registro de seguimiento**.
+
+### 2.2 Prioridades técnicas
+
+| Prioridad | Componente | Mejora principal | Fase | Dueños principales |
+|---|---|---|---|---|
+| 🔴 Crítica | `array<int>` | Almacenamiento contiguo `i64` sin encapsulado dinámico innecesario | Fase 2 | `std/mem/managed_array.joss`, `pkg/ir/lower.go` |
+| 🔴 Crítica | Compilador (BCE) | Eliminar comprobaciones de límites redundantes en bucles demostrados | Fase 3 | `pkg/ir/optimizer.go` |
+| 🔴 Crítica | Funciones | Inlining automático acotado por coste/tamaño para funciones pequeñas frecuentes | Fase 3 | `pkg/ir/optimizer.go` |
+| 🔴 Crítica | Memoria | Reducir asignaciones temporales y reutilizar buffers/capacidad | Fase 2 / 7 | `std/mem/`, `std/http/`, `std/auth/` |
+| 🔴 Crítica | Criptografía | Aceleración por CPU: AES-NI, PCLMULQDQ, AVX2, BMI2 (AMD64); NEON, AES, PMULL (ARM64) | Fase 5 | `std/auth/`, `std/compiler/native/` |
+| 🟠 Alta | HTTP | Keep-alive y connection pooling acotado por origen | Fase 6 | `std/http/client_host.joss`, `std/auth/tls_pure_http.joss` |
+| 🟠 Alta | TLS | Reanudación de sesiones y evitar intento TLS 1.3 redundante cuando el servidor negocia 1.2 | Fase 6 | `std/auth/tls13_connection.joss`, `std/auth/tls12_connection.joss` |
+| 🟠 Alta | SQL | Reutilización de conexiones, sentencias preparadas y medición de E/S física | Fase 6 | `std/database/` |
+| 🟠 Alta | Backend | Mejorar asignación de registros y reducir accesos/derrames a pila | Fase 4 | `std/compiler/native/selector.joss`, `regalloc.joss` |
+| 🟡 Media | Código muerto | Eliminar funciones, importaciones, adaptadores y operaciones inalcanzables | Fase 7 | `pkg/analyzer/reachability.go`, `std/` |
+
+---
+
+## 3. Tablero Maestro de Fases
+
+| Fase | Nombre | Estado | Estimación | Métrica clave de salida |
+|---|---|---|---:|---|
+| 0 | Benchmarks reproducibles vs Go, Rust y C | 🟡 En ejecución | 0,5–1 sesión | `report.json` limpio, 13 rondas, MAD estable |
+| 1 | Profiler nativo (`joss server start --profile`) | ⬜ Pendiente | 1–2 sesiones | `JOSS PERFORMANCE REPORT` por función + overhead < 3 % off |
+| 2 | Representación eficiente de tipos y colecciones | ⬜ Pendiente | 1–2 sesiones | `array<int>` sin boxing; cero regresiones en `mixed` |
+| 3 | Optimización de IR, SSA, inlining, bucles y compilador | ⬜ Pendiente | 2–3 sesiones | −50 % en bucle indexado; −25 % en compilación JosSecurity |
+| 4 | Optimización de código máquina y registros | ⬜ Pendiente | 2–3 sesiones | Cómputo entero ≤ 1,5× C/Go; 6 semillas reproducidas |
+| 5 | SIMD y aceleración criptográfica por hardware | ⬜ Pendiente | 2–4 sesiones | RSA-2048 < 10 ms; AES-GCM/PMULL con paridad portable |
+| 6 | HTTP, TLS, SQL y conexiones persistentes | ⬜ Pendiente | 2–3 sesiones | HTTPS 512 KiB < 100 ms; keep-alive + pooling + SQLite E/S |
+| 7 | Memoria, código muerto y reducción de binarios | ⬜ Pendiente | 1–2 sesiones | Medios < 30 MiB RSS; inventario de símbolos retirados |
+| 8 | Validación transversal en los 6 destinos | ⬜ Pendiente | 1 sesión | §7 completo + `Joss CI` y `Memory Safety` 6/6 en verde |
+
+---
+
+## 4. Fases Detalladas (Formato Espiral)
+
+### Fase 0 — Benchmarks reproducibles frente a Go, Rust y C
+
+**Misión:** establecer una línea base inmutable, reproducible y libre de ruido para medir cada optimización posterior.
+
+**Subagentes:**
+- **0A (`research`):** auditar `tools/perfbench` y confirmar paridad de entradas, tipos (`int64`) y resultados entre Joss, Go, Rust y C.
+- **0B (`self`):** repetir en equipo sin carga externa las series marcadas como ruidosas (Fibonacci 28/35, selector potencia-de-dos, `web.log`, `media.log`).
+- **0C (`self`):** instrumentar bytes escritos físicos en SQLite (páginas, journal, fsync) y separar negociación TLS de transferencia de cuerpo en `media.log`.
+
+**Reglas de medición:**
 1. Partir de una revisión con las seis semillas verificadas. Registrar commit, huella de fuentes de la semilla, sistema, CPU, RAM, versión de Go, opciones y estado de cachés. Comparar siempre en la misma máquina, sin otras suites pesadas en paralelo.
-2. Medir por separado construcción del CLI, análisis, lowering y verificación, generación de código, arranque y ejecución. Separar arranque frío de proceso caliente y primera petición de tráfico sostenido. Usar el mismo programa, datos, número de hilos y resultado comprobado en ambas revisiones.
-3. Ejecutar tres calentamientos y diez repeticiones alternadas de referencia y candidato. Para p95 usar al menos 1.000 peticiones por ronda. Guardar muestras crudas en `build/perf/` y publicar un resumen con mediana, desviación absoluta mediana (MAD), p95, máximo de RSS y tamaño del ejecutable en bytes. Distinguir pico del proceso de máximo entre lecturas puntuales. No mezclar resultados de arquitecturas distintas.
-4. Conservar las cargas históricas de Fibonacci, estructuras, arrays y MVC. Repetirlas con ambos compiladores en el mismo equipo. Los tiempos de Linux x86-64 con LLVM de la versión 3.6.8.3 y las cifras antiguas del plan maestro sirven como antecedentes. No acreditan una mejora ni una regresión en Windows. Mantener al menos el rendimiento de la referencia dentro de la variación medida y exigir además resultados correctos, consumo acotado y ausencia de trabajo omitido.
+2. Medir por separado construcción del CLI, análisis, lowering y verificación, generación de código, arranque y ejecución. Separar arranque frío de proceso caliente y primera petición de tráfico sostenido.
+3. Ejecutar 3 calentamientos y 10 repeticiones alternadas de referencia y candidato (`-count=13`). Para p95 usar al menos 1.000 peticiones por ronda. Guardar muestras crudas en `build/perf/` con mediana, MAD, p95, máximo de RSS y tamaño en bytes.
+4. No mezclar resultados de arquitecturas distintas ni comparar cifras históricas de LLVM/Linux contra Windows como si fueran la misma base.
 
 | Carga | Medición principal | Verificación |
 |---|---|---|
-| Joss AOT, Go, Rust y C | Bucle entero y actualización de un array indexado con dependencia de datos | Misma entrada en ejecución, ancho de entero, orden y resultados. Comparar JIT y AOT sin instrumentación de tiempo |
+| Joss AOT, Go, Rust y C | Bucle entero y actualización de `array<int>` indexado con dependencia de datos (3M pasos) | Misma entrada, ancho de entero, orden y resultados. Comparar JIT y AOT sin instrumentación |
 | CLI mínimo y JosSecurity | Tiempo de análisis, compilación y primer arranque | Salida, errores, código de salida y migraciones en base temporal |
-| IR | ns/op, B/op, asignaciones/op | Verificador y dominancia SSA |
+| IR | `ns/op`, `B/op`, `allocs/op` | Verificador y dominancia SSA |
 | HTTP y TLS local | Peticiones/s, p95 y CPU por petición | Cuerpo exacto, cabeceras, rechazo de certificados inválidos y cancelación |
 | SQLite | Tiempo por transacción, bytes escritos y RSS | CRUD, reapertura, integridad, claves foráneas, WAL y rollback con lector independiente |
 | Tareas y memoria | Tiempo de espera, RSS tras calentamiento y pausas del GC | Aislamiento, cierre, cancelación y ausencia de crecimiento sostenido |
-
-Comandos iniciales desde la raíz. Verificar primero que cada benchmark ejecuta un programa válido y obtiene el resultado previsto.
 
 ```sh
 go run ./tools/backendseed --check
@@ -35,12 +110,6 @@ go test ./pkg/ir -run '^$' -bench '^BenchmarkIR_' -benchmem -count=13
 go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_(NativeVsGo_ComputeAndWeb|Phase4OptimizerGains)$'
 go test -v -count=1 -timeout 45m ./tests/native -run '^TestNative(SQLitePureInterop|SQLitePureBoundedRSSSoak|TLSPureHTTPS(BinaryDownload)?|WebApp_TutorialWeb_LiveHTTP)$'
 ```
-
-Los tiempos de `tools/testperf` incluyen preparación y compilación de las pruebas. Usarlos para detectar regresiones de CI. Medir el rendimiento de la aplicación dentro de la carga. Los benchmarks del intérprete Go solo caracterizan el oráculo.
-
-### Comparación con una revisión anterior
-
-Guardar el CLI anterior fuera del árbol de fuentes. En PowerShell, desde la raíz, usar una sesión dedicada. Ajustar la ruta al ejecutable de referencia de la máquina. Conservar los registros completos y comprobar el código de salida de cada prueba. El programa de comparación requiere Go, `rustc` y GCC en el PATH del laboratorio.
 
 ```powershell
 $env:CGO_ENABLED = '0'
@@ -58,91 +127,141 @@ $env:JOSS_PERF_HISTORY = '1'
 go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_(JossNativeVsJavaGoCNodePython|Phase4OptimizerGains|NativeVsGo_ComputeAndWeb)$/^Compute_Fib28$' *> build/perf/history.log
 ```
 
-- `tools/perfbench` verifica las semillas, el inventario y la guardia de bibliotecas. Crea un directorio nuevo en `build/perf/` con entradas, binarios y `report.json`. Los dos bucles de 3.000.000 pasos usan enteros de 64 bits y una semilla diferente por ronda. Cada lectura del segundo bucle depende de la escritura previa. Se cronometra el interior de cada bucle y el proceso completo. La construcción única de cada control se registra aparte.
-- Con `-reference` se comparan las medianas de tiempo de cada bucle, proceso completo y RSS final. Con `-gate` una subida superior al 3 % y al doble de la mayor MAD devuelve error tras guardar el informe. Una bajada de al menos 5 % que supera esa dispersión se considera mejora. Repetir los casos marcados como ruidosos. El indicador no cubre la compilación única ni sustituye las pruebas de servicios.
-- En los registros de medios e históricos, 0 identifica el candidato y 1 la referencia. Descartar rondas −2, −1 y 0 al agregar. Verificar cada firma y cada byte descargado. Cada proceso abre una conexión TLS 1.2 local nueva, con CA y claves temporales, sin OCI ni datos de usuarios. No estimar p95 de estas diez transferencias.
-- En web e IR, descartar las primeras tres repeticiones. El p95 web es el valor 950 de 1.000 latencias ordenadas, alternando `/` y `/saludo/Joss`, con conexión nueva y un cliente. La compilación, la espera hasta el primer 200 y el lote sostenido tienen relojes distintos. SQLite mide 40 ciclos de apertura, inserción, actualización, consulta y cierre tras cinco de calentamiento. El tamaño final del archivo no mide las escrituras físicas.
-- El perfil HTTP usa `joss check --cpu -` en una ejecución independiente con telemetría detallada. JosSecurity usa una copia temporal sin credenciales, bases ni claves del proyecto. Mantener la prueba completa de seis destinos y la de migraciones en base temporal fuera de los cronómetros.
+**Gate de salida:** muestras crudas en `build/perf/`, dispersión MAD estable, cero fallos de verificación y tabla de referencia actualizada.
 
-**Salida** · Publicar instrucciones, muestras identificables y dispersión por carga. Rechazar procesos fallidos, diagnósticos, resultados parciales y mediciones de trabajo eliminado. Registrar por separado los casos pendientes y repetir antes de aceptar una mejora.
+---
 
-## 1. Perfilador nativo y coste del compilador
+### Fase 1 — Profiler Nativo (`joss server start --profile`)
 
-Implementar perfilado optativo para `joss server start --profile` y programas nativos. Separar CPU, tiempo de espera, llamadas y asignaciones por función, además de E/S de red, TLS, SQL y GC por petición. Atribuir el coste al origen tras inlining. Acotar buffers y medir la sobrecarga con y sin perfilado. No registrar cuerpos, parámetros, claves ni credenciales.
+**Misión:** eliminar las conjeturas midiendo exactamente qué funciones consumen CPU, asignaciones y tiempo de espera en producción y benchmarks.
 
-**Salida** · Una carga conocida permite distinguir trabajo de CPU de espera, comparar perfiles JIT/AOT y comprobar que el camino desactivado conserva salida, memoria y rendimiento. Adjuntar perfiles de compilación por etapa y de la aplicación de medios.
+**Subagentes:**
+- **1A (`self`):** diseñar contadores optativos en `std/mem/` / `std/system/cpu.joss` (CPU, tiempo de pared/espera, llamadas, asignaciones) acotados sin fugas de memoria y sin registrar cuerpos, parámetros, claves ni credenciales.
+- **1B (`self`):** agregar el flag `--profile` en `cmd/joss` (`joss server start --profile`) y el formateador tabular de salida.
+- **1C (`self`):** pruebas de precisión y overhead (perfilado ON vs OFF con diferencia < 3 % en OFF y paridad byte a byte de salida).
 
-## 2. Tipos y colecciones
+**Salida objetivo (ejemplo ilustrativo):**
+```text
+JOSS PERFORMANCE REPORT
+─────────────────────────────────────────
+Function                  CPU      Allocs
+AESGCM::multiply         38.2%     18,420
+AESBlock::encrypt        25.1%     12,540
+RSA::sign                16.4%      8,210
+TLS::readRecord           8.3%      4,163
+GranDB::query             5.2%        310
+HTTP::response            2.7%        124
+Other                     4.1%        892
+─────────────────────────────────────────
+```
 
-En `std/mem/managed_array.joss` ya existen accesos a posiciones contiguas de ocho bytes y rutas para índices enteros. Medir con el IR emitido cuándo se usan y qué comprobaciones, llamadas y conversiones permanecen. Especializar solo cuando el tipo esté demostrado, evitar empaquetado por elemento y reutilizar capacidad. Medir también mapas, cadenas y buffers. Mantener la ruta general de `mixed`, nulabilidad, alias y mutación por referencia.
+**Gate de salida:** una carga conocida distingue CPU de espera/E/S, perfiles JIT y AOT coinciden, el modo desactivado no degrada salida/memoria/rendimiento y se adjuntan perfiles de compilación de JosSecurity y de la carga de medios.
 
-**Salida** · Comparar acceso secuencial y aleatorio, crecimiento y copias. Probar vacíos, último índice, índices inválidos, cambios de capacidad, precisión, excepciones y raíces de GC en JIT y AOT. Documentar bytes y asignaciones por elemento.
+---
 
-## 3. IR, SSA, inlining y bucles
+### Fase 2 — Representación Eficiente de Tipos y Colecciones
 
-Medir los pases existentes de `pkg/ir/optimizer.go`, incluidos inlining de hojas, eliminación de cargas, reemplazo escalar, movimiento de invariantes y eliminación de código muerto. Usar dominancia y rangos para retirar solo comprobaciones redundantes. Limitar inlining por coste y tamaño. Mover invariantes puros sin alterar cortocircuitos, overflow ni errores en bucles de cero iteraciones. Preservar la exclusión de efectos en Auto-DP.
+**Misión:** eliminar encapsulado dinámico y asignaciones innecesarias en rutas tipadas (`array<int>`, `string`, buffers y mapas).
 
-**Salida** · Verificar IR antes y después, contar instrucciones y comparar resultados con y sin cada pase. Incluir contraejemplos con mutación, llamadas impuras, ramas, iteraciones vacías y excepciones. Medir además el coste de compilar.
+**Subagentes:**
+- **2A (`research`):** inspeccionar el IR emitido para el bucle indexado (`227,60 ms`) y catalogar qué comprobaciones, llamadas y conversiones permanecen en `std/mem/managed_array.joss`.
+- **2B (`self`):** especializar almacenamiento contiguo `i64` sin boxing para `array<int>` probado, reutilizar capacidad y reducir copias en `string`/buffers. Mantener intacta la ruta general de `mixed`, nulabilidad, alias y `ref`.
+- **2C (`self`):** pruebas diferenciales JIT/AOT de vacíos, último índice, índices inválidos, cambios de capacidad, precisión, excepciones y raíces de GC.
 
-### Trabajo del compilador
+**Gate de salida:** caída drástica de `ns/op` y `allocs/op` en `array<int>`, bytes por elemento documentados, `TestNative_*` y `TestDifferential_*` en verde.
 
-Perfilar primero el proyecto grande. Medir CPU y asignaciones del frontend con perfiles de Go y separar el tiempo empleado dentro del backend nativo. Contar lecturas, análisis repetidos, funciones alcanzables, instrucciones IR y bytes emitidos. Elegir los dos costes mayores demostrados.
+---
 
-1. Comprobar si parser, analizador y lowering repiten trabajo con las mismas fuentes. Reutilizar el mismo `PreparedProgram` inmutable sin mezclar plataformas ni opciones.
-2. Medir cuánto código queda sin usar después de la selección de capacidades. Ajustar las raíces en el origen y comparar importaciones y tamaño de CLI mínimo, web, SQLite y TLS.
-3. Evaluar copias y asignaciones durante serialización y emisión. Probar cada reducción por separado. Mantener verificación de IR, orden de efectos, excepciones y límites de precisión.
+### Fase 3 — Optimización de IR, SSA, Inlining, Bucles y Compilador
 
-**Salida** · Tiempos por etapa antes y después, perfiles comparables y prueba de que una modificación de entrada invalida cualquier resultado reutilizado.
+**Misión:** generar IR más limpio y rápido, y reducir los tiempos de compilación (`lowering` y `emisión`) en proyectos grandes como JosSecurity.
 
-## 4. Código máquina y registros
+**Subagentes:**
+- **3A (`self`):** mejorar pases en `pkg/ir/optimizer.go`: eliminación de comprobaciones de límites (BCE) guiada por dominancia y rangos, inlining automático de hojas pequeñas con presupuesto estricto de tamaño/coste, plegado de constantes, eliminación de cargas/stores muertos y LICM de invariantes puros sin alterar cortocircuitos, overflow ni bucles de 0 iteraciones. Preservar la exclusión de efectos en Auto-DP.
+- **3B (`self`):** perfilar el compilador sobre JosSecurity (`lowering 6,95 s`, `emisión 11,60 s`); asegurar reutilización de `PreparedProgram` inmutable sin mezclar plataformas/opciones, reducir copias durante serialización y podar raíces innecesarias por capacidad.
+- **3C (`self`):** pruebas de equivalencia con/sin cada pase (incluyendo contraejemplos con mutación, llamadas impuras, ramas, iteraciones vacías y excepciones) y prueba de invalidación de caché al cambiar entrada.
 
-Contar cargas, escrituras, movimientos y derrames a pila en las funciones más costosas. Ajustar selección y asignación de registros respetando vidas, llamadas, alineación, ABI y registros preservados para x86-64 y AArch64.
+**Gate de salida:** verificación de IR antes y después en verde, reducción de instrucciones en bucles calientes, tiempos por etapa de JosSecurity documentados y mejora ≥ 5 % (sin regresión > 3 % en compilación).
 
-**Salida** · Contrastar desensamblado, bytes y tiempos con presión de registros alta y baja. Cubrir llamadas anidadas y ramas. Toda modificación del backend fijado exige regenerar y reproducir las seis semillas con la referencia.
+---
 
-## 5. SIMD y aceleración por hardware
+### Fase 4 — Optimización del Código Máquina y Registros
 
-Medir primero la ruta portable de Joss. Seleccionar capacidades comprobadas en ejecución y aislar instrucciones por ISA. Evaluar AES-NI, PCLMULQDQ, AVX2 y BMI2 en AMD64 y NEON, AES y PMULL en ARM64 según la operación. Mantener una ruta portable comprobable sin esas extensiones.
+**Misión:** acercar los bucles nativos a **1×–1,5× de C/Go** reduciendo cargas, escrituras y derrames a pila en x86-64 y AArch64.
 
-**Salida** · Probar vectores conocidos, paridad de rutas, etiquetas inválidas, bloques parciales y CPU sin la extensión. No debilitar validación, introducir accesos dependientes de secretos ni ejecutar instrucciones sin soporte. Registrar el coste de selección y los tamaños donde la mejora compensa.
+**Subagentes:**
+- **4A (`research`):** desensamblar y contar spills/cargas/movimientos en las funciones más calientes de `tools/perfbench` y `media`.
+- **4B (`self`):** mejorar selección y asignación de registros en `std/compiler/native/selector.joss` y `regalloc.joss` respetando vidas, llamadas, alineación, ABI y registros preservados para x86-64 y AArch64.
+- **4C (`self`):** regenerar y reproducir las 6 semillas (`backendseed --generate`, `--check`, `--reproduce`), ampliar pruebas de presión alta/baja de registros, llamadas anidadas y ramas.
 
-## 6. HTTP, TLS, SQL y conexiones persistentes
+**Gate de salida:** comparativa de desensamblado, bytes y tiempos frente a Go/Rust/C; 6/6 semillas verificadas y `nativeinventory --check` en verde.
 
-Desglosar la carga de imágenes en consulta, firma, conexión, negociación, primer byte, transferencia y respuesta al navegador. Medir por separado aciertos y fallos de caché. Evaluar keep-alive y reutilización acotada por origen, reanudación TLS compatible y conexiones y sentencias preparadas SQL por sesión. Probar desconexión, cancelación, caducidad, límites y aislamiento entre usuarios. No repetir escrituras tras respuestas ambiguas.
+---
 
-**Salida** · Verificar contenido binario exacto y errores, contar conexiones y negociaciones, comparar tráfico frío y sostenido. Probar certificados inválidos, rollback y limpieza sin fugas de estado entre peticiones.
+### Fase 5 — SIMD y Aceleración Criptográfica por Hardware (Cero FFI)
 
-Ordenar los experimentos por coste observado. Implementar cada mejora compartida en Joss. Mantener las diferencias por ISA, ABI y SO en sus módulos físicos.
+**Misión:** llevar **RSA-2048 < 10 ms** y acelerar **AES-GCM / SHA-256 / ChaCha20-Poly1305** aprovechando las instrucciones reales de cada CPU sin reintroducir OpenSSL.
 
-| Hipótesis por comprobar | Experimento | Condición de seguridad |
+| Arquitectura | Extensiones objetivo | Uso principal |
 |---|---|---|
-| Copias de buffers HTTP y TLS | Comparar cuerpos de 0, 1, 65.535, 65.536 y 65.537 bytes y 1 MiB, con y sin conexión persistente | Sin truncamiento, doble Content-Length ni cambios en la validación TLS |
-| Escrituras completas en SQLite | Medir páginas modificadas y bytes escritos por operación aislada y lote transaccional | Mantener journal, sincronización, exclusión entre procesos, recuperación y publicación sin reemplazo |
-| Retención de memoria por petición | Medir varias oleadas con reposo entre ellas y cruzar RSS con `Memory::gcStats()` | Mantener raíces, propiedad de arenas y limpieza idempotente |
-| Trabajo del planificador | Comparar una CPU y varias con tareas cortas, temporizadores y cancelación | Sin esperas indefinidas ni pérdida de excepciones o capturas |
+| **AMD64** | `AES-NI`, `PCLMULQDQ`, `AVX2`, `BMI2` | Bloques AES, multiplicación GF(2^128) de GCM, aritmética de enteros grandes |
+| **AArch64** | `NEON`, `AES`, `PMULL` | Bloques AES, GHASH/GCM vectorizado, operaciones criptográficas |
+| **Portable** | Implementación pura en Joss | CPUs sin extensión y oráculo de validación en pruebas |
 
-## 7. Memoria, código muerto y tamaño de binarios
+**Subagentes:**
+- **5A (`research`):** detectar soporte de CPU en ejecución (sin ejecutar instrucciones no soportadas) y perfilar `AESGCM::multiply`, `AESBlock::encrypt` y `RSA::sign`.
+- **5B (`self`):** agregar soporte de primitivas físicas aisladas por ISA para AMD64 y AArch64 manteniendo una única implementación lógica en `std/auth/`.
+- **5C (`self`):** pruebas con vectores conocidos (NIST/RFC), paridad exacta ruta acelerada vs portable, etiquetas GCM inválidas, bloques parciales, resistencia a accesos dependientes de secretos y ejecución sin extensión.
 
-Medir picos y reposo tras oleadas de solicitudes, tareas y cancelación. Revisar arenas, raíces, liberación por petición y vida de buffers. Comparar símbolos, importaciones y bytes de CLI mínimo, web, SQLite y TLS. Distinguir RSS del proceso de los contadores del Mini-GC.
+**Gate de salida:** firma RSA-2048 `< 10 ms` (sin OpenSSL), paridad 100 % con ruta portable y `TestArchitecture_OnlyOSKernelExterns` en verde.
 
-### Identificar y retirar código muerto
+---
 
-Crear una ficha por candidato con símbolo, archivo, dueño, llamadores, etiquetas de construcción, plataformas, evidencias y prueba que protege su sustitución. Clasificar como alcanzable, condicional, obsoleto demostrado o pendiente. Solo retirar la tercera categoría.
+### Fase 6 — HTTP, TLS, SQL y Conexiones Persistentes
 
-- Empezar por adaptadores de FFI retirados, callbacks sin consumidores, banderas redundantes y duplicación de rutas de llamada. Revisar en particular si el callback de lectura atómica del selector aún tiene consumidores independientes de las primitivas atómicas del planificador.
-- Cruzar búsquedas con el grafo de `pkg/analyzer/reachability.go`, las entradas de runtime del IR y los símbolos de las imágenes emitidas. Revisar llamadas por nombre, plugins, catálogo, métodos registrados, configuraciones ligeras, procesos, manejadores de error y destinos alternativos. Una búsqueda sin coincidencias es insuficiente.
-- Eliminar una familia por cambio. Añadir una prueba positiva del comportamiento conservado y una negativa que detecte la reaparición del símbolo en el artefacto. Conservar pruebas históricas, guardias, APIs públicas vigentes y rutas de recuperación.
-- Si cambia `std/compiler/native/`, reconstruir con la referencia fijada en `migration/native-reference.json`, generar las seis imágenes, ejecutar `--check` y `--reproduce`. Conservar las semillas necesarias para arrancar el CLI.
+**Misión:** bajar la descarga **HTTPS local de 512 KiB a < 100 ms**, reducir latencia web y separar con precisión latencia de red/SQL vs overhead de Joss.
 
-**Salida** · Inventario revisado con diferencias de símbolos y bytes por destino. Cada eliminación tiene una justificación y una prueba. Las dudas quedan abiertas con un paso concreto para resolverlas.
+**Subagentes:**
+- **6A (`self`):** implementar HTTP keep-alive y connection pooling acotado por origen en `std/http/client_host.joss` y `std/auth/tls_pure_http.joss`, sin duplicar `Content-Length` y sin reintentar escrituras ante respuestas ambiguas.
+- **6B (`self`):** optimizar negociación TLS (`tls13_connection.joss`, `tls12_connection.joss`): reanudación de sesiones compatible y evitar negociación TLS 1.3 fallida innecesaria cuando haya preferencia/caché de versión.
+- **6C (`self`):** optimizar reutilización de conexiones y sentencias preparadas SQL por sesión en `std/database/`, y medir páginas/escrituras reales de SQLite.
 
-## 8. Validación transversal y decisión
+**Hipótesis de seguridad obligatorias:**
 
-Umbrales iniciales propuestos, ajustables tras medir la variación natural. Buscar una mejora de al menos 5 % en la métrica principal y superior al doble de la variación entre rondas. Investigar toda regresión superior al 3 % en p95, RSS o tiempo de compilación. Repetir resultados dudosos. Para limpieza sin ganancia medible exigir una reducción verificable de código o dependencias y ausencia de regresiones.
+| Hipótesis | Experimento | Condición de seguridad |
+|---|---|---|
+| Copias de buffers HTTP y TLS | Cuerpos de 0, 1, 65.535, 65.536, 65.537 B y 1 MiB, con y sin keep-alive | Sin truncamiento, doble `Content-Length` ni bypass TLS |
+| Escrituras completas en SQLite | Medir páginas modificadas y bytes escritos por op aislada y lote transaccional | Mantener journal, fsync, exclusión y recuperación |
+| Retención por petición | Oleadas con reposo cruzando RSS con `Memory::gcStats()` | Mantener raíces, arenas y limpieza idempotente |
+| Planificador | 1 CPU vs varias con tareas cortas, timers y cancelación | Sin esperas indefinidas ni pérdida de excepciones |
 
-- Comparar stdout y stderr byte a byte y código de salida entre `run` y el ejecutable de `build`. Incluir entradas válidas, errores y cancelación. Mantener las pruebas de arquitectura y los presupuestos de memoria.
-- Ejecutar la validación de AGENTS.md §7, las suites nativas específicas y los dos flujos de CI. Separar ejecución real en Windows, Linux y macOS para AMD64 y ARM64 de compilación cruzada y del ensayo Android en dispositivo.
-- Si falla un contrato o una mejora depende de desactivar verificaciones, descartar ese cambio y conservar la evidencia. No rebajar límites para cerrar una fase.
+**Gate de salida:** transferencia binaria exacta, conteo de conexiones/handshakes reducido, rechazo de certificados inválidos, rollback y aislamiento entre usuarios verificados.
+
+---
+
+### Fase 7 — Memoria, Código Muerto y Reducción de Binarios
+
+**Misión:** bajar el consumo de memoria de la prueba de medios a **`< 30 MiB` RSS** y eliminar de raíz todo símbolo, adaptador o dependencia muerta.
+
+**Subagentes:**
+- **7A (`research`):** cruzar `pkg/analyzer/reachability.go`, entradas runtime del IR y símbolos de imágenes emitidas. Crear una ficha por candidato (`alcanzable`, `condicional`, `obsoleto demostrado` o `pendiente`). Solo se retira `obsoleto demostrado`.
+- **7B (`self`):** retirar una familia por cambio (adaptadores FFI retirados, callbacks sin consumidores, banderas redundantes y rutas duplicadas), añadiendo prueba positiva del contrato conservado y negativa que impida la reaparición del símbolo.
+- **7C (`self`):** optimizar picos y reposo de arenas/buffers tras oleadas de peticiones y tareas; medir tamaño de binarios (CLI mínimo, web, SQLite, TLS).
+
+**Gate de salida:** prueba de medios `< 30 MiB` RSS, tabla de símbolos/bytes antes y después por destino, y verificación de semillas si tocó `std/compiler/native/**`.
+
+---
+
+### Fase 8 — Validación Transversal y Cierre
+
+**Criterios de decisión:**
+- Mejora ≥ **5 %** en la métrica principal y > **2× MAD**.
+- Investigar y corregir cualquier regresión > **3 %** en p95, RSS o tiempo de compilación.
+- Para limpiezas sin ganancia medible, exigir reducción demostrable de código o dependencias y cero regresiones.
+- Comparar `stdout`, `stderr` byte a byte y código de salida entre `joss run` y el ejecutable de `joss build`.
+- Ejecutar la validación completa de `AGENTS.md` §7 y verificar **6/6 runners** en `Joss CI` y `Memory Safety & Sanitizers CI` (Windows/Linux/macOS `amd64` y `arm64`, diferenciando ejecución real de compilación cruzada y Android físico).
+
+---
 
 ## Registro de seguimiento
 
