@@ -64,10 +64,10 @@ func LowerAndVerify(prepared *analyzer.PreparedProgram, name string, reachabilit
 // Keep all callers, including direct users of LowerProgram and
 // OptimizeProgram, on the same verification path.
 func verifyAndOptimize(program *Program, optimize, complexity bool) error {
-	return verifyAndOptimizeWithOptions(program, optimize, complexity, false, nil)
+	return verifyAndOptimizeWithOptions(program, optimize, complexity, false, nil, false)
 }
 
-func verifyAndOptimizeWithOptions(program *Program, optimize, complexity, enableProfile bool, profiler *CompilerProfiler) error {
+func verifyAndOptimizeWithOptions(program *Program, optimize, complexity, enableProfile bool, profiler *CompilerProfiler, slowArrayGCPoll bool) error {
 	verifier := NewVerifier()
 	if optimize {
 		// Forwarding and dead code elimination can otherwise erase an
@@ -80,7 +80,7 @@ func verifyAndOptimizeWithOptions(program *Program, optimize, complexity, enable
 			extraRoots = profilerRuntimeSymbols
 		}
 		optTok := profiler.Start("opt")
-		err := optimizeProgramWithOptions(program, complexity, extraRoots, false)
+		err := optimizeProgramWithOptions(program, complexity, extraRoots, false, slowArrayGCPoll)
 		optTok.Stop(CountInstructions(program), "insts")
 		if err != nil {
 			return &PipelineError{Stage: "post-optimization verification", Err: err}

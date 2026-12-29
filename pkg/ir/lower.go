@@ -21,6 +21,7 @@ type pendingVirtualMethod struct {
 
 type Lowerer struct {
 	hasLoopGC                      bool
+	needsSlowArrayGCPoll           bool
 	pendingLoopGC                  []loopGCCheck
 	encryptedEnvironment           []byte
 	unusedTables                   map[string]*GlobalStoreInst
@@ -278,6 +279,9 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 	// projects left unrelated standard-library methods in CLI IR and could pull
 	// in unavailable platform services (for example DB calls beside pure toSql).
 	l.injectRuntimeShutdownCalls()
+	if l.needsSlowArrayGCPoll && l.hasLoopGC {
+		l.runtimeRoots = append(l.runtimeRoots, "__joss_memory_loop_poll")
+	}
 	l.PruneUnreachableFunctions()
 	// Warm the shared configuration before any request arena or worker starts.
 	// A static initializer may have already triggered this idempotent hook.
@@ -289,7 +293,7 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 	lowerDone = true
 	lowerTok.Stop(CountInstructions(l.prog), "insts")
 
-	if err := verifyAndOptimizeWithOptions(l.prog, l.OptLevel > 0, !l.disableComplexityOptimizations, l.enableProfile, l.compilerProfiler); err != nil {
+	if err := verifyAndOptimizeWithOptions(l.prog, l.OptLevel > 0, !l.disableComplexityOptimizations, l.enableProfile, l.compilerProfiler, l.hasLoopGC && l.prog.Functions["__joss_memory_loop_poll"] != nil); err != nil {
 		return nil, err
 	}
 
@@ -649,7 +653,7 @@ func (l *Lowerer) lowerStaticPropertyInitializer() error {
 				initialized[globalName] = true
 				var value Value
 				if field.Value != nil {
-					lowered, err := l.lowerExpression(field.Value)
+					lowered, err := l.lowerExpressionWithExpected(field.Value, l.prog.Globals[globalName].Type)
 					if err != nil {
 						return fmt.Errorf("lowerer: static initializer %s: %w", globalName, err)
 					}
@@ -731,7 +735,7 @@ func (l *Lowerer) lowerStatement(stmt parser.Statement) error {
 		valType := l.mapType(s.Token.Literal)
 		var val Value
 		if s.Value != nil {
-			v, err := l.lowerExpression(s.Value)
+			v, err := l.lowerExpressionWithExpected(s.Value, valType)
 			if err != nil {
 				return err
 			}
@@ -777,7 +781,7 @@ func (l *Lowerer) lowerStatement(stmt parser.Statement) error {
 
 			var val Value
 			if decl.Value != nil {
-				v, err := l.lowerExpression(decl.Value)
+				v, err := l.lowerExpressionWithExpected(decl.Value, valType)
 				if err != nil {
 					return err
 				}
@@ -821,7 +825,7 @@ func (l *Lowerer) lowerStatement(stmt parser.Statement) error {
 		}
 		var retVal Value
 		if s.ReturnValue != nil {
-			v, err := l.lowerExpression(s.ReturnValue)
+			v, err := l.lowerExpressionWithExpected(s.ReturnValue, l.currentFn.ReturnType)
 			if err != nil {
 				return err
 			}
@@ -1787,6 +1791,69 @@ func (l *Lowerer) lowerIsset(e *parser.IssetExpression) (Value, error) {
 	return l.ensureBoolCond(val), nil
 }
 
+func typedEmptyArrayElem(expected Type) (Type, bool) {
+	if expected.Kind != TypeKindArray || expected.Elem == nil {
+		return TypeUnknown, false
+	}
+	switch expected.Elem.Kind {
+	case TypeKindI64, TypeKindF64, TypeKindBool:
+		return *expected.Elem, true
+	}
+	return TypeUnknown, false
+}
+
+func (l *Lowerer) lowerExpressionWithExpected(expr parser.Expression, expected Type) (Value, error) {
+	if arr, ok := expr.(*parser.ArrayLiteral); ok && len(arr.Elements) == 0 {
+		elemType := TypeMixed
+		if t, ok := typedEmptyArrayElem(expected); ok {
+			elemType = t
+		} else if l.prep != nil && l.prep.Facts != nil {
+			if ft, exists := l.prep.Facts.InferredTypes[arr]; exists {
+				if t, ok := typedEmptyArrayElem(l.mapTypeSystemType(ft)); ok {
+					elemType = t
+				}
+			}
+		}
+		arrTemp := l.currentFn.NewTemp(ArrayType(elemType), "arr")
+		l.currBlock.AddInstruction(&NewArrayInst{
+			Dest:     arrTemp,
+			ElemType: elemType,
+			Elements: []Value{},
+		})
+		return arrTemp, nil
+	}
+	return l.lowerExpression(expr)
+}
+
+func (l *Lowerer) assignTargetExpectedType(left parser.Expression) Type {
+	switch lhs := left.(type) {
+	case *parser.Identifier:
+		if ptr, ok := l.varLocals[cleanVarName(lhs.Value)]; ok && ptr.Type().Kind == TypeKindPtr && ptr.Type().Elem != nil {
+			return *ptr.Type().Elem
+		}
+	case *parser.MemberExpression:
+		if lhs.Property == nil {
+			return TypeUnknown
+		}
+		if lhs.Token.Type == parser.DOUBLE_COLON {
+			if ident, ok := lhs.Left.(*parser.Identifier); ok {
+				if global := l.ensureStaticPropertyGlobal(ident.Value, lhs.Property.Value); global != nil {
+					return global.Type
+				}
+			}
+			return TypeUnknown
+		}
+		if l.prep != nil && l.prep.Facts != nil {
+			if lt, ok := l.prep.Facts.InferredTypes[lhs.Left]; ok && lt.Kind == typesystem.Class {
+				if pt, ok := l.lookupClassPropertyType(standardOwnerClass(lt.Name), lhs.Property.Value); ok {
+					return pt
+				}
+			}
+		}
+	}
+	return TypeUnknown
+}
+
 func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 	if expr == nil {
 		return NewConstInt(0, TypeI64), nil
@@ -2508,10 +2575,13 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 						}
 					}
 					if m.Value != nil {
-						val, err := l.lowerExpression(m.Value)
+						fType := TypeUnknown
+						if m.Token.Literal != "" {
+							fType = l.mapType(m.Token.Literal)
+						}
+						val, err := l.lowerExpressionWithExpected(m.Value, fType)
 						if err == nil && !isZeroInitConstant(val) {
 							if m.Token.Literal != "" {
-								fType := l.mapType(m.Token.Literal)
 								val = l.boxIfMixed(val, fType)
 								val = l.unboxIfTyped(val, fType)
 							}
@@ -2531,10 +2601,13 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 							continue
 						}
 						fName := cleanVarName(d.Name.Value)
-						val, err := l.lowerExpression(d.Value)
+						fType := TypeUnknown
+						if m.TypeToken.Literal != "" {
+							fType = l.mapType(m.TypeToken.Literal)
+						}
+						val, err := l.lowerExpressionWithExpected(d.Value, fType)
 						if err == nil && !isZeroInitConstant(val) {
 							if m.TypeToken.Literal != "" {
-								fType := l.mapType(m.TypeToken.Literal)
 								val = l.boxIfMixed(val, fType)
 								val = l.unboxIfTyped(val, fType)
 							}
@@ -2670,7 +2743,15 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 
 	case *parser.ArrayLiteral:
 		elemType := TypeMixed
-		if len(e.Elements) > 0 {
+		if len(e.Elements) == 0 {
+			if l.prep != nil && l.prep.Facts != nil {
+				if ft, exists := l.prep.Facts.InferredTypes[e]; exists {
+					if t, ok := typedEmptyArrayElem(l.mapTypeSystemType(ft)); ok {
+						elemType = t
+					}
+				}
+			}
+		} else {
 			elemType = TypeI64
 		}
 		mixedElems := false
@@ -3910,7 +3991,11 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 		return NewConstInt(0, TypeVoid), nil
 
 	case *parser.AssignExpression:
-		val, err := l.lowerExpression(e.Value)
+		expected := TypeUnknown
+		if arr, ok := e.Value.(*parser.ArrayLiteral); ok && len(arr.Elements) == 0 {
+			expected = l.assignTargetExpectedType(e.Left)
+		}
+		val, err := l.lowerExpressionWithExpected(e.Value, expected)
 		if err != nil {
 			return nil, err
 		}

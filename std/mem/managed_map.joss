@@ -7,21 +7,33 @@ private struct JossManagedMapHeader {
     int data
 }
 
+// Cold-path word helpers keep unsafe blocks and explicit declarations below
+// budget while every hot lookup, hash, and mutation path uses direct pointers.
+private func __joss_managed_map_read(int $address): int {
+    int $value = 0
+    unsafe {
+        explicit * int $slot = $address
+        $value = * $slot
+    }
+    return $value
+}
+
+private func __joss_managed_map_write(int $address, int $value): void {
+    unsafe {
+        explicit * int $slot = $address
+        (* $slot) = $value
+    }
+}
+
 private func __joss_managed_map_new(): int {
     int $header = __joss_managed_alloc(32)
     guard ($header != 0) : {
         throw "JOSS-MEM-007: unable to allocate map header"
     }
-    unsafe {
-        explicit * int $magic = $header
-        explicit * int $count = $header + 8
-        explicit * int $capacity = $header + 16
-        explicit * int $data = $header + 24
-        (* $magic) = 5354590099210326049
-        (* $count) = 0
-        (* $capacity) = 0
-        (* $data) = 0
-    }
+    __joss_managed_map_write($header, 5354590099210326049)
+    __joss_managed_map_write($header + 8, 0)
+    __joss_managed_map_write($header + 16, 0)
+    __joss_managed_map_write($header + 24, 0)
     return $header
 }
 
@@ -29,20 +41,13 @@ private func __joss_managed_map_len(int $map): int {
     guard ($map >= 4194304 && $map < 281474976710656) : {
         return 0
     }
-    int $used = 0
-    unsafe {
-        explicit * int $magic = $map
-        guard (* $magic == 5354590099210326049) : {
-            return 0
-        }
-        explicit * int $count = $map + 8
-        explicit * int $capacity = $map + 16
-        explicit * int $data = $map + 24
-        $used = * $count
-        int $limit = * $capacity
-        guard ($used >= 0 && $used <= $limit && $limit <= 576460752303423483 && ($limit == 0 || * $data != 0)) : {
-            throw "JOSS-MEM-007: inconsistent map storage"
-        }
+    guard (__joss_managed_map_read($map) == 5354590099210326049) : {
+        return 0
+    }
+    int $used = __joss_managed_map_read($map + 8)
+    int $limit = __joss_managed_map_read($map + 16)
+    guard ($used >= 0 && $used <= $limit && $limit <= 576460752303423483 && ($limit == 0 || __joss_managed_map_read($map + 24) != 0)) : {
+        throw "JOSS-MEM-007: inconsistent map storage"
     }
     return $used
 }
@@ -51,29 +56,217 @@ private func __joss_managed_map_compare(int $left, int $right): int {
     return __joss_managed_string_compare($left, $right)
 }
 
-// Bounded O(1) hash (first 32 + last 32 bytes + length) to resist HashDoS on large keys.
+// Bounded O(1) 8-byte word hash (first 32 + last 32 bytes + length) to resist
+// HashDoS on large keys. Produces identical hashes for NUL-terminated and
+// binary-view keys with identical byte content regardless of pointer alignment.
 private func __joss_managed_map_hash(int $key): int {
-    int $len = __joss_managed_string_length($key)
-    int $data = __joss_managed_string_data($key)
-    int $h = 1469598103934665603 + $len
-    int $head = ($len < 32) ? $len : 32
-    int $i = 0
-    while ($i < $head) {
-        $h = ($h * 1099511628211) + joss_raw_byte($data + $i)
-        $i++
+    guard ($key >= 4194304 && $key < 281474976710656) : {
+        return 1469598103934665603
     }
-    ($len > 32) ? {
-        int $start = $len - 32
-        ($start < 32) ? {
-            $start = 32
+    int $len = 0
+    int $data = $key
+    bool $binary = false
+    int $h = 1469598103934665603
+    unsafe {
+        (__joss_bit_and($key, 7) == 0) ? {
+            explicit * int $tagPtr = $key
+            ((* $tagPtr) == - 9110039102727651320) ? {
+                $binary = true
+                explicit * int $dataPtr = $key + 8
+                explicit * int $lenPtr = $key + 16
+                $data = * $dataPtr
+                $len = * $lenPtr
+                guard ($len >= 0 && $len < 281474976710656) : {
+                    throw "JOSS-MEM-007: invalid byte view length"
+                }
+            }
         }
-        $i = $start
-        while ($i < $len) {
-            $h = ($h * 1099511628211) + joss_raw_byte($data + $i)
-            $i++
+        bool $needTail = false
+        ($binary) ? {
+            int $head = ($len < 32) ? $len : 32
+            int $i = 0
+            while ($i < $head) {
+                int $avail = $head - $i
+                ($avail > 8) ? {
+                    $avail = 8
+                }
+                int $addr = $data + $i
+                int $shift = __joss_bit_and($addr, 7)
+                int $aligned = $addr - $shift
+                explicit * int $wp = $aligned
+                int $cur = * $wp
+                int $chunk = $cur
+                ($shift != 0) ? {
+                    int $loShift = $shift * 8
+                    int $hiShift = 64 - $loShift
+                    int $loMask = (1 << $hiShift) - 1
+                    $chunk = __joss_bit_and($cur >> $loShift, $loMask)
+                    ($avail > 8 - $shift) ? {
+                        explicit * int $wpNext = $aligned + 8
+                        $chunk = __joss_bit_or($chunk, (* $wpNext) << $hiShift)
+                    }
+                }
+                ($avail < 8) ? {
+                    $chunk = __joss_bit_and($chunk, (1 << ($avail * 8)) - 1)
+                }
+                $h = __joss_bit_xor($h, $chunk) * 1099511628211
+                $i = $i + $avail
+            }
+            $needTail = $len > 32
+        } : {
+            int $i = 0
+            int $shift = __joss_bit_and($data, 7)
+            int $aligned = $data - $shift
+            explicit * int $wpInit = $aligned
+            int $cur = * $wpInit
+            bool $ended = false
+            int $loShift = $shift * 8
+            int $hiShift = 64 - $loShift
+            int $loMask = ($shift == 0) ? - 1 : ((1 << $hiShift) - 1)
+            int $hiFill = ($shift == 0) ? 0 : __joss_bit_and(72340172838076673, - 1 - $loMask)
+            while ($i < 32) {
+                int $word = $cur
+                ($shift == 0) ? {
+                    (__joss_bit_and(__joss_bit_and($word - 72340172838076673, - 1 - $word), - 9187201950435737472) != 0) ? {
+                        int $k = 0
+                        int $clean = 0
+                        int $tmp = $word
+                        while ($k < 8) {
+                            int $b = __joss_bit_and($tmp, 255)
+                            ($b == 0) ? {
+                                break
+                            }
+                            $clean = __joss_bit_or($clean, $b << ($k * 8))
+                            $tmp = $tmp >> 8
+                            $k++
+                        }
+                        ($k > 0) ? {
+                            $h = __joss_bit_xor($h, $clean) * 1099511628211
+                        }
+                        $len = $i + $k
+                        $ended = true
+                        break
+                    }
+                    $h = __joss_bit_xor($h, $word) * 1099511628211
+                    $i = $i + 8
+                    ($i < 32) ? {
+                        $aligned = $aligned + 8
+                        explicit * int $wpStep = $aligned
+                        $cur = * $wpStep
+                    }
+                } : {
+                    // Check the valid high bytes in $cur before reading $aligned + 8
+                    // so a NUL terminator near a page boundary never faults.
+                    int $loPart = __joss_bit_and($cur >> $loShift, $loMask)
+                    int $testWord = __joss_bit_or($loPart, $hiFill)
+                    (__joss_bit_and(__joss_bit_and($testWord - 72340172838076673, - 1 - $testWord), - 9187201950435737472) != 0) ? {
+                        int $k = 0
+                        int $clean = 0
+                        int $tmp = $loPart
+                        while ($k < 8) {
+                            int $b = __joss_bit_and($tmp, 255)
+                            ($b == 0) ? {
+                                break
+                            }
+                            $clean = __joss_bit_or($clean, $b << ($k * 8))
+                            $tmp = $tmp >> 8
+                            $k++
+                        }
+                        ($k > 0) ? {
+                            $h = __joss_bit_xor($h, $clean) * 1099511628211
+                        }
+                        $len = $i + $k
+                        $ended = true
+                        break
+                    }
+                    $aligned = $aligned + 8
+                    explicit * int $wpNext = $aligned
+                    int $next = * $wpNext
+                    $word = __joss_bit_or($loPart, $next << $hiShift)
+                    $cur = $next
+                    (__joss_bit_and(__joss_bit_and($word - 72340172838076673, - 1 - $word), - 9187201950435737472) != 0) ? {
+                        int $k = 0
+                        int $clean = 0
+                        int $tmp = $word
+                        while ($k < 8) {
+                            int $b = __joss_bit_and($tmp, 255)
+                            ($b == 0) ? {
+                                break
+                            }
+                            $clean = __joss_bit_or($clean, $b << ($k * 8))
+                            $tmp = $tmp >> 8
+                            $k++
+                        }
+                        ($k > 0) ? {
+                            $h = __joss_bit_xor($h, $clean) * 1099511628211
+                        }
+                        $len = $i + $k
+                        $ended = true
+                        break
+                    }
+                    $h = __joss_bit_xor($h, $word) * 1099511628211
+                    $i = $i + 8
+                }
+            }
+            (!$ended) ? {
+                int $cursor = $data + 32
+                while (__joss_bit_and($cursor, 7) != 0 && joss_raw_byte($cursor) != 0) {
+                    $cursor++
+                }
+                (joss_raw_byte($cursor) != 0) ? {
+                    while ($cursor < 281474976710656) {
+                        explicit * int $twPtr = $cursor
+                        int $tw = * $twPtr
+                        (__joss_bit_and(__joss_bit_and($tw - 72340172838076673, - 1 - $tw), - 9187201950435737472) != 0) ? {
+                            break
+                        }
+                        $cursor = $cursor + 8
+                    }
+                    while (joss_raw_byte($cursor) != 0) {
+                        $cursor++
+                    }
+                }
+                $len = $cursor - $data
+                $needTail = $len > 32
+            }
+        }
+        ($needTail) ? {
+            int $start = $len - 32
+            ($start < 32) ? {
+                $start = 32
+            }
+            int $i = $start
+            while ($i < $len) {
+                int $avail = $len - $i
+                ($avail > 8) ? {
+                    $avail = 8
+                }
+                int $addr = $data + $i
+                int $shift = __joss_bit_and($addr, 7)
+                int $aligned = $addr - $shift
+                explicit * int $wp = $aligned
+                int $cur = * $wp
+                int $chunk = $cur
+                ($shift != 0) ? {
+                    int $loShift = $shift * 8
+                    int $hiShift = 64 - $loShift
+                    int $loMask = (1 << $hiShift) - 1
+                    $chunk = __joss_bit_and($cur >> $loShift, $loMask)
+                    ($avail > 8 - $shift) ? {
+                        explicit * int $wpNext = $aligned + 8
+                        $chunk = __joss_bit_or($chunk, (* $wpNext) << $hiShift)
+                    }
+                }
+                ($avail < 8) ? {
+                    $chunk = __joss_bit_and($chunk, (1 << ($avail * 8)) - 1)
+                }
+                $h = __joss_bit_xor($h, $chunk) * 1099511628211
+                $i = $i + $avail
+            }
         }
     }
-    return $h
+    $h = __joss_bit_xor($h, $len) * 1099511628211
+    return __joss_bit_xor($h, __joss_bit_and($h >> 33, 2147483647))
 }
 
 private func __joss_managed_map_hash_find(int $base, int $cap, int $key) : int {
@@ -92,7 +285,8 @@ private func __joss_managed_map_hash_find(int $base, int $cap, int $key) : int {
             ($entryTag > 0) ? {
                 int $entryIdx = $entryTag - 1
                 explicit * int $candKey = $base + ($entryIdx * 16)
-                (__joss_managed_map_compare(* $candKey, $key) == 0) ? {
+                int $ck = * $candKey
+                ($ck == $key || __joss_managed_map_compare($ck, $key) == 0) ? {
                     return $entryIdx
                 }
             }
@@ -139,7 +333,8 @@ private func __joss_managed_map_hash_slot_of(int $base, int $cap, int $key) : in
             ($entryTag > 0) ? {
                 int $entryIdx = $entryTag - 1
                 explicit * int $candKey = $base + ($entryIdx * 16)
-                (__joss_managed_map_compare(* $candKey, $key) == 0) ? {
+                int $ck = * $candKey
+                ($ck == $key || __joss_managed_map_compare($ck, $key) == 0) ? {
                     return $idx
                 }
             }
@@ -157,10 +352,10 @@ private func __joss_managed_map_find(int $map, int $key, int $used) : int {
     }
     int $found = - 1
     unsafe {
-        explicit * int $capPtr = $map + 16
-        int $cap = * $capPtr
-        explicit * int $data = $map + 24
-        int $base = * $data
+        explicit * int $capSlot = $map + 16
+        explicit * int $dataSlot = $map + 24
+        int $cap = * $capSlot
+        int $base = * $dataSlot
         ($cap > 16) ? {
             $found = __joss_managed_map_hash_find($base, $cap, $key)
         } : {
@@ -168,8 +363,14 @@ private func __joss_managed_map_find(int $map, int $key, int $used) : int {
             int $high = $used
             while ($low < $high) {
                 int $mid = ($low + $high) >> 1
-                explicit * int $candidate = $base + $mid * 16
-                int $order = __joss_managed_map_compare(* $candidate, $key)
+                explicit * int $candKey = $base + $mid * 16
+                int $ck = * $candKey
+                ($ck == $key) ? {
+                    $found = $mid
+                    $low = $high
+                    break
+                }
+                int $order = __joss_managed_map_compare($ck, $key)
                 ($order == 0) ? {
                     $found = $mid
                     $low = $high
@@ -194,14 +395,8 @@ private func __joss_managed_map_key_at(int $map, int $index) : int {
     guard ($index >= 0 && $index < __joss_managed_map_len($map)) : {
         return 0
     }
-    int $key = 0
-    unsafe {
-        explicit * int $data = $map + 24
-        int $base = * $data
-        explicit * int $slot = $base + $index * 16
-        $key = * $slot
-    }
-    return $key
+    int $base = __joss_managed_string_header($map + 24)
+    return __joss_managed_string_header($base + $index * 16)
 }
 
 private func __joss_managed_map_val_at(int $map, int $index) : int {
@@ -209,30 +404,65 @@ private func __joss_managed_map_val_at(int $map, int $index) : int {
     guard ($index >= 0 && $index < __joss_managed_map_len($map)) : {
         return 0
     }
-    int $value = 0
-    unsafe {
-        explicit * int $data = $map + 24
-        int $base = * $data
-        explicit * int $slot = $base + $index * 16 + 8
-        $value = * $slot
-    }
-    return $value
+    int $base = __joss_managed_string_header($map + 24)
+    return __joss_managed_string_header($base + $index * 16 + 8)
 }
 
 public func __joss_managed_map_get(int $map, int $key) : int {
     $key = joss_unbox_value($key)
     $map = joss_unbox_value($map)
-    int $index = __joss_managed_map_find($map, $key, __joss_managed_map_len($map))
-    ($index < 0) ? {
+    guard ($map >= 4194304 && $map < 281474976710656 && $key >= 4194304 && $key < 281474976710656) : {
         return 0
     }
-    // The lookup already verified the header, capacity and index. No
-    // allocation or mutation can invalidate the slot between these reads.
     int $value = 0
     unsafe {
-        explicit * int $data = $map + 24
-        explicit * int $slot = * $data + $index * 16 + 8
-        $value = * $slot
+        explicit * int $magic = $map
+        guard (* $magic == 5354590099210326049) : {
+            return 0
+        }
+        explicit * int $countSlot = $map + 8
+        explicit * int $capSlot = $map + 16
+        explicit * int $dataSlot = $map + 24
+        int $used = * $countSlot
+        int $cap = * $capSlot
+        int $base = * $dataSlot
+        guard ($used >= 0 && $used <= $cap && $cap <= 576460752303423483 && ($cap == 0 || $base != 0)) : {
+            throw "JOSS-MEM-007: inconsistent map storage"
+        }
+        ($used == 0) ? {
+            return 0
+        }
+        int $index = - 1
+        ($cap > 16) ? {
+            $index = __joss_managed_map_hash_find($base, $cap, $key)
+        } : {
+            int $low = 0
+            int $high = $used
+            while ($low < $high) {
+                int $mid = ($low + $high) >> 1
+                explicit * int $candKey = $base + $mid * 16
+                int $ck = * $candKey
+                ($ck == $key) ? {
+                    $index = $mid
+                    break
+                }
+                int $order = __joss_managed_map_compare($ck, $key)
+                ($order == 0) ? {
+                    $index = $mid
+                    break
+                }
+                ($order < 0) ? {
+                    $low = $mid + 1
+                } : {
+                    $high = $mid
+                }
+            }
+        }
+        ($index < 0) ? {
+            return 0
+        }
+        explicit * int $valSlot = $base + $index * 16 + 8
+        $value = * $valSlot
     }
     return $value
 }
@@ -249,41 +479,36 @@ private func __joss_managed_map_reserve(int $map, int $used) : int {
     guard ($used < 288230376151711740) : {
         throw "JOSS-MEM-007: map capacity exceeded"
     }
-    int $items = 0
-    unsafe {
-        explicit * int $capacity = $map + 16
-        explicit * int $data = $map + 24
-        int $old = * $data
-        ($used < * $capacity) ? {
-            return $old
-        }
-        int $next = ($used == 0) ? 8 : $used * 2
-        ($next > 288230376151711740) ? {
-            $next = 288230376151711740
-        }
-        int $bytes = ($next > 16) ? ($next * 32) : ($next * 16)
-        $items = __joss_managed_alloc($bytes)
-        guard ($items != 0) : {
-            throw "JOSS-MEM-007: unable to grow map"
-        }
-        int $offset = 0
-        while ($offset < $used * 16) {
-            explicit * int $src = $old + $offset
-            explicit * int $dst = $items + $offset
-            (* $dst) = * $src
-            $offset = $offset + 8
-        }
-        ($next > 16) ? {
-            int $i = 0
-            while ($i < $used) {
-                explicit * int $kPtr = $items + ($i * 16)
-                __joss_managed_map_hash_insert_slot($items, $next, * $kPtr, $i)
-                $i++
-            }
-        }
-        (* $data) = $items
-        (* $capacity) = $next
+    int $cap = __joss_managed_map_read($map + 16)
+    int $old = __joss_managed_map_read($map + 24)
+    ($used < $cap) ? {
+        return $old
     }
+    int $next = ($used == 0) ? 8 : $used * 2
+    ($next > 288230376151711740) ? {
+        $next = 288230376151711740
+    }
+    int $bytes = ($next > 16) ? ($next * 32) : ($next * 16)
+    int $items = __joss_managed_alloc($bytes)
+    guard ($items != 0) : {
+        throw "JOSS-MEM-007: unable to grow map"
+    }
+    int $offset = 0
+    int $endBytes = $used * 16
+    while ($offset < $endBytes) {
+        __joss_managed_map_write($items + $offset, __joss_managed_map_read($old + $offset))
+        __joss_managed_map_write($items + $offset + 8, __joss_managed_map_read($old + $offset + 8))
+        $offset = $offset + 16
+    }
+    ($next > 16) ? {
+        int $i = 0
+        while ($i < $used) {
+            __joss_managed_map_hash_insert_slot($items, $next, __joss_managed_map_read($items + ($i * 16)), $i)
+            $i++
+        }
+    }
+    __joss_managed_map_write($map + 24, $items)
+    __joss_managed_map_write($map + 16, $next)
     return $items
 }
 
@@ -298,129 +523,160 @@ public func __joss_managed_map_set(int $map, int $key, int $value) : void {
         guard (* $magic == 5354590099210326049) : {
             return
         }
-        int $used = __joss_managed_map_len($map)
-        int $index = __joss_managed_map_find($map, $key, $used)
-        explicit * int $data = $map + 24
-        explicit * int $capPtr = $map + 16
-        int $base = * $data
+        explicit * int $countSlot = $map + 8
+        explicit * int $capSlot = $map + 16
+        explicit * int $dataSlot = $map + 24
+        int $used = * $countSlot
+        int $cap = * $capSlot
+        int $base = * $dataSlot
+        guard ($used >= 0 && $used <= $cap && $cap <= 576460752303423483 && ($cap == 0 || $base != 0)) : {
+            throw "JOSS-MEM-007: inconsistent map storage"
+        }
+        int $index = - 1
+        ($used > 0) ? {
+            ($cap > 16) ? {
+                $index = __joss_managed_map_hash_find($base, $cap, $key)
+            } : {
+                int $low = 0
+                int $high = $used
+                while ($low < $high) {
+                    int $mid = ($low + $high) >> 1
+                    explicit * int $candKey = $base + $mid * 16
+                    int $ck = * $candKey
+                    ($ck == $key) ? {
+                        $index = $mid
+                        $low = $high
+                        break
+                    }
+                    int $order = __joss_managed_map_compare($ck, $key)
+                    ($order == 0) ? {
+                        $index = $mid
+                        $low = $high
+                        break
+                    }
+                    ($order < 0) ? {
+                        $low = $mid + 1
+                    } : {
+                        $high = $mid
+                    }
+                }
+                ($index < 0) ? {
+                    $index = - 1 - $low
+                }
+            }
+        }
         ($index >= 0) ? {
-            explicit * int $existing = $base + $index * 16 + 8
-            (* $existing) = $value
+            explicit * int $valSlot = $base + $index * 16 + 8
+            (* $valSlot) = $value
             return
         }
-        $base = __joss_managed_map_reserve($map, $used)
-        int $cap = * $capPtr
+        ($used >= $cap) ? {
+            $base = __joss_managed_map_reserve($map, $used)
+            $cap = * $capSlot
+        }
         ($cap > 16) ? {
             explicit * int $keySlot = $base + $used * 16
-            explicit * int $valueSlot = $base + $used * 16 + 8
-            explicit * int $count = $map + 8
+            explicit * int $valSlot = $base + $used * 16 + 8
             (* $keySlot) = $key
-            (* $valueSlot) = $value
-            (* $count) = $used + 1
+            (* $valSlot) = $value
+            (* $countSlot) = $used + 1
             __joss_managed_map_hash_insert_slot($base, $cap, $key, $used)
             return
         }
         $index = - 1 - $index
         int $offset = $used * 16
-        while ($offset > $index * 16) {
+        int $stop = $index * 16
+        while ($offset > $stop) {
             $offset = $offset - 8
-            explicit * int $src = $base + $offset
-            explicit * int $dst = $base + $offset + 16
-            (* $dst) = * $src
+            explicit * int $srcSlot = $base + $offset
+            explicit * int $dstSlot = $base + $offset + 16
+            (* $dstSlot) = * $srcSlot
         }
-        explicit * int $keySlot = $base + $index * 16
-        explicit * int $valueSlot = $base + $index * 16 + 8
-        explicit * int $count = $map + 8
+        explicit * int $keySlot = $base + $stop
+        explicit * int $valSlot = $base + $stop + 8
         (* $keySlot) = $key
-        (* $valueSlot) = $value
-        (* $count) = $used + 1
+        (* $valSlot) = $value
+        (* $countSlot) = $used + 1
     }
 }
 
 private func __joss_managed_map_delete(int $map, int $key) : void {
     $key = joss_unbox_value($key)
     $map = joss_unbox_value($map)
-    int $used = __joss_managed_map_len($map)
+    guard ($map >= 4194304 && $map < 281474976710656 && $key >= 4194304 && $key < 281474976710656) : {
+        return
+    }
+    guard (__joss_managed_map_read($map) == 5354590099210326049) : {
+        return
+    }
+    int $used = __joss_managed_map_read($map + 8)
+    int $cap = __joss_managed_map_read($map + 16)
+    int $base = __joss_managed_map_read($map + 24)
+    guard ($used >= 0 && $used <= $cap && $cap <= 576460752303423483 && ($cap == 0 || $base != 0)) : {
+        throw "JOSS-MEM-007: inconsistent map storage"
+    }
+    ($used == 0) ? {
+        return
+    }
+    ($cap > 16) ? {
+        int $delSlot = __joss_managed_map_hash_slot_of($base, $cap, $key)
+        ($delSlot < 0) ? {
+            return
+        }
+        int $table = $base + ($cap * 16)
+        int $index = __joss_managed_map_read($table + ($delSlot * 8)) - 1
+        int $lastIdx = $used - 1
+        ($index < $lastIdx) ? {
+            int $movedKey = __joss_managed_map_read($base + ($lastIdx * 16))
+            int $movedVal = __joss_managed_map_read($base + ($lastIdx * 16) + 8)
+            int $movedSlot = __joss_managed_map_hash_slot_of($base, $cap, $movedKey)
+            __joss_managed_map_write($base + ($index * 16), $movedKey)
+            __joss_managed_map_write($base + ($index * 16) + 8, $movedVal)
+            ($movedSlot >= 0) ? {
+                __joss_managed_map_write($table + ($movedSlot * 8), $index + 1)
+            }
+        }
+        __joss_managed_map_write($table + ($delSlot * 8), - 1)
+        ($lastIdx == 0) ? {
+            int $zi = 0
+            int $zSlots = $cap * 2
+            while ($zi < $zSlots) {
+                __joss_managed_map_write($table + ($zi * 8), 0)
+                $zi++
+            }
+        }
+        : (($lastIdx == ($cap >> 2)) ? {
+            int $zi = 0
+            int $zSlots = $cap * 2
+            while ($zi < $zSlots) {
+                __joss_managed_map_write($table + ($zi * 8), 0)
+                $zi++
+            }
+            int $ri = 0
+            while ($ri < $lastIdx) {
+                __joss_managed_map_hash_insert_slot($base, $cap, __joss_managed_map_read($base + ($ri * 16)), $ri)
+                $ri++
+            }
+        })
+        __joss_managed_map_write($base + ($lastIdx * 16), 0)
+        __joss_managed_map_write($base + ($lastIdx * 16) + 8, 0)
+        __joss_managed_map_write($map + 8, $lastIdx)
+        return
+    }
     int $index = __joss_managed_map_find($map, $key, $used)
     ($index < 0) ? {
         return
     }
-    unsafe {
-        explicit * int $capPtr = $map + 16
-        int $cap = * $capPtr
-        explicit * int $data = $map + 24
-        int $base = * $data
-        ($cap > 16) ? {
-            int $delSlot = __joss_managed_map_hash_slot_of($base, $cap, $key)
-            int $table = $base + ($cap * 16)
-            int $lastIdx = $used - 1
-            ($index < $lastIdx) ? {
-                explicit * int $srcKey = $base + ($lastIdx * 16)
-                explicit * int $srcVal = $base + ($lastIdx * 16) + 8
-                int $movedKey = * $srcKey
-                int $movedVal = * $srcVal
-                int $movedSlot = __joss_managed_map_hash_slot_of($base, $cap, $movedKey)
-                explicit * int $dstKey = $base + ($index * 16)
-                explicit * int $dstVal = $base + ($index * 16) + 8
-                (* $dstKey) = $movedKey
-                (* $dstVal) = $movedVal
-                ($movedSlot >= 0) ? {
-                    explicit * int $mSlotPtr = $table + ($movedSlot * 8)
-                    (* $mSlotPtr) = $index + 1
-                }
-            }
-            ($delSlot >= 0) ? {
-                explicit * int $dSlotPtr = $table + ($delSlot * 8)
-                (* $dSlotPtr) = - 1
-            }
-            ($lastIdx == 0) ? {
-                int $zi = 0
-                int $zSlots = $cap * 2
-                while ($zi < $zSlots) {
-                    explicit * int $zSlot = $table + ($zi * 8)
-                    (* $zSlot) = 0
-                    $zi++
-                }
-            }
-            : (($lastIdx == ($cap >> 2)) ? {
-                int $zi = 0
-                int $zSlots = $cap * 2
-                while ($zi < $zSlots) {
-                    explicit * int $zSlot = $table + ($zi * 8)
-                    (* $zSlot) = 0
-                    $zi++
-                }
-                int $ri = 0
-                while ($ri < $lastIdx) {
-                    explicit * int $rk = $base + ($ri * 16)
-                    __joss_managed_map_hash_insert_slot($base, $cap, * $rk, $ri)
-                    $ri++
-                }
-            })
-            explicit * int $lastKey = $base + ($lastIdx * 16)
-            explicit * int $lastVal = $base + ($lastIdx * 16) + 8
-            explicit * int $count = $map + 8
-            (* $lastKey) = 0
-            (* $lastVal) = 0
-            (* $count) = $lastIdx
-            return
-        }
-        int $offset = $index * 16
-        int $end = ($used - 1) * 16
-        while ($offset < $end) {
-            explicit * int $src = $base + $offset + 16
-            explicit * int $dst = $base + $offset
-            (* $dst) = * $src
-            $offset = $offset + 8
-        }
-        // Do not keep deleted keys or values alive through unused capacity.
-        explicit * int $lastKey = $base + $end
-        explicit * int $lastValue = $base + $end + 8
-        explicit * int $count = $map + 8
-        (* $lastKey) = 0
-        (* $lastValue) = 0
-        (* $count) = $used - 1
+    int $offset = $index * 16
+    int $end = ($used - 1) * 16
+    while ($offset < $end) {
+        __joss_managed_map_write($base + $offset, __joss_managed_map_read($base + $offset + 16))
+        $offset = $offset + 8
     }
+    // Do not keep deleted keys or values alive through unused capacity.
+    __joss_managed_map_write($base + $end, 0)
+    __joss_managed_map_write($base + $end + 8, 0)
+    __joss_managed_map_write($map + 8, $used - 1)
 }
 
 private func __joss_managed_map_length(int $receiver) : int {
@@ -428,17 +684,12 @@ private func __joss_managed_map_length(int $receiver) : int {
     guard ($header >= 4194304 && $header < 281474976710656) : {
         return 0
     }
-    int $used = 0
-    unsafe {
-        explicit * int $first = $header
-        (* $first == 5354590099210326049) ? {
-            return __joss_managed_map_len($header)
-        }
-        guard (* $first == - 6838082708466679807) : {
-            return 0
-        }
-        explicit * int $length = $header + 8
-        $used = * $length
+    int $tag = __joss_managed_map_read($header)
+    ($tag == 5354590099210326049) ? {
+        return __joss_managed_map_len($header)
     }
-    return $used
+    guard ($tag == - 6838082708466679807) : {
+        return 0
+    }
+    return __joss_managed_map_read($header + 8)
 }

@@ -330,7 +330,7 @@ func TestProfilerInlinedLeafOriginAttribution(t *testing.T) {
 		t.Fatal("expected InlineLeafFunctions to attach SourceOrigin metadata")
 	}
 
-	if err := optimizeProgramWithOptions(prog, true, profilerRuntimeSymbols, false); err != nil {
+	if err := optimizeProgramWithOptions(prog, true, profilerRuntimeSymbols, false, false); err != nil {
 		t.Fatalf("optimizeProgramWithOptions failed: %v", err)
 	}
 	if prog.Functions["add_one"] != nil {

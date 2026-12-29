@@ -430,19 +430,15 @@
       "std/mem/managed_heap.joss:__joss_managed_request_take": 1,
       "std/mem/managed_leaf.joss:__joss_bytes_new": 1,
       "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_delete": 1,
       "std/mem/managed_map.joss:__joss_managed_map_find": 1,
       "std/mem/managed_map.joss:__joss_managed_map_get": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_hash": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_find": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_insert_slot": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_slot_of": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_key_at": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_len": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_length": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_new": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_reserve": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_read": 1,
       "std/mem/managed_map.joss:__joss_managed_map_set": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_val_at": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_write": 1,
       "std/mem/managed_object.joss:__joss_managed_object_exception": 1,
       "std/mem/managed_object.joss:__joss_managed_object_find": 1,
       "std/mem/managed_object.joss:__joss_managed_object_get": 1,
@@ -453,12 +449,12 @@
       "std/mem/managed_object.joss:__joss_managed_object_slot": 1,
       "std/mem/managed_object.joss:__joss_managed_object_throw": 1,
       "std/mem/managed_object.joss:__joss_managed_object_write": 1,
-      "std/mem/managed_string.joss:__joss_managed_string_binary_length": 1,
       "std/mem/managed_string.joss:__joss_managed_string_byte": 1,
+      "std/mem/managed_string.joss:__joss_managed_string_compare": 2,
       "std/mem/managed_string.joss:__joss_managed_string_concat": 1,
       "std/mem/managed_string.joss:__joss_managed_string_copy": 1,
-      "std/mem/managed_string.joss:__joss_managed_string_data": 1,
       "std/mem/managed_string.joss:__joss_managed_string_header": 1,
+      "std/mem/managed_string.joss:__joss_managed_string_length": 1,
       "std/mem/scheduler_events.joss:__joss_sched_event_pool": 1,
       "std/mem/scheduler_queue.joss:__joss_sched_queue_pop": 1,
       "std/mem/scheduler_queue.joss:__joss_sched_queue_push": 1,
@@ -1777,6 +1773,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/mem/managed_array.joss:__joss_managed_array_new",
+        "std/mem/managed_array.joss:__joss_managed_array_reserve",
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
       ],
       "variants": [
@@ -7545,7 +7543,6 @@
         "ir:Lowerer.lowerModelInstanceCall",
         "ir:Lowerer.lowerModelStaticCall",
         "ir:Lowerer.lowerStatement",
-        "ir:Lowerer.lowerStaticPropertyInitializer",
         "ir:Lowerer.lowerYield"
       ],
       "variants": [
@@ -8143,9 +8140,6 @@
           "source": "pkg/ir/lower.go:Lowerer.lowerStaticPropertyInitializer",
           "platform": "any/any",
           "mode": "JIT+AOT",
-          "calls": [
-            "ir:Lowerer.lowerExpression"
-          ],
           "labels": [
             "__joss_init_static_globals"
           ],
@@ -8381,6 +8375,35 @@
             "CallInst.Callee(i.Callee)",
             "CallRuntimeInst.Func(i.Func)",
             "ExternCallInst.Symbol(i.Symbol)"
+          ]
+        }
+      ]
+    },
+    "ir:emitFastIntArrayGet": {
+      "family": "values",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/managed_array.go:emitFastIntArrayGet",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "joss_arr_read_int"
+          ]
+        }
+      ]
+    },
+    "ir:emitFastIntArraySet": {
+      "family": "values",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/managed_array.go:emitFastIntArraySet",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "__joss_memory_loop_poll",
+            "joss_arr_write_int"
           ]
         }
       ]
@@ -12421,7 +12444,9 @@
             "__joss_arr_ensure_cap"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -12567,7 +12592,8 @@
             "fn___joss_binary_length"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -13435,6 +13461,8 @@
             "__joss_format_wide_f64"
           ],
           "references": [
+            "joss_arr_read_int",
+            "joss_arr_write_int",
             "joss_i64_to_str",
             "str_concat"
           ]
@@ -14560,7 +14588,9 @@
             "__joss_managed_array_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -14634,7 +14664,9 @@
             "__joss_managed_array_reserve"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -14842,6 +14874,14 @@
     "symbol:__joss_managed_leaf_bytes": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "std/mem/managed_array.joss:__joss_managed_array_new",
+        "std/mem/managed_array.joss:__joss_managed_array_reserve",
+        "symbol:__joss_arr_ensure_cap",
+        "symbol:__joss_managed_array_new",
+        "symbol:__joss_managed_array_reserve",
+        "symbol:joss_arr_new"
+      ],
       "joss_owners": [
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
       ],
@@ -14867,11 +14907,15 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_find",
+        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_hash_find",
         "std/mem/managed_map.joss:__joss_managed_map_hash_slot_of",
+        "std/mem/managed_map.joss:__joss_managed_map_set",
         "symbol:__joss_managed_map_find",
+        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_hash_find",
-        "symbol:__joss_managed_map_hash_slot_of"
+        "symbol:__joss_managed_map_hash_slot_of",
+        "symbol:__joss_managed_map_set"
       ],
       "joss_owners": [
         "std/mem/managed_map.joss:__joss_managed_map_compare"
@@ -14910,7 +14954,8 @@
             "__joss_managed_map_find",
             "__joss_managed_map_hash_insert_slot",
             "__joss_managed_map_hash_slot_of",
-            "__joss_managed_map_len",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write",
             "joss_unbox_value"
           ]
         }
@@ -14921,13 +14966,9 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_delete",
-        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_has",
-        "std/mem/managed_map.joss:__joss_managed_map_set",
         "symbol:__joss_managed_map_delete",
-        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_has",
-        "symbol:__joss_managed_map_set",
         "symbol:array_key_exists",
         "symbol:joss_map_delete_i64"
       ],
@@ -14975,8 +15016,8 @@
             "__joss_managed_map_get"
           ],
           "references": [
-            "__joss_managed_map_find",
-            "__joss_managed_map_len",
+            "__joss_managed_map_compare",
+            "__joss_managed_map_hash_find",
             "joss_unbox_value"
           ]
         }
@@ -15029,8 +15070,6 @@
             "__joss_managed_map_hash"
           ],
           "references": [
-            "__joss_managed_string_data",
-            "__joss_managed_string_length",
             "joss_raw_byte"
           ]
         }
@@ -15041,7 +15080,11 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_find",
-        "symbol:__joss_managed_map_find"
+        "std/mem/managed_map.joss:__joss_managed_map_get",
+        "std/mem/managed_map.joss:__joss_managed_map_set",
+        "symbol:__joss_managed_map_find",
+        "symbol:__joss_managed_map_get",
+        "symbol:__joss_managed_map_set"
       ],
       "joss_owners": [
         "std/mem/managed_map.joss:__joss_managed_map_hash_find"
@@ -15136,6 +15179,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -15145,24 +15189,17 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_delete",
-        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_has",
         "std/mem/managed_map.joss:__joss_managed_map_key_at",
         "std/mem/managed_map.joss:__joss_managed_map_length",
-        "std/mem/managed_map.joss:__joss_managed_map_set",
         "std/mem/managed_map.joss:__joss_managed_map_val_at",
-        "symbol:__joss_managed_map_delete",
-        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_has",
         "symbol:__joss_managed_map_key_at",
         "symbol:__joss_managed_map_length",
-        "symbol:__joss_managed_map_set",
         "symbol:__joss_managed_map_val_at",
         "symbol:array_key_exists",
         "symbol:count",
         "symbol:joss_arr_len",
-        "symbol:joss_map_delete_i64",
         "symbol:joss_map_key_at",
         "symbol:joss_map_len",
         "symbol:joss_map_val_at",
@@ -15179,6 +15216,9 @@
           "mode": "JIT+AOT",
           "labels": [
             "__joss_managed_map_len"
+          ],
+          "references": [
+            "__joss_managed_map_read"
           ]
         }
       ]
@@ -15200,6 +15240,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -15221,7 +15262,41 @@
             "__joss_managed_map_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_managed_alloc",
+            "__joss_managed_map_write"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_managed_map_read": {
+      "family": "values",
+      "status": "partial",
+      "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_delete",
+        "std/mem/managed_map.joss:__joss_managed_map_len",
+        "std/mem/managed_map.joss:__joss_managed_map_length",
+        "std/mem/managed_map.joss:__joss_managed_map_reserve",
+        "symbol:__joss_managed_map_delete",
+        "symbol:__joss_managed_map_len",
+        "symbol:__joss_managed_map_length",
+        "symbol:__joss_managed_map_reserve",
+        "symbol:count",
+        "symbol:joss_arr_len",
+        "symbol:joss_map_delete_i64",
+        "symbol:joss_map_len",
+        "symbol:len"
+      ],
+      "joss_owners": [
+        "std/mem/managed_map.joss:__joss_managed_map_read"
+      ],
+      "variants": [
+        {
+          "binding": "runtime",
+          "source": "std/mem/managed_map.joss:__joss_managed_map_read",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_managed_map_read"
           ]
         }
       ]
@@ -15247,7 +15322,9 @@
           ],
           "references": [
             "__joss_managed_alloc",
-            "__joss_managed_map_hash_insert_slot"
+            "__joss_managed_map_hash_insert_slot",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -15279,9 +15356,9 @@
             "__joss_managed_map_set"
           ],
           "references": [
-            "__joss_managed_map_find",
+            "__joss_managed_map_compare",
+            "__joss_managed_map_hash_find",
             "__joss_managed_map_hash_insert_slot",
-            "__joss_managed_map_len",
             "__joss_managed_map_reserve",
             "joss_unbox_value"
           ]
@@ -15305,7 +15382,36 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_managed_map_write": {
+      "family": "values",
+      "status": "partial",
+      "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_delete",
+        "std/mem/managed_map.joss:__joss_managed_map_new",
+        "std/mem/managed_map.joss:__joss_managed_map_reserve",
+        "symbol:__joss_managed_map_delete",
+        "symbol:__joss_managed_map_new",
+        "symbol:__joss_managed_map_reserve",
+        "symbol:joss_map_delete_i64",
+        "symbol:joss_map_new"
+      ],
+      "joss_owners": [
+        "std/mem/managed_map.joss:__joss_managed_map_write"
+      ],
+      "variants": [
+        {
+          "binding": "runtime",
+          "source": "std/mem/managed_map.joss:__joss_managed_map_write",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -15721,11 +15827,6 @@
     "symbol:__joss_managed_string_binary_length": {
       "family": "values",
       "status": "partial",
-      "callers": [
-        "std/mem/managed_string.joss:__joss_managed_string_length",
-        "symbol:__joss_managed_string_length",
-        "symbol:__joss_rt_strlen"
-      ],
       "joss_owners": [
         "std/mem/managed_string.joss:__joss_managed_string_binary_length"
       ],
@@ -15739,7 +15840,8 @@
             "__joss_managed_string_binary_length"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -15862,10 +15964,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_hash",
         "std/mem/managed_string.joss:__joss_managed_string_compare",
         "std/mem/managed_string.joss:__joss_managed_string_concat",
-        "symbol:__joss_managed_map_hash",
         "symbol:__joss_managed_string_compare",
         "symbol:__joss_managed_string_concat",
         "symbol:__joss_rt_strcmp",
@@ -15885,7 +15985,8 @@
             "__joss_managed_string_data"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -15894,10 +15995,21 @@
       "family": "values",
       "status": "partial",
       "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_key_at",
+        "std/mem/managed_map.joss:__joss_managed_map_val_at",
         "std/mem/managed_string.joss:__joss_managed_string_binary",
+        "std/mem/managed_string.joss:__joss_managed_string_binary_length",
+        "std/mem/managed_string.joss:__joss_managed_string_data",
         "std/mem/managed_string.joss:__joss_managed_string_word_equal",
+        "symbol:__joss_binary_length",
+        "symbol:__joss_managed_map_key_at",
+        "symbol:__joss_managed_map_val_at",
         "symbol:__joss_managed_string_binary",
+        "symbol:__joss_managed_string_binary_length",
+        "symbol:__joss_managed_string_data",
         "symbol:__joss_managed_string_word_equal",
+        "symbol:joss_map_key_at",
+        "symbol:joss_map_val_at",
         "symbol:joss_word_equal"
       ],
       "joss_owners": [
@@ -15919,10 +16031,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_hash",
         "std/mem/managed_string.joss:__joss_managed_string_compare",
         "std/mem/managed_string.joss:__joss_managed_string_concat",
-        "symbol:__joss_managed_map_hash",
         "symbol:__joss_managed_string_compare",
         "symbol:__joss_managed_string_concat",
         "symbol:__joss_rt_strcmp",
@@ -15942,7 +16052,6 @@
             "__joss_managed_string_length"
           ],
           "references": [
-            "__joss_managed_string_binary_length",
             "joss_raw_byte"
           ]
         }
@@ -15975,7 +16084,8 @@
       "family": "memory",
       "status": "partial",
       "callers": [
-        "ir:Lowerer.insertLoopGCPolls"
+        "ir:Lowerer.insertLoopGCPolls",
+        "ir:emitFastIntArraySet"
       ],
       "joss_owners": [
         "std/mem/diagnostics.joss:__joss_memory_loop_poll"
@@ -16555,7 +16665,6 @@
             "__joss_rt_strlen"
           ],
           "references": [
-            "__joss_managed_string_binary_length",
             "joss_raw_byte"
           ]
         }
@@ -19438,6 +19547,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -19803,6 +19913,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -19827,7 +19938,9 @@
             "joss_arr_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -19880,6 +19993,10 @@
     "symbol:joss_arr_read_int": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "ir:emitFastIntArrayGet",
+        "symbol:__joss_format_wide_f64"
+      ],
       "joss_owners": [
         "std/mem/managed_array.joss:__joss_managed_array_read_int"
       ],
@@ -19924,6 +20041,10 @@
     "symbol:joss_arr_write_int": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "ir:emitFastIntArraySet",
+        "symbol:__joss_format_wide_f64"
+      ],
       "joss_owners": [
         "std/mem/managed_array.joss:__joss_managed_array_write_int"
       ],
@@ -20357,7 +20478,8 @@
             "__joss_managed_map_find",
             "__joss_managed_map_hash_insert_slot",
             "__joss_managed_map_hash_slot_of",
-            "__joss_managed_map_len",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write",
             "joss_unbox_value"
           ]
         }
@@ -20429,6 +20551,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -20456,6 +20579,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -20480,7 +20604,8 @@
             "joss_map_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_managed_alloc",
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -20554,6 +20679,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -21061,6 +21187,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }

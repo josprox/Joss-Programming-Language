@@ -60,8 +60,18 @@ func (l *Lowerer) blocksMayAllocate(blocks []*BasicBlock, cache map[*Function]bo
 				if t := inst.Result(); t == nil || !(t.Type().IsInteger() || t.Type().Equal(TypeBool) || t.Type().Equal(TypeF64)) {
 					return true
 				}
-			case *MoveInst, *AllocaInst, *LoadInst, *StoreInst, *GlobalLoadInst, *GlobalStoreInst, *CompareInst, *LoadFieldInst, *StoreFieldInst:
-				continue // Stack slots and transfers of existing values do not allocate.
+			case *MoveInst, *AllocaInst, *LoadInst, *StoreInst, *GlobalLoadInst, *GlobalStoreInst, *CompareInst, *LoadFieldInst, *StoreFieldInst, *ArrayGetInst:
+				continue // Stack slots, existing-value transfers, and array reads do not allocate.
+			case *ArraySetInst:
+				// __joss_managed_heap_allocate does not run GC collection itself.
+				// Typed i64 array writes are safe to omit from loop-head polling only
+				// when OptLevel > 0 expands them with a __joss_memory_loop_poll on the
+				// growth/slow path; all other array/map writes keep the loop-head poll.
+				if l.OptLevel > 0 && intArrayIndex(op.Array, op.Index) && op.Val != nil && op.Val.Type().Equal(TypeI64) {
+					l.needsSlowArrayGCPoll = true
+					continue
+				}
+				return true
 			default:
 				return true
 			}

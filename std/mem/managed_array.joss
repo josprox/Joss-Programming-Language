@@ -24,18 +24,28 @@ private func __joss_managed_array_new(int $requested): int {
     guard ($header != 0) : {
         throw "JOSS-MEM-007: unable to allocate array header"
     }
-    int $items = __joss_managed_alloc($capacity * 8)
-    guard ($items != 0) : {
-        throw "JOSS-MEM-007: unable to allocate array data"
-    }
+    int $bytes = $capacity * 8
+    int $items = 0
+    bool $leaf = false
     unsafe {
+        // Keep the header non-leaf so GC always traces $items; only the backing
+        // element buffer is leaf-tagged when allocated on the GC heap.
+        (__joss_active_arena() == 0 && $bytes <= 281474976710656) ? {
+            $items = __joss_managed_leaf_bytes($bytes)
+            $leaf = true
+        } : {
+            $items = __joss_managed_alloc($bytes)
+        }
+        guard ($items != 0) : {
+            throw "JOSS-MEM-007: unable to allocate array data"
+        }
         explicit * int $kind = $header
         explicit * int $length = $header + 8
         explicit * int $capSlot = $header + 16
         explicit * int $dataSlot = $header + 24
         (* $kind) = - 6838082708466679807
         (* $length) = 0
-        (* $capSlot) = $capacity
+        (* $capSlot) = $leaf ? ($capacity + 4611686018427387904) : $capacity
         (* $dataSlot) = $items
     }
     return $header
@@ -53,7 +63,9 @@ private func __joss_managed_array_reserve(int $header, int $needed): void {
         explicit * int $length = $header + 8
         explicit * int $capSlot = $header + 16
         explicit * int $dataSlot = $header + 24
-        int $capacity = * $capSlot
+        int $rawCap = * $capSlot
+        bool $isLeaf = $rawCap >= 4611686018427387904
+        int $capacity = $isLeaf ? ($rawCap - 4611686018427387904) : $rawCap
         ($needed <= $capacity) ? {
             return
         }
@@ -66,7 +78,15 @@ private func __joss_managed_array_reserve(int $header, int $needed): void {
         ($capacity <= 576460752303423483 && $capacity * 2 > $needed) ? {
             $next = $capacity * 2
         }
-        int $items = __joss_managed_alloc($next * 8)
+        int $bytes = $next * 8
+        int $items = 0
+        bool $nextLeaf = false
+        ($isLeaf && __joss_active_arena() == 0 && $bytes <= 281474976710656) ? {
+            $items = __joss_managed_leaf_bytes($bytes)
+            $nextLeaf = true
+        } : {
+            $items = __joss_managed_alloc($bytes)
+        }
         guard ($items != 0) : {
             throw "JOSS-MEM-007: unable to grow array"
         }
@@ -78,7 +98,7 @@ private func __joss_managed_array_reserve(int $header, int $needed): void {
             $i++
         }
         (* $dataSlot) = $items
-        (* $capSlot) = $next
+        (* $capSlot) = $nextLeaf ? ($next + 4611686018427387904) : $next
     }
 }
 
@@ -99,11 +119,23 @@ private func __joss_managed_array_push(int $header, int $value): int {
         guard ($used >= 0 && $used < 1152921504606846967) : {
             throw "JOSS-MEM-007: invalid array length"
         }
-        ($used >= * $capacity) ? {
+        int $rawCap = * $capacity
+        bool $isLeaf = $rawCap >= 4611686018427387904
+        int $cap = $isLeaf ? ($rawCap - 4611686018427387904) : $rawCap
+        ($used >= $cap) ? {
             __joss_managed_array_reserve($header, $used + 1)
+            $rawCap = * $capacity
+            $isLeaf = $rawCap >= 4611686018427387904
+            $cap = $isLeaf ? ($rawCap - 4611686018427387904) : $rawCap
         }
         int $base = * $data
         explicit * int $slot = $base + $used * 8
+        ($isLeaf && $value >= 65536 && $value < 281474976710656) ? {
+            // Clear GC leaf bit before storing a plausible heap pointer.
+            explicit * int $flags = $base - 8
+            (* $flags) = __joss_bit_and(* $flags, - 9)
+            (* $capacity) = $cap
+        }
         (* $slot) = $value
         (* $length) = $used + 1
     }
@@ -189,12 +221,23 @@ private func __joss_managed_array_set(int $receiver, int $key, int $value, int $
             throw "JOSS-MEM-007: invalid array index"
         }
         explicit * int $capacity = $header + 16
-        ($index >= * $capacity) ? {
+        int $rawCap = * $capacity
+        bool $isLeaf = $rawCap >= 4611686018427387904
+        int $cap = $isLeaf ? ($rawCap - 4611686018427387904) : $rawCap
+        ($index >= $cap) ? {
             __joss_managed_array_reserve($header, $index + 1)
+            $rawCap = * $capacity
+            $isLeaf = $rawCap >= 4611686018427387904
+            $cap = $isLeaf ? ($rawCap - 4611686018427387904) : $rawCap
         }
         explicit * int $data = $header + 24
         int $base = * $data
         explicit * int $slot = $base + $index * 8
+        ($isLeaf && $value >= 65536 && $value < 281474976710656) ? {
+            explicit * int $flags = $base - 8
+            (* $flags) = __joss_bit_and(* $flags, - 9)
+            (* $capacity) = $cap
+        }
         (* $slot) = $value
         ($index >= $used) ? {
             (* $length) = $index + 1

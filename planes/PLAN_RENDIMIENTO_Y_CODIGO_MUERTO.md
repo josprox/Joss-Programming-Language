@@ -299,4 +299,17 @@ Las pruebas nativas de verificación (`TestNativeSQLitePureInterop`, `TestNative
 - **Perfil del compilador (`tutorial-web`, `build/perf/phase1/tutorial_web_compiler_profile.log`)**: `total 4.308,93 ms` (`674.718.464 B` alloc Go) — `seed_exec 2.281,99 ms` (53 %), `analyze 475,99 ms`, `wire_encode 434,69 ms`, `opt 385,97 ms`, `lower 357,67 ms`, `link_libs 191,14 ms`, `reachability 95,76 ms`, `verify 73,09 ms`, `write_bin 9,95 ms`, `wire_decode 1,63 ms`, `load 1,05 ms`. Binario sin perfilar `2.785.536 B`; perfilado `3.137.792 B` (`compute.joss`: `229.576 B` con 0 referencias al perfilador).
 - **Perfil de medios (RSA-2048 + TLS 1.3 512 KiB, `build/perf/phase1/media_profile.jsonl`)**: `267` sitios activos, `0` desbordamientos/mismatches. Mayores costes: `JossChaCha20_quarter` (`663.760` llamadas, `1,68 s` self), `JossChaCha20_rotate` (`2.655.040` llamadas, `969 ms` self), `JossChaCha20_block` (`8.297` llamadas, `349 ms` self, `11,68 MB`), `__joss_bi_mont_mul` (`3.084` llamadas, `278 ms` self, `6,71 MB`), `JossPoly1305_tag` (`46` llamadas, `19,03 MB`), `JossTLS13RecordCipher_open` (`43` llamadas, `3,45 s` incl, `26,54 MB`).
 
+### Fase 2 cerrada (Linux AMD64) · Tipos y colecciones
+
+- **Implementación**: buffers de datos hoja (`flags | 8`) para arrays escalares (`std/mem/managed_array.joss`, limpiado antes de almacenar punteros plausibles via `mixed`), literales vacíos tipados (`new_array<i64>`/`<f64>`/`<bool>` en `pkg/ir/lower.go`), exención de `ArrayGetInst`/`ArraySetInst` no creciente en `pkg/ir/loop_gc.go`, ruta rápida visible en IR para arrays contiguos de enteros (`pkg/ir/managed_array.go`), operaciones SWAR de 8 bytes en `std/mem/managed_string.joss` y `managed_map.joss` (sin llamadas indirectas en 7 rutas calientes), escritura directa en `std/mem/buffer.joss`, inventario regenerado y pruebas `tests/native/collections_perf_parity_test.go`. Presupuesto de arquitectura reducido: `unsafe_blocks: 316 → 313`, `explicit_decls: 618 → 611`, `native_structs=11`.
+- **Telemetría de colección**: `array<int> n=256` (`35` allocs, `7.104 B`), `map<string,string> n=128` (`545` allocs, `43.328 B` incluyendo claves/valores).
+- **Verificación**: `pkg/ir`, `std`, `tests/architecture` completo, `backendseed --check`, `nativeinventory --check`, y `tests/native` (`Collections|ManagedArray|ArrayPush|ArraysAndMaps|AutomaticLoopGC|TypedMapOrder|BinaryMapKeys|ManagedByteStrings|JossBuffer`) en verde.
+- **`perfbench -reference build/perf/reference-57e0ce9 -gate` (`build/perf/phase2/perfbench_gate.log`)**:
+  - `ScalarMS`: `21,800 → 21,950 ms` (`+0,69 %`, dentro de tolerancia; MAD `0,350`).
+  - `IndexedMS`: `75,000 → 31,800 ms` (**`−57,60 %`**, mejora; MAD `0,750`).
+  - `ProcessMS`: `99,139 → 56,342 ms` (**`−43,17 %`**, mejora; MAD `1,291`).
+  - `RSSAfterBytes`: `835.584 → 856.064 B` (`+1,96 %`, dentro de tolerancia).
+  - Razones Joss / control: **Go** `1,665× / 1,527× / 1,554×`; **Rust** `1,491× / 1,510× / 1,488×`; **C** `1,641× / 1,514× / 1,548×` (antes vs C: `1,623× / 3,497× / 2,685×`).
+
+
 

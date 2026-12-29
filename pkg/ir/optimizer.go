@@ -16,10 +16,10 @@ func OptimizeProgram(prog *Program) error {
 }
 
 func optimizeProgram(prog *Program, optimizeComplexity bool) error {
-	return optimizeProgramWithOptions(prog, optimizeComplexity, nil, true)
+	return optimizeProgramWithOptions(prog, optimizeComplexity, nil, true, false)
 }
 
-func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoots []string, verifyFinal bool) error {
+func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoots []string, verifyFinal bool, slowArrayGCPoll bool) error {
 	if prog == nil {
 		return nil
 	}
@@ -120,6 +120,12 @@ func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoo
 		EliminateDeadAllocasAndStores(fn)
 	}
 	if err := checkpoint("plegado y control"); err != nil {
+		return err
+	}
+
+	// Pase 5b: Expansión en línea del camino rápido para array<i64> (comprobación de cabecera/límites + acceso contiguo)
+	ExpandManagedIntArrayAccesses(prog, slowArrayGCPoll)
+	if err := checkpoint("fast path de array<i64>"); err != nil {
 		return err
 	}
 

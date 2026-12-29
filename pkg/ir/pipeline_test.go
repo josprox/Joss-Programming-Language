@@ -84,3 +84,43 @@ func TestLowerAndVerifyReportsPipelineStage(t *testing.T) {
 		t.Fatalf("pipeline error should preserve the underlying capability failure, got %v", err)
 	}
 }
+
+func TestTypedEmptyArrayLiteralLowering(t *testing.T) {
+	source := `
+public class Box {
+	public array<int> $ints = []
+	public static array<float> $floats = []
+	public func makeBools(): array<bool> {
+		return []
+	}
+}
+array<int> $ai = []
+array<float> $af = []
+array<bool> $ab = []
+array $au = []
+mixed $am = []
+$ai = []
+print(count($ai) + count($af) + count($ab) + count($au))
+print($am)
+var $box = new Box()
+print(count($box->ints) + count($box->makeBools()) + count(Box::$floats))
+`
+	prog, err := ir.LowerAndVerify(preparedForPipeline(t, source), "empty_typed_arrays", nil)
+	if err != nil {
+		t.Fatalf("LowerAndVerify failed: %v", err)
+	}
+	counts := map[string]int{}
+	for _, fn := range prog.Functions {
+		for _, blk := range fn.Blocks {
+			for _, inst := range blk.Instructions {
+				if na, ok := inst.(*ir.NewArrayInst); ok && len(na.Elements) == 0 {
+					counts[na.ElemType.String()]++
+				}
+			}
+		}
+	}
+	// $ai init + $ai reassign + Box::$ints = 3 i64; $af + Box::$floats = 2 f64; $ab + makeBools = 2 bool; $au + $am = 2 mixed.
+	if counts["i64"] != 3 || counts["f64"] != 2 || counts["bool"] != 2 || counts["mixed"] != 2 {
+		t.Fatalf("unexpected empty new_array element types: %v", counts)
+	}
+}

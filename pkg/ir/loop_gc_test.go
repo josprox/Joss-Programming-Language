@@ -81,3 +81,53 @@ func TestLoopGCDirectCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopGCArrayAccesses(t *testing.T) {
+	fn := NewFunction("arr_loop", TypeVoid)
+	arrI64 := fn.AddParam("a", ArrayType(TypeI64))
+	arrMixed := fn.AddParam("m", ArrayType(TypeMixed))
+	idxI64 := fn.AddParam("i", TypeI64)
+	idxMixed := fn.AddParam("mi", TypeMixed)
+	valI64 := fn.AddParam("v", TypeI64)
+	valMixed := fn.AddParam("mv", TypeMixed)
+
+	for _, tc := range []struct {
+		name         string
+		optLevel     int
+		inst         Instruction
+		wantPoll     bool
+		wantSlowFlag bool
+	}{
+		{"array_get_i64_exempt", 1, &ArrayGetInst{Dest: fn.NewTemp(TypeI64, "g1"), Array: arrI64, Index: idxI64}, false, false},
+		{"array_get_mixed_exempt", 1, &ArrayGetInst{Dest: fn.NewTemp(TypeMixed, "g2"), Array: arrMixed, Index: idxMixed}, false, false},
+		{"array_get_opt0_exempt", 0, &ArrayGetInst{Dest: fn.NewTemp(TypeI64, "g3"), Array: arrI64, Index: idxI64}, false, false},
+		{"array_set_i64_opt1_defers_to_slow_path", 1, &ArraySetInst{Array: arrI64, Index: idxI64, Val: valI64}, false, true},
+		{"array_set_i64_opt0_keeps_poll", 0, &ArraySetInst{Array: arrI64, Index: idxI64, Val: valI64}, true, false},
+		{"array_set_mixed_array_keeps_poll", 1, &ArraySetInst{Array: arrMixed, Index: idxI64, Val: valI64}, true, false},
+		{"array_set_mixed_index_keeps_poll", 1, &ArraySetInst{Array: arrI64, Index: idxMixed, Val: valI64}, true, false},
+		{"array_set_mixed_val_keeps_poll", 1, &ArraySetInst{Array: arrI64, Index: idxI64, Val: valMixed}, true, false},
+		{"new_array_keeps_poll", 1, &NewArrayInst{Dest: fn.NewTemp(ArrayType(TypeI64), "na"), ElemType: TypeI64}, true, false},
+		{"map_set_keeps_poll", 1, &MapSetInst{Map: arrMixed, Key: idxMixed, Val: valMixed}, true, false},
+		{"new_object_keeps_poll", 1, &NewObjectInst{Dest: fn.NewTemp(PtrType(StructType("Foo", nil)), "o"), ClassName: "Foo"}, true, false},
+		{"array_push_builtin_keeps_poll", 1, &CallBuiltinInst{BuiltinID: "array_push", Args: []Value{arrI64, valI64}}, true, false},
+		{"string_concat_keeps_poll", 1, &BinaryInst{Dest: fn.NewTemp(TypeString, "s"), Op: OpAdd, Left: NewConstString("a"), Right: NewConstString("b")}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := NewFunction("test", TypeVoid)
+			header := f.NewBlock("cond")
+			body := f.NewBlock("body")
+			exit := f.NewBlock("exit")
+			body.AddInstruction(tc.inst)
+			l := Lowerer{currentFn: f, prog: NewProgram("test"), hasLoopGC: true, currentUnitPath: "main.joss", OptLevel: tc.optLevel}
+			l.recordLoopGC(header, exit, 0)
+			l.insertLoopGCPolls()
+			gotPoll := len(header.Instructions) != 0
+			if gotPoll != tc.wantPoll {
+				t.Fatalf("poll = %v, want %v", gotPoll, tc.wantPoll)
+			}
+			if l.needsSlowArrayGCPoll != tc.wantSlowFlag {
+				t.Fatalf("needsSlowArrayGCPoll = %v, want %v", l.needsSlowArrayGCPoll, tc.wantSlowFlag)
+			}
+		})
+	}
+}

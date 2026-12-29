@@ -439,7 +439,7 @@ func (g *verificationGraph) verifyFieldOrigin(nodes []*verificationNode, n *veri
 }
 
 func validPointerOriginType(t Type) bool {
-	if t.Kind == TypeKindPtr || t.IsInteger() {
+	if t.Kind == TypeKindPtr || t.Kind == TypeKindArray || t.IsInteger() {
 		return true
 	}
 	switch t.Kind {
