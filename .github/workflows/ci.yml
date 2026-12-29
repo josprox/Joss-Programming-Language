@@ -2,7 +2,11 @@ name: Joss CI
 
 on:
   push:
+    paths-ignore:
+      - 'vscode-joss/**'
   pull_request:
+    paths-ignore:
+      - 'vscode-joss/**'
   workflow_dispatch:
 
 permissions:

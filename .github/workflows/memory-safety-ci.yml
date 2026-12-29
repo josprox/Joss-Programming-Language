@@ -3,8 +3,12 @@ name: Memory Safety & Sanitizers CI
 on:
   push:
     branches: [ main, native-full ]
+    paths-ignore:
+      - 'vscode-joss/**'
   pull_request:
     branches: [ main, native-full ]
+    paths-ignore:
+      - 'vscode-joss/**'
   schedule:
     # Weekly soak & sanitizer verification (Mondays at 04:00 UTC)
     - cron: '0 4 * * 1'
