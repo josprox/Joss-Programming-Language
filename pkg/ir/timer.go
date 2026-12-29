@@ -127,9 +127,10 @@ func LinkWorkerTimer(prog *Program, osName, arch string) (*Program, error) {
 		return nil, fmt.Errorf("unknown worker timer target %s/%s", osName, arch)
 	}
 	platform := workerContextPlatform(osName)
-	clock, event := platform, posixEventSource
+	event := channelEventSource(osName)
+	clock := platform
 	if osName == "windows" {
-		clock, event = windowsEventSource, windowsEventSource
+		clock = windowsEventSource
 	}
 	entries := []runtimeEntry{
 		{"__joss_timer_service", workerTimerSource, TypeI64, []Type{TypeI64}},

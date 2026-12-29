@@ -157,7 +157,8 @@ func isSyntheticRuntimeHelper(fn *Function) bool {
 		strings.HasPrefix(name, "__joss_sched_") ||
 		strings.HasPrefix(name, "__joss_worker_") ||
 		strings.HasPrefix(name, "__joss_utf8_") ||
-		strings.HasPrefix(name, "fn___joss_utf8_") {
+		strings.HasPrefix(name, "fn___joss_utf8_") ||
+		strings.HasPrefix(name, "fn_Mutex_") {
 		return true
 	}
 	// Skip Auto-DP runtime cache helpers while still profiling the transformed
@@ -281,9 +282,55 @@ func injectFlushBeforeReturns(fn *Function) {
 	visit(fn.Blocks)
 }
 
+func profilerRuntimeClosure(prog *Program) map[string]bool {
+	skip := make(map[string]bool)
+	if prog == nil {
+		return skip
+	}
+	queue := make([]string, 0, len(profilerRuntimeSymbols))
+	enqueue := func(name string) {
+		if name == "" || skip[name] {
+			return
+		}
+		skip[name] = true
+		queue = append(queue, name)
+	}
+	for _, sym := range profilerRuntimeSymbols {
+		enqueue(sym)
+	}
+	var walkBlocks func([]*BasicBlock)
+	walkBlocks = func(blocks []*BasicBlock) {
+		for _, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			for _, inst := range blk.Instructions {
+				switch v := inst.(type) {
+				case *CallInst:
+					enqueue(v.Callee)
+				case *TryCatchInst:
+					walkBlocks(v.TryBlocks)
+					walkBlocks(v.CatchBlocks)
+				}
+			}
+		}
+	}
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		fn := prog.Functions[name]
+		if fn == nil {
+			continue
+		}
+		walkBlocks(fn.Blocks)
+	}
+	return skip
+}
+
 // InstrumentProfiler injects opt-in profiling hooks (__joss_prof_*) into verified,
 // optimized IR using only compile-time literal site metadata. It skips profiler
-// runtime functions, clock helpers, and synthetic runtime init helpers to avoid recursion.
+// runtime functions, their transitive call closure, clock helpers, and synthetic
+// runtime init helpers to avoid recursion and self-deadlock.
 func InstrumentProfiler(prog *Program) error {
 	if prog == nil || len(prog.Functions) == 0 {
 		return nil
@@ -292,6 +339,8 @@ func InstrumentProfiler(prog *Program) error {
 		return nil
 	}
 
+	runtimeSkip := profilerRuntimeClosure(prog)
+
 	// Deterministic function ordering with main placed first (site 0) when present.
 	names := make([]string, 0, len(prog.Functions))
 	for name := range prog.Functions {
@@ -299,7 +348,7 @@ func InstrumentProfiler(prog *Program) error {
 	}
 	sort.Strings(names)
 	ordered := make([]*Function, 0, len(names))
-	if mainFn := prog.Functions["main"]; mainFn != nil && !shouldSkipProfilerFunc(mainFn) {
+	if mainFn := prog.Functions["main"]; mainFn != nil && !runtimeSkip[mainFn.Name] && !shouldSkipProfilerFunc(mainFn) {
 		ordered = append(ordered, mainFn)
 	}
 	for _, name := range names {
@@ -307,7 +356,7 @@ func InstrumentProfiler(prog *Program) error {
 			continue
 		}
 		fn := prog.Functions[name]
-		if !shouldSkipProfilerFunc(fn) {
+		if !runtimeSkip[name] && !shouldSkipProfilerFunc(fn) {
 			ordered = append(ordered, fn)
 		}
 	}
@@ -379,7 +428,7 @@ func InstrumentProfiler(prog *Program) error {
 					}
 
 					orig := blk.OriginOf(inst)
-					if orig != nil && orig.InlinedFrom != "" && !shouldSkipProfilerOrigin(orig) {
+					if orig != nil && orig.InlinedFrom != "" && !runtimeSkip[orig.FuncName] && !shouldSkipProfilerOrigin(orig) {
 						if activeOrigin == nil || !sameInlinedOrigin(activeOrigin, orig) {
 							closeSpan()
 							key := inlineSiteKey{

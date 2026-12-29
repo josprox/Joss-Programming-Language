@@ -191,6 +191,7 @@ public class JossAESGCM {
             throw "AES-GCM block counter exhausted"
         }
         array<int> $counter = self::counter($nonce)
+        array<int> $stream = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         array<int> $output = []
         int $offset = 0
         while ($offset < count($input)) {
@@ -200,7 +201,7 @@ public class JossAESGCM {
                 $i--
             }
             $counter[$i] = $counter[$i] + 1
-            array<int> $stream = $this->aes->encrypt($counter)
+            $this->aes->encryptInto($counter, $stream)
             $i = 0
             while ($i < 16 && $offset < count($input)) {
                 int $byte = $input[$offset]

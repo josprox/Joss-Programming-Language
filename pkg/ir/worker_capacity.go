@@ -84,17 +84,21 @@ func newCapacityLibrary(osName, arch string) func() (*analyzer.PreparedProgram, 
 		paths[schedulerEventsSource] = true
 		paths["<std/system/events.joss>"] = true
 		paths[workerContextPlatform(osName)] = true
+		paths[channelEventSource(osName)] = true
 		if osName == "windows" {
 			paths["<std/sys/win32.joss>"] = true
-			paths[windowsEventSource] = true
 		} else {
-			paths[posixEventSource] = true
 			paths[posixClockSource] = true
 		}
 		env := analyzer.NewEnvironment()
 		env.Builtins["intval"] = analyzer.Callable{Name: "intval", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 		env.Builtins["floatval"] = analyzer.Callable{Name: "floatval", ReturnType: typesystem.Type{Kind: typesystem.Float}, Variadic: true}
 		env.Builtins["__joss_bit_and"] = analyzer.Callable{Name: "__joss_bit_and", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
+		env.Builtins["__joss_alloc_leaf_bytes"] = analyzer.Callable{Name: "__joss_alloc_leaf_bytes", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
+		env.Builtins["__joss_mem_write_word"] = analyzer.Callable{Name: "__joss_mem_write_word", ReturnType: typesystem.Type{Kind: typesystem.Void}, Variadic: true}
+		env.Builtins["__joss_mem_read_word"] = analyzer.Callable{Name: "__joss_mem_read_word", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
+		env.Builtins["joss_abi_arm64"] = analyzer.Callable{Name: "joss_abi_arm64", ReturnType: typesystem.Type{Kind: typesystem.Bool}}
+		env.Builtins["__joss_syscall"] = analyzer.Callable{Name: "__joss_syscall", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 		if osName == "linux" {
 			paths["<std/sys/worker_capacity.linux-"+arch+".joss>"] = true
 			env.Builtins["__joss_syscall"] = analyzer.Callable{Name: "__joss_syscall", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}

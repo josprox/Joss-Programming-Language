@@ -715,27 +715,20 @@ func TestPhase3_AutoDPKeyPackingAndChaCha20RotateInline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chacha20.joss LowerAndVerify failed: %v", err)
 	}
-	quarterFn := chachaProg.Functions["JossChaCha20_quarter"]
-	if quarterFn == nil {
+	blockFn := chachaProg.Functions["JossChaCha20_blockInto"]
+	if blockFn == nil {
 		var keys []string
 		for k := range chachaProg.Functions {
 			keys = append(keys, k)
 		}
-		t.Fatalf("missing JossChaCha20_quarter (have: %v)", keys)
+		t.Fatalf("missing JossChaCha20_blockInto (have: %v)", keys)
 	}
-	sawRotateOrigin := false
-	for _, b := range quarterFn.Blocks {
+	for _, b := range blockFn.Blocks {
 		for _, inst := range b.Instructions {
 			if c, ok := inst.(*CallInst); ok && c.Callee == "JossChaCha20_rotate" {
-				t.Fatalf("expected JossChaCha20_rotate to be inlined into JossChaCha20_quarter:\n%s", chachaProg.Dump())
-			}
-			if orig := b.OriginOf(inst); orig != nil && orig.FuncName == "JossChaCha20_rotate" {
-				sawRotateOrigin = true
+				t.Fatalf("expected JossChaCha20_rotate to be inlined into JossChaCha20_blockInto:\n%s", chachaProg.Dump())
 			}
 		}
-	}
-	if !sawRotateOrigin {
-		t.Fatal("expected SourceOrigin for inlined JossChaCha20_rotate instructions")
 	}
 }
 

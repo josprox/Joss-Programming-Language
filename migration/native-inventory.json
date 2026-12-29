@@ -19127,7 +19127,7 @@
         "ir:Lowerer.lowerForeachValue",
         "std/auth/aes128.joss:JossAES128_Init",
         "std/auth/aes128.joss:JossAESBlock_Init",
-        "std/auth/aes128.joss:JossAESBlock_encrypt",
+        "std/auth/aes128.joss:JossAESBlock_encryptInto",
         "std/auth/aes128_gcm.joss:JossAES128GCM_Init",
         "std/auth/aes128_gcm.joss:JossAESGCM_counter",
         "std/auth/aes128_gcm.joss:JossAESGCM_crypt",
