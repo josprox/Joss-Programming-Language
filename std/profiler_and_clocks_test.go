@@ -97,10 +97,13 @@ func TestPhase1A_ZeroAllocClocksAndServerGatingContract(t *testing.T) {
 	if strings.Contains(cpuWin, "JossOS::freeRaw(") {
 		t.Errorf("std/sys/cpu.windows.joss must reuse its scratch buffer instead of freeing per call")
 	}
-	for _, required := range []string{"GetThreadTimes", "QueryPerformanceCounter", "QueryPerformanceFrequency", "__joss_clock_monotonic_ns(): int", "__joss_clock_thread_cpu_ns(): int", "defer fn_Mutex_unlock("} {
+	for _, required := range []string{"GetThreadTimes", "QueryPerformanceCounter", "QueryPerformanceFrequency", "__joss_clock_monotonic_ns(): int", "__joss_clock_thread_cpu_ns(): int", "__joss_worker_context_get("} {
 		if !strings.Contains(cpuWinNorm, required) {
 			t.Errorf("std/sys/cpu.windows.joss missing %q", required)
 		}
+	}
+	if strings.Contains(cpuWin, "fn_Mutex_lock(") {
+		t.Errorf("std/sys/cpu.windows.joss must stay lock-free via per-thread TLS scratch")
 	}
 
 	posixClock := read("date", "posix_clock.joss")
