@@ -42,6 +42,8 @@ public class TLSFallbackTrace {
 public class ProbeX509Store {
     public func Init(): void {}
     public static func defaultStore(): ProbeX509Store { return new ProbeX509Store() }
+    public static func isTLS12Preferred(string $key): bool { return false }
+    public static func markTLS12Preferred(string $key): void {}
 }
 public class ProbeTLS13Connection {
     public func Init(mixed $sock, string $host, mixed $ignored, ProbeX509Store $store): void {

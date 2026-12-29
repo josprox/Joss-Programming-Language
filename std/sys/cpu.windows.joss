@@ -4,28 +4,34 @@ private func GetThreadTimes(int $thread, int $created, int $exited, int $kernel,
 }
 
 private class JossWinClockScratch {
-    private static int $lock = 0
-    private static int $buf = 0
+    private static int $tlsKey = 0
 
-    public static func lock(): int {
-        (JossWinClockScratch::$lock == 0) ? {
-            JossWinClockScratch::$lock = fn_Mutex_new()
-        }
-        return JossWinClockScratch::$lock
-    }
-
-    public static func buffer() : int {
-        (JossWinClockScratch::$buf == 0) ? {
-            JossWinClockScratch::$buf = JossOS::allocRaw(48)
-            (JossWinClockScratch::$buf != 0) ? {
-                __joss_mem_write_word(JossWinClockScratch::$buf + 40, 0)
+    public static func threadBuffer(): int {
+        int $key = JossWinClockScratch::$tlsKey
+        ($key == 0) ? {
+            $key = __joss_worker_key_new()
+            guard ($key > 0) : {
+                return 0
             }
+            JossWinClockScratch::$tlsKey = $key
         }
-        return JossWinClockScratch::$buf
+        int $buf = __joss_worker_context_get($key)
+        ($buf != 0) ? {
+            return $buf
+        }
+        $buf = JossOS::allocRaw(48)
+        guard ($buf != 0) : {
+            return 0
+        }
+        __joss_mem_write_word($buf + 40, 0)
+        guard (__joss_worker_context_set($key, $buf)) : {
+            return 0
+        }
+        return $buf
     }
 }
 
-private func __joss_win_clock_query(int $kind, int $buf) : int {
+private func __joss_win_clock_query(int $kind, int $buf): int {
     int $ok = 0
     unsafe {
         ($kind == 0) ? {
@@ -46,10 +52,7 @@ private func __joss_win_clock_query(int $kind, int $buf) : int {
 }
 
 public func __joss_cpu_micros() : int {
-    int $lock = JossWinClockScratch::lock()
-    fn_Mutex_lock($lock)
-    defer fn_Mutex_unlock($lock)
-    int $buf = JossWinClockScratch::buffer()
+    int $buf = JossWinClockScratch::threadBuffer()
     guard ($buf != 0) : {
         return - 1
     }
@@ -61,10 +64,7 @@ public func __joss_cpu_micros() : int {
 }
 
 public func __joss_clock_monotonic_ns() : int {
-    int $lock = JossWinClockScratch::lock()
-    fn_Mutex_lock($lock)
-    defer fn_Mutex_unlock($lock)
-    int $buf = JossWinClockScratch::buffer()
+    int $buf = JossWinClockScratch::threadBuffer()
     guard ($buf != 0 && __joss_win_clock_query(2, $buf) != 0) : {
         return - 1
     }
@@ -73,19 +73,19 @@ public func __joss_clock_monotonic_ns() : int {
     guard ($freq > 0) : {
         return - 1
     }
+    int $ns = 0
     ($freq > 9000000000) ? {
-        return intval(floatval($ticks) * 1000000000.0 / floatval($freq))
+        $ns = intval(floatval($ticks) * 1000000000.0 / floatval($freq))
+    } : {
+        int $seconds = intval($ticks / $freq)
+        int $remainder = $ticks - $seconds * $freq
+        $ns = $seconds * 1000000000 + intval(($remainder * 1000000000) / $freq)
     }
-    int $seconds = intval($ticks / $freq)
-    int $remainder = $ticks - $seconds * $freq
-    return $seconds * 1000000000 + intval(($remainder * 1000000000) / $freq)
+    return $ns
 }
 
-public func __joss_clock_thread_cpu_ns() : int {
-    int $lock = JossWinClockScratch::lock()
-    fn_Mutex_lock($lock)
-    defer fn_Mutex_unlock($lock)
-    int $buf = JossWinClockScratch::buffer()
+public func __joss_clock_thread_cpu_ns(): int {
+    int $buf = JossWinClockScratch::threadBuffer()
     guard ($buf != 0 && __joss_win_clock_query(1, $buf) != 0) : {
         return - 1
     }
