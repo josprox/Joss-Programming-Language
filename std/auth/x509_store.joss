@@ -1,6 +1,8 @@
 // Multi-certificate PEM trust store for X.509 RSA/ECDSA P-256 anchors.
 public class JossX509Store {
     private static int $cacheLock = 0
+    private static int $tls12CacheLock = 0
+    private static array<string> $tls12PreferredHosts = []
     private static string $cachedKey = ""
     private static JossX509Store|null $cachedStore = null
     private array<JossX509RSA> $anchors
@@ -14,6 +16,51 @@ public class JossX509Store {
             JossX509Store::$cacheLock = fn_Mutex_new()
         }
         return JossX509Store::$cacheLock
+    }
+
+    private static func tls12CacheMutex() : int {
+        (JossX509Store::$tls12CacheLock == 0) ? {
+            JossX509Store::$tls12CacheLock = fn_Mutex_new()
+        }
+        return JossX509Store::$tls12CacheLock
+    }
+
+    public static func isTLS12Preferred(string $key) : bool {
+        int $lock = self::tls12CacheMutex()
+        fn_Mutex_lock($lock)
+        defer {
+            fn_Mutex_unlock($lock)
+        }
+        int $n = count(JossX509Store::$tls12PreferredHosts)
+        int $i = 0
+        while ($i < $n) {
+            (JossX509Store::$tls12PreferredHosts[$i] == $key) ? {
+                return true
+            }
+            $i = $i + 1
+        }
+        return false
+    }
+
+    public static func markTLS12Preferred(string $key) : void {
+        int $lock = self::tls12CacheMutex()
+        fn_Mutex_lock($lock)
+        defer {
+            fn_Mutex_unlock($lock)
+        }
+        bool $prevArena = joss_req_arena_pause()
+        defer {
+            joss_req_arena_resume($prevArena)
+        }
+        int $n = count(JossX509Store::$tls12PreferredHosts)
+        int $i = 0
+        while ($i < $n) {
+            (JossX509Store::$tls12PreferredHosts[$i] == $key) ? {
+                return
+            }
+            $i = $i + 1
+        }
+        JossX509Store::$tls12PreferredHosts[] = substr($key, 0, strlen($key))
     }
 
     public static func defaultStore() : JossX509Store {

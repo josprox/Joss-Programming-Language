@@ -1,0 +1,80 @@
+extern "C" library "" {
+public func joss_process_run(int $command): int
+}
+
+// The shell receives the unmodified command as argv[2] after -c.
+public func __joss_process_command(string $command): string {
+    return $command
+}
+
+public func __joss_process_environment(string $key): string {
+    int $size = __joss_view_size($key)
+    guard ($size > 0) : {
+        return ""
+    }
+    int $name = __joss_view_base($key)
+    // Reject embedded separators before looking up any prefix of the requested key.
+    int $i = 0
+    while ($i < $size) {
+        int $c = joss_raw_byte($name + $i)
+        ($c == 0 || $c == 61) ? {
+            return ""
+        }
+        $i++
+    }
+    // openat(AT_FDCWD, "/proc/self/environ", O_RDONLY | O_CLOEXEC, 0)
+    int $openSys = joss_abi_arm64() ? 56 : 257
+    int $readSys = joss_abi_arm64() ? 63 : 0
+    int $closeSys = joss_abi_arm64() ? 57 : 3
+    int $fd = __joss_syscall($openSys, - 100, "/proc/self/environ", 524288, 0)
+    guard ($fd >= 0) : {
+        return ""
+    }
+    int $cap = 65536
+    int $buf = __joss_alloc_leaf_bytes($cap)
+    guard ($buf != 0) : {
+        __joss_syscall($closeSys, $fd)
+        return ""
+    }
+    int $total = 0
+    while ($total < $cap) {
+        int $n = __joss_syscall($readSys, $fd, $buf + $total, $cap - $total)
+        ($n == - 4) ? {
+            continue
+        }
+        ($n <= 0) ? {
+            break
+        }
+        $total = $total + $n
+    }
+    __joss_syscall($closeSys, $fd)
+    guard ($total > 0) : {
+        return ""
+    }
+    int $pos = 0
+    while ($pos < $total) {
+        int $end = $pos
+        while ($end < $total && joss_raw_byte($buf + $end) != 0) {
+            $end++
+        }
+        int $entryLen = $end - $pos
+        ($entryLen > $size && joss_raw_byte($buf + $pos + $size) == 61) ? {
+            bool $match = true
+            int $j = 0
+            while ($j < $size) {
+                (joss_raw_byte($buf + $pos + $j) != joss_raw_byte($name + $j)) ? {
+                    $match = false
+                    break
+                }
+                $j++
+            }
+            ($match) ? {
+                int $valStart = $pos + $size + 1
+                int $valLen = $end - $valStart
+                return __joss_view_snapshot($buf + $valStart, $valLen)
+            }
+        }
+        $pos = $end + 1
+    }
+    return ""
+}

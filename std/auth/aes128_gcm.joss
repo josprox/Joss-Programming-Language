@@ -154,7 +154,7 @@ public class JossAESGCM {
         return $block
     }
 
-    private func hash(array<int> $previous, array<int> $bytes): array<int> {
+    private func hash(array<int> $previous, array<int> $bytes) : array<int> {
         int $offset = 0
         while ($offset < count($bytes)) {
             int $i = 0

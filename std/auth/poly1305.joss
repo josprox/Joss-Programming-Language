@@ -57,7 +57,7 @@ public class JossPoly1305 {
         $accumulator[4] = $a4
     }
 
-    private static func finish(array<int> $accumulator, array<int> $key) : array<int> {
+    private static func finish(array<int> $accumulator, array<int> $key): array<int> {
         array<int> $reduced = [0, 0, 0, 0, 0]
         int $carry = 0
         int $index = 0

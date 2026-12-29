@@ -43,6 +43,15 @@ public class JossPureTLSSession {
 
     public static func dial(string $host, int $port, JossX509Store? $store = null): JossPureTLSSession {
         JossX509Store $trust = ($store != null) ? $store : JossX509Store::defaultStore()
+        string $cacheKey = strtolower($host) . ":" . strval($port)
+        (JossX509Store::isTLS12Preferred($cacheKey)) ? {
+            var $sock = Socket::tcp($host, strval($port))
+            guard ($sock != null) : {
+                throw "connect failed for " . $host . ":" . strval($port)
+            }
+            JossTLS12Connection $conn12 = new JossTLS12Connection($sock, $host, null, false, $trust)
+            return new JossPureTLSSession($sock, null, $conn12)
+        }
         var $sock1 = Socket::tcp($host, strval($port))
         guard ($sock1 != null) : {
             throw "connect failed for " . $host . ":" . strval($port)
@@ -64,6 +73,7 @@ public class JossPureTLSSession {
             throw "connect failed for " . $host . ":" . strval($port)
         }
         JossTLS12Connection $conn12 = new JossTLS12Connection($sock2, $host, null, false, $trust)
+        JossX509Store::markTLS12Preferred($cacheKey)
         return new JossPureTLSSession($sock2, null, $conn12)
     }
 

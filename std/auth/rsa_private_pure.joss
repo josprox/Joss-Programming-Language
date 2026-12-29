@@ -398,7 +398,7 @@ private func __joss_bi_mont_inv30(int $n0) : int {
     return __joss_bit_and(1073741824 - $inv, 1073741823)
 }
 
-private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k, array<int> $t, array<int> $out) : void {
+private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k, array<int> $t, array<int> $out): void {
     // Montgomery CIOS multiplication in base 2^30 (zero divisions, zero heap allocations).
     // $t must have length >= $k + 2; $out must have length >= $k and not alias $a, $b, or $mod.
     int $z = 0
@@ -473,7 +473,7 @@ private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $m
     }
 }
 
-private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k): array<int> {
+private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k) : array<int> {
     array<int> $t = []
     int $z = 0
     while ($z < $k + 2) {
@@ -570,20 +570,20 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
     __joss_bi_mont_mul_into($baseMod, $rr, $modPad, $m0, $k, $t, $bMont)
 
     // Fixed-window (w=4) precomputation table: table[i] = b^i in Montgomery form for i = 0..15.
-    array<array<int>> $table = []
-    array<int> $t0 = []
+    array<array<int >> $table = []
+    array<int>$t0 = []
     $p = 0
-    while ($p < $k) {
+    while ($p<$k) {
         $t0[] = $result[$p]
         $p++
     }
     $table[] = $t0
     $table[] = $bMont
     int $wIdx = 2
-    while ($wIdx < 16) {
-        array<int> $entry = []
+    while ($wIdx<16) {
+        array<int>$entry = []
         $p = 0
-        while ($p < $k) {
+        while ($p<$k) {
             $entry[] = 0
             $p++
         }
@@ -602,9 +602,9 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
             int $win = __joss_bit_and($limb >> $shift, 15)
             ($started == 0) ? {
                 ($win != 0) ? {
-                    array<int> $tw = $table[$win]
+                    array<int>$tw = $table[$win]
                     $p = 0
-                    while ($p < $k) {
+                    while ($p<$k) {
                         $result[$p] = $tw[$p]
                         $p++
                     }
@@ -617,7 +617,7 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
                 __joss_bi_mont_mul_into($next, $next, $modPad, $m0, $k, $t, $result)
                 ($win != 0) ? {
                     __joss_bi_mont_mul_into($result, $table[$win], $modPad, $m0, $k, $t, $next)
-                    array<int> $tmp = $result
+                    array<int>$tmp = $result
                     $result = $next
                     $next = $tmp
                 }
@@ -633,9 +633,9 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
 
 // Builds EMSA-PKCS1-v1_5 padded message for SHA-256 (RFC 8017 section 9.2).
 // Format: 00 01 FF...FF 00 || DigestInfo(SHA-256) || H(data)
-private func __joss_rsa_emsa_pkcs1_sha256(array<int> $digest, int $k) : array<int> {
+private func __joss_rsa_emsa_pkcs1_sha256(array<int>$digest, int $k) : array<int> {
     // DER DigestInfo prefix for SHA-256 (19 bytes)
-    array<int> $prefix = [
+    array<int>$prefix = [
     48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32
     ]
     int $tLen = count($prefix) + count($digest)
@@ -643,20 +643,20 @@ private func __joss_rsa_emsa_pkcs1_sha256(array<int> $digest, int $k) : array<in
         return[]
     }
     int $psLen = $k - $tLen - 3
-    array<int> $em = [0, 1]
+    array<int>$em = [0, 1]
     int $i = 0
-    while ($i < $psLen) {
+    while ($i<$psLen) {
         $em[] = 255
         $i++
     }
     $em[] = 0
     int $j = 0
-    while ($j < count($prefix)) {
+    while ($j<count($prefix)) {
         $em[] = $prefix[$j]
         $j++
     }
     int $m = 0
-    while ($m < count($digest)) {
+    while ($m<count($digest)) {
         $em[] = __joss_bit_and($digest[$m], 255)
         $m++
     }
@@ -666,11 +666,11 @@ private func __joss_rsa_emsa_pkcs1_sha256(array<int> $digest, int $k) : array<in
 // Signs data with RSA-SHA256 PKCS#1 v1.5 using a PEM private key (PKCS#1 or PKCS#8).
 // Returns standard Base64 signature or "" on invalid key/input.
 public func __joss_rsa_sign_sha256_pure(string $data, string $pemKey) : string {
-    guard (strlen($pemKey) > 0) : {
+    guard (strlen($pemKey)>0) : {
         return ""
     }
 
-    array<int> $der = __joss_rsa_pem_decode(
+    array<int>$der = __joss_rsa_pem_decode(
     $pemKey,
     "-----BEGIN RSA PRIVATE KEY-----",
     "-----END RSA PRIVATE KEY-----"
@@ -678,12 +678,12 @@ public func __joss_rsa_sign_sha256_pure(string $data, string $pemKey) : string {
 
     // Fallback to PKCS#8 PRIVATE KEY wrapper
     (count($der) == 0) ? {
-        array<int> $p8 = __joss_rsa_pem_decode(
+        array<int>$p8 = __joss_rsa_pem_decode(
         $pemKey,
         "-----BEGIN PRIVATE KEY-----",
         "-----END PRIVATE KEY-----"
         )
-        guard (count($p8) > 0) : {
+        guard (count($p8)> 0) : {
             return ""
         }
         JossBytes $p8Bytes = __joss_rsa_to_joss_bytes($p8)
