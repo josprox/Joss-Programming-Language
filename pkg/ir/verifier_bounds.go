@@ -124,6 +124,30 @@ func evalRangeCompare(op Opcode, a, b intRange, aKnown, bKnown bool) (bool, bool
 		if a.hasMax && b.hasMin && a.max < b.min {
 			return false, true
 		}
+	case OpCmpULt:
+		if a.hasMin && a.hasMax && b.hasMin && b.hasMax && a.min == a.max && b.min == b.max {
+			return uint64(a.min) < uint64(b.min), true
+		}
+		if a.nonNegative() && b.nonNegative() {
+			if a.hasMax && b.hasMin && a.max < b.min {
+				return true, true
+			}
+			if a.hasMin && b.hasMax && a.min >= b.max {
+				return false, true
+			}
+		}
+	case OpCmpUGe:
+		if a.hasMin && a.hasMax && b.hasMin && b.hasMax && a.min == a.max && b.min == b.max {
+			return uint64(a.min) >= uint64(b.min), true
+		}
+		if a.nonNegative() && b.nonNegative() {
+			if a.hasMin && b.hasMax && a.min >= b.max {
+				return true, true
+			}
+			if a.hasMax && b.hasMin && a.max < b.min {
+				return false, true
+			}
+		}
 	case OpCmpEq:
 		if a.hasMin && a.hasMax && b.hasMin && b.hasMax && a.min == a.max && b.min == b.max && a.min == b.min {
 			return true, true
@@ -974,6 +998,10 @@ func effectiveOp(op Opcode, truth bool) Opcode {
 		return OpCmpLe
 	case OpCmpGe:
 		return OpCmpLt
+	case OpCmpULt:
+		return OpCmpUGe
+	case OpCmpUGe:
+		return OpCmpULt
 	case OpCmpEq:
 		return OpCmpNe
 	case OpCmpNe:

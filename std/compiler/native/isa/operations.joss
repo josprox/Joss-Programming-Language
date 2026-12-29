@@ -72,6 +72,8 @@ public func nativeAMD64ConditionForms(): array<NativeRegisterForm> {
     new NativeRegisterForm("amd64.SetParity32", 3, 12622351, [new NativeRegisterField(0, 0, 3, 16)]),
     new NativeRegisterForm("amd64.SetNoParity32", 3, 12622607, [new NativeRegisterField(0, 0, 3, 16)]),
     new NativeRegisterForm("amd64.SetAbove32", 3, 12621583, [new NativeRegisterField(0, 0, 3, 16)]),
+    new NativeRegisterForm("amd64.SetAboveEqual32", 3, 12620559, [new NativeRegisterField(0, 0, 3, 16)]),
+    new NativeRegisterForm("amd64.SetBelow32", 3, 12620303, [new NativeRegisterField(0, 0, 3, 16)]),
     new NativeRegisterForm("amd64.SetBelowEqual32", 3, 12621327, [new NativeRegisterField(0, 0, 3, 16)]),
     new NativeRegisterForm("amd64.SetCarry32", 3, 12620303, [new NativeRegisterField(0, 0, 3, 16)]),
     new NativeRegisterForm("amd64.SetEqual32", 3, 12620815, [new NativeRegisterField(0, 0, 3, 16)]),

@@ -429,6 +429,7 @@ func expandManagedIntArrayAccessesInFunc(fn *Function, pollSlow bool) {
 	var expandBlocks func([]*BasicBlock) []*BasicBlock
 	expandBlocks = func(blocks []*BasicBlock) []*BasicBlock {
 		var out []*BasicBlock
+		var coldBlocks []*BasicBlock
 		for _, blk := range blocks {
 			if blk == nil {
 				continue
@@ -510,11 +511,15 @@ func expandManagedIntArrayAccessesInFunc(fn *Function, pollSlow bool) {
 					continue
 				}
 				if getInst, ok := inst.(*ArrayGetInst); ok && expandGet[getInst] {
-					cur = emitFastIntArrayGet(fn, cur, getInst, addEntryAlloca(TypeI64, "arr_get_res"), pairedGetSlot[getInst])
+					var slowBlk *BasicBlock
+					cur, slowBlk = emitFastIntArrayGet(fn, cur, getInst, addEntryAlloca(TypeI64, "arr_get_res"), pairedGetSlot[getInst])
+					coldBlocks = append(coldBlocks, slowBlk)
 					continue
 				}
 				if setInst, ok := inst.(*ArraySetInst); ok && expandSet[setInst] {
-					cur = emitFastIntArraySet(fn, cur, setInst, pairedSetSlot[setInst], pollSlow)
+					var slowBlk *BasicBlock
+					cur, slowBlk = emitFastIntArraySet(fn, cur, setInst, pairedSetSlot[setInst], pollSlow)
+					coldBlocks = append(coldBlocks, slowBlk)
 					continue
 				}
 				if cur != blk {
@@ -528,7 +533,17 @@ func expandManagedIntArrayAccessesInFunc(fn *Function, pollSlow bool) {
 			out = append(out, fn.Blocks...)
 			fn.Blocks = savedBlocks
 		}
-		return out
+		if len(coldBlocks) == 0 {
+			return out
+		}
+		if len(out) > 0 && out[len(out)-1].Terminator == nil {
+			// Nested TryCatchInst regions use a nil terminator on the final block
+			// to denote implicit fallthrough to the enclosing continuation.
+			last := out[len(out)-1]
+			out = append(out[:len(out)-1], coldBlocks...)
+			return append(out, last)
+		}
+		return append(out, coldBlocks...)
 	}
 
 	fn.Blocks = expandBlocks(fn.Blocks)
@@ -542,21 +557,15 @@ func emitManagedArrayHeaderChecks(fn *Function, cur *BasicBlock, arr Value, idx 
 	arrI64 := fn.NewTemp(TypeI64, "arr_addr")
 	cur.AddInstruction(&CastInst{Dest: arrI64, Val: arr, TargetType: TypeI64})
 
-	loOK := fn.NewTemp(TypeBool, "arr_lo")
-	cur.AddInstruction(&CompareInst{Dest: loOK, Op: OpCmpGe, Left: arrI64, Right: NewConstInt(managedArrayMinAddr, TypeI64)})
-	hiOK := fn.NewTemp(TypeBool, "arr_hi")
-	cur.AddInstruction(&CompareInst{Dest: hiOK, Op: OpCmpLt, Left: arrI64, Right: NewConstInt(managedArrayMaxAddr, TypeI64)})
+	delta := fn.NewTemp(TypeI64, "arr_addr_delta")
+	cur.AddInstruction(&BinaryInst{Dest: delta, Op: OpSub, Left: arrI64, Right: NewConstInt(managedArrayMinAddr, TypeI64)})
 	addrOK := fn.NewTemp(TypeBool, "arr_addr_ok")
-	cur.AddInstruction(&BinaryInst{Dest: addrOK, Op: OpAnd, Left: loOK, Right: hiOK})
-	idxNN := fn.NewTemp(TypeBool, "arr_idx_nn")
-	cur.AddInstruction(&CompareInst{Dest: idxNN, Op: OpCmpGe, Left: idx, Right: NewConstInt(0, TypeI64)})
-	preOK := fn.NewTemp(TypeBool, "arr_pre_ok")
-	cur.AddInstruction(&BinaryInst{Dest: preOK, Op: OpAnd, Left: addrOK, Right: idxNN})
+	cur.AddInstruction(&CompareInst{Dest: addrOK, Op: OpCmpULt, Left: delta, Right: NewConstInt(managedArrayMaxAddr-managedArrayMinAddr, TypeI64)})
 
 	hdrBlk := fn.NewBlock("arr_hdr")
 	boundsBlk := fn.NewBlock("arr_bounds")
 	fastBlk := fn.NewBlock("arr_fast")
-	cur.SetTerminator(&BranchTerminator{Cond: preOK, TrueBlock: hdrBlk, FalseBlock: slowBlk})
+	cur.SetTerminator(&BranchTerminator{Cond: addrOK, TrueBlock: hdrBlk, FalseBlock: slowBlk})
 
 	tagPtr := fn.NewTemp(PtrType(TypeI64), "arr_tag_ptr")
 	hdrBlk.AddInstruction(&CastInst{Dest: tagPtr, Val: arrI64, TargetType: PtrType(TypeI64)})
@@ -572,13 +581,11 @@ func emitManagedArrayHeaderChecks(fn *Function, cur *BasicBlock, arr Value, idx 
 	boundsBlk.AddInstruction(&CastInst{Dest: lenPtr, Val: lenAddr, TargetType: PtrType(TypeI64)})
 	lenVal := fn.NewTemp(TypeI64, "arr_len")
 	boundsBlk.AddInstruction(&LoadInst{Dest: lenVal, Ptr: lenPtr})
-	lenOK := fn.NewTemp(TypeBool, "arr_len_ok")
-	boundsBlk.AddInstruction(&CompareInst{Dest: lenOK, Op: OpCmpLe, Left: lenVal, Right: NewConstInt(managedArrayMaxLen, TypeI64)})
-	idxLT := fn.NewTemp(TypeBool, "arr_idx_lt")
-	boundsBlk.AddInstruction(&CompareInst{Dest: idxLT, Op: OpCmpLt, Left: idx, Right: lenVal})
-	boundsOK := fn.NewTemp(TypeBool, "arr_bounds_ok")
-	boundsBlk.AddInstruction(&BinaryInst{Dest: boundsOK, Op: OpAnd, Left: lenOK, Right: idxLT})
-	boundsBlk.SetTerminator(&BranchTerminator{Cond: boundsOK, TrueBlock: fastBlk, FalseBlock: slowBlk})
+	// Valid managedArrayMagic headers always enforce 0 <= len <= managedArrayMaxLen,
+	// so negative idx fails unsigned comparison against lenVal as well.
+	idxOK := fn.NewTemp(TypeBool, "arr_idx_ok")
+	boundsBlk.AddInstruction(&CompareInst{Dest: idxOK, Op: OpCmpULt, Left: idx, Right: lenVal})
+	boundsBlk.SetTerminator(&BranchTerminator{Cond: idxOK, TrueBlock: fastBlk, FalseBlock: slowBlk})
 
 	dataAddr := fn.NewTemp(TypeI64, "arr_data_addr")
 	fastBlk.AddInstruction(&BinaryInst{Dest: dataAddr, Op: OpAdd, Left: arrI64, Right: NewConstInt(24, TypeI64)})
@@ -593,11 +600,9 @@ func emitManagedArrayHeaderChecks(fn *Function, cur *BasicBlock, arr Value, idx 
 	return slotAddr, fastBlk
 }
 
-func emitFastIntArrayGet(fn *Function, cur *BasicBlock, inst *ArrayGetInst, resSlot *TempValue, pairedSlot *TempValue) *BasicBlock {
-	slowBlk := fn.NewBlock("arr_get_slow")
+func emitFastIntArrayGet(fn *Function, cur *BasicBlock, inst *ArrayGetInst, resSlot *TempValue, pairedSlot *TempValue) (*BasicBlock, *BasicBlock) {
+	slowBlk := newColdBlock(fn, "arr_get_slow")
 	slotAddr, fastBlk := emitManagedArrayHeaderChecks(fn, cur, inst.Array, inst.Index, slowBlk)
-	// Keep slow/merge blocks ordered after fastBlk by appending slowBlk now.
-	moveBlockToEnd(fn, slowBlk)
 	mergeBlk := fn.NewBlock("arr_get_merge")
 
 	slotPtr := fn.NewTemp(PtrType(TypeI64), "arr_slot_ptr")
@@ -619,13 +624,13 @@ func emitFastIntArrayGet(fn *Function, cur *BasicBlock, inst *ArrayGetInst, resS
 	slowBlk.SetTerminator(&JumpTerminator{Target: mergeBlk})
 
 	mergeBlk.AddInstruction(&LoadInst{Dest: inst.Dest, Ptr: resSlot})
-	return mergeBlk
+	return mergeBlk, slowBlk
 }
 
-func emitFastIntArraySet(fn *Function, cur *BasicBlock, inst *ArraySetInst, pairedSlot *TempValue, pollSlow bool) *BasicBlock {
+func emitFastIntArraySet(fn *Function, cur *BasicBlock, inst *ArraySetInst, pairedSlot *TempValue, pollSlow bool) (*BasicBlock, *BasicBlock) {
 	if pairedSlot != nil {
+		slowBlk := newColdBlock(fn, "arr_set_slow")
 		fastBlk := fn.NewBlock("arr_set_fast")
-		slowBlk := fn.NewBlock("arr_set_slow")
 		mergeBlk := fn.NewBlock("arr_set_merge")
 
 		addr := fn.NewTemp(TypeI64, "arr_pair_loaded")
@@ -644,12 +649,11 @@ func emitFastIntArraySet(fn *Function, cur *BasicBlock, inst *ArraySetInst, pair
 		}
 		slowBlk.AddInstruction(&CallRuntimeInst{Func: "joss_arr_write_int", Args: []Value{inst.Array, inst.Index, inst.Val}})
 		slowBlk.SetTerminator(&JumpTerminator{Target: mergeBlk})
-		return mergeBlk
+		return mergeBlk, slowBlk
 	}
 
-	slowBlk := fn.NewBlock("arr_set_slow")
+	slowBlk := newColdBlock(fn, "arr_set_slow")
 	slotAddr, fastBlk := emitManagedArrayHeaderChecks(fn, cur, inst.Array, inst.Index, slowBlk)
-	moveBlockToEnd(fn, slowBlk)
 	mergeBlk := fn.NewBlock("arr_set_merge")
 
 	slotPtr := fn.NewTemp(PtrType(TypeI64), "arr_set_ptr")
@@ -662,15 +666,11 @@ func emitFastIntArraySet(fn *Function, cur *BasicBlock, inst *ArraySetInst, pair
 	}
 	slowBlk.AddInstruction(&CallRuntimeInst{Func: "joss_arr_write_int", Args: []Value{inst.Array, inst.Index, inst.Val}})
 	slowBlk.SetTerminator(&JumpTerminator{Target: mergeBlk})
-	return mergeBlk
+	return mergeBlk, slowBlk
 }
 
-func moveBlockToEnd(fn *Function, target *BasicBlock) {
-	for idx, b := range fn.Blocks {
-		if b == target {
-			copy(fn.Blocks[idx:], fn.Blocks[idx+1:])
-			fn.Blocks[len(fn.Blocks)-1] = target
-			return
-		}
-	}
+func newColdBlock(fn *Function, prefix string) *BasicBlock {
+	id := fn.NextBlockID
+	fn.NextBlockID++
+	return NewBasicBlock(id, fmt.Sprintf("%s%d", prefix, id))
 }

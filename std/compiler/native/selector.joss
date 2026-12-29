@@ -93,6 +93,8 @@ public string $frameLine = ""
 public NativeLinearScanAllocator $alloc = new NativeLinearScanAllocator(nativeSysVAMD64ABI("linux"))
 private map<string, int> $valVReg = {
 }
+private map<string, int> $allocaPromoted = {
+}
 private int $parameterCount = 0
 public array<int> $calleeSaveSlots = []
 public int $closureTargetSlot = 0
@@ -800,7 +802,7 @@ private func operandNumber(NativeWireOperand $op) : int {
 }
 
 private func isCmpOpcode(string $op) : bool {
-    return $op == "cmp_eq" || $op == "cmp_ne" || $op == "cmp_lt" || $op == "cmp_le" || $op == "cmp_gt" || $op == "cmp_ge"
+    return $op == "cmp_eq" || $op == "cmp_ne" || $op == "cmp_lt" || $op == "cmp_le" || $op == "cmp_gt" || $op == "cmp_ge" || $op == "cmp_ult" || $op == "cmp_uge"
 }
 
 private func cmpOpcodeCond(string $op) : int {
@@ -818,6 +820,12 @@ private func cmpOpcodeCond(string $op) : int {
     }
     ($op == "cmp_ge") ? {
         return 5
+    }
+    ($op == "cmp_ult") ? {
+        return 6
+    }
+    ($op == "cmp_uge") ? {
+        return 7
     }
     return 0
 }
@@ -837,6 +845,12 @@ private func invertCond(int $cond) : int {
     }
     ($cond == 4) ? {
         return 3
+    }
+    ($cond == 6) ? {
+        return 7
+    }
+    ($cond == 7) ? {
+        return 6
     }
     return 2
 }
@@ -911,6 +925,30 @@ private func extendBounds(int $id, int $pos, array<int> $startPos, array<int> $e
     }
     ($pos > $endPos [$id]) ? {
         $endPos [$id] = $pos
+    }
+}
+
+private func isPromotedAlloca(string $name) : bool {
+    return isset($this->allocaPromoted [$name]) && $this->allocaPromoted [$name] == 1 && isset($this->valVReg [$name]) && $this->valVReg [$name] > 0
+}
+
+private func demoteAlloca(string $name) : void {
+    ($this->isPromotedAlloca($name)) ? {
+        $this->allocaPromoted [$name] = 0
+        int $slot = $this->alloc->allocSlot()
+        $this->valVReg [$name] = - $slot
+    }
+}
+
+private func addLoopWeight(array<int> $useCount, int $vid, int $loopBonus) : void {
+    ($loopBonus > 0) ? {
+        int $cur = $useCount [$vid]
+        int $cap = 1000000000
+        ($cur >= $cap - $loopBonus) ? {
+            $useCount [$vid] = $cap
+        } : {
+            $useCount [$vid] = $cur + $loopBonus
+        }
     }
 }
 
@@ -1029,6 +1067,8 @@ private func emitParamMoves(array<NativeMachineInstruction> $out, NativeWireFunc
 private func selectFunction(NativeWireFunction $fn) : NativeMachineFunction {
     $this->valVReg = {
 }
+$this->allocaPromoted = {
+}
 $this->parameterCount = count($fn->paramNames)
 $this->calleeSaveSlots = []
 $this->calleeSavedOrder = []
@@ -1062,6 +1102,11 @@ bool $hasWait = false
 bool $forwardsTimer = false
 bool $workerCalls = isset($this->definedFuncs ["__joss_sched_submit"])
 bool $hasTrace = isset($this->definedFuncs ["__joss_trace_push"])
+array<string> $allocaNames = []
+map<string, bool> $allocaSeen = {
+}
+map<string, bool> $allocaBlocked = {
+}
 
 int $bIdx = 0
 while ($bIdx < $numBlocks) {
@@ -1082,6 +1127,9 @@ while ($bIdx < $numBlocks) {
         }
         (!$hasWait && $workerCalls && $inst->opcode == "call" && $this->isWaitCall($fn->name, $inst->callee)) ? {
             $hasWait = true
+            foreach ($allocaNames as $aName) {
+                $this->demoteAlloca($aName)
+            }
         }
         ($workerCalls && (($inst->opcode == "extern_call" && $inst->callee == "joss_timer_wait") || ($inst->opcode == "call" && $inst->callee == "__joss_worker_delay"))) ? {
             $forwardsTimer = true
@@ -1099,15 +1147,41 @@ while ($bIdx < $numBlocks) {
             $maxCallArgs = count($inst->args) - 1
         }
         ($inst->opcode == "alloca") ? {
-            int $slot = $this->alloc->allocSlot()
-            $this->valVReg [$inst->dest] = - $slot
+            ($inst->dest != "") ? {
+                (isset($allocaSeen [$inst->dest])) ? {
+                    $allocaBlocked [$inst->dest] = true
+                    $this->demoteAlloca($inst->dest)
+                } : {
+                    $allocaSeen [$inst->dest] = true
+                    $allocaNames [] = $inst->dest
+                    (!$hasWait &&!isset($allocaBlocked [$inst->dest])) ? {
+                        int $num = $this->registerTempVReg($inst->dest, $startPos, $endPos, $useCount)
+                        ($num > 0) ? {
+                            $this->allocaPromoted [$inst->dest] = 1
+                        }
+                    } : {
+                        int $slot = $this->alloc->allocSlot()
+                        $this->valVReg [$inst->dest] = - $slot
+                    }
+                }
+            }
         } : {
             ($inst->dest != "") ? {
+                $allocaBlocked [$inst->dest] = true
+                $this->demoteAlloca($inst->dest)
                 $this->registerTempVReg($inst->dest, $startPos, $endPos, $useCount)
             }
         }
-        foreach ($inst->args as $arg) {
+        int $ai = 0
+        int $nArgs = count($inst->args)
+        while ($ai < $nArgs) {
+            NativeWireOperand $arg = $inst->args [$ai]
             ($arg->kind == 5) ? {
+                bool $allowedAllocaUse = ($inst->opcode == "load" && $ai == 0 && $nArgs == 1) || ($inst->opcode == "store" && $ai == 1 && $nArgs == 2)
+                (!$allowedAllocaUse) ? {
+                    $allocaBlocked [$arg->strVal] = true
+                    $this->demoteAlloca($arg->strVal)
+                }
                 int $num = $this->registerTempVReg($arg->strVal, $startPos, $endPos, $useCount)
                 ($num > 0) ? {
                     $useCount [$num - 1] = $useCount [$num - 1] + 1
@@ -1119,10 +1193,13 @@ while ($bIdx < $numBlocks) {
                     $useCount [$pNum - 1] = $useCount [$pNum - 1] + 1
                 }
             }
+            $ai++
         }
     }
     foreach ($blk->termOps as $top) {
         ($top->kind == 5) ? {
+            $allocaBlocked [$top->strVal] = true
+            $this->demoteAlloca($top->strVal)
             int $num = $this->registerTempVReg($top->strVal, $startPos, $endPos, $useCount)
             ($num > 0) ? {
                 $useCount [$num - 1] = $useCount [$num - 1] + 1
@@ -1193,17 +1270,44 @@ array<int> $liveOut = []
     $callPositions [] = 1
 }
 
+array<int> $depthDelta = []
+int $di = 0
+while ($di <= $numBlocks) {
+    $depthDelta [] = 0
+    $di++
+}
+$bIdx = 0
+while ($bIdx < $numBlocks) {
+    int $le = $loopEnd [$bIdx]
+    ($le >= $bIdx) ? {
+        $depthDelta [$bIdx] = $depthDelta [$bIdx] + 1
+        $depthDelta [$le + 1] = $depthDelta [$le + 1] - 1
+    }
+    $bIdx++
+}
+
+map<string, bool> $singleDef = {
+}
+map<string, bool> $singleReadBeforeDef = {
+}
 int $pos = $hasErrorSlot ? 2 : 1
-int $lastLoopBlock = - 1
+int $loopDepth = 0
 $bIdx = 0
 while ($bIdx < $numBlocks) {
     NativeWireBlock $blk = $fn->blocks [$bIdx]
-    ($loopEnd [$bIdx] > $lastLoopBlock) ? {
-        $lastLoopBlock = $loopEnd [$bIdx]
+    $loopDepth = $loopDepth + $depthDelta [$bIdx]
+    // Fusion above consumed exact use counts. Weight loop uses by nesting depth.
+    int $loopWeight = 1
+    ($loopDepth == 1) ? {
+        $loopWeight = 8
     }
-    // Fusion above consumed exact use counts. Each loop use now costs
-    // four ordinary uses, regardless of nesting or predicted trip count.
-    bool $inLoop = $bIdx <= $lastLoopBlock
+    : ($loopDepth == 2) ? {
+        $loopWeight = 64
+    }
+    : ($loopDepth >= 3) ? {
+        $loopWeight = 256
+    }
+    int $loopBonus = $loopWeight - 1
     $blockStart [] = $pos
     // A live-in may first appear here in layout order, before its defining
     // block. It must span a call at instruction zero, unlike the call result.
@@ -1211,34 +1315,92 @@ while ($bIdx < $numBlocks) {
     int $bBase = $bIdx * $words
     int $nInst = count($blk->insts)
     int $limit = $fusedBlock [$bIdx] ? ($nInst - 1) : $nInst
+    bool $hasCaughtInBlock = false
     int $ii = 0
     while ($ii < $limit) {
         NativeWireInst $inst = $blk->insts [$ii]
         ($this->isCallLikeInst($inst, $workerCalls, $hasErrorSlot, $hasTrace)) ? {
             $callPositions [] = $pos
         }
-        foreach ($inst->args as $arg) {
-            ($arg->kind == 5 || $arg->kind == 6) ? {
-                int $num = $this->operandNumber($arg)
+        (($inst->opcode == "throw" || $inst->opcode == "check_exc") && $inst->callee != "") ? {
+            $hasCaughtInBlock = true
+        }
+        bool $promotedStore = ($inst->opcode == "store" && count($inst->args) == 2 && $inst->args [1]->kind == 5 && $this->isPromotedAlloca($inst->args [1]->strVal))
+        bool $promotedLoad = ($inst->opcode == "load" && count($inst->args) == 1 && $inst->args [0]->kind == 5 && $this->isPromotedAlloca($inst->args [0]->strVal))
+        ($promotedStore) ? {
+            NativeWireOperand $valOp = $inst->args [0]
+            ($valOp->kind == 5 || $valOp->kind == 6) ? {
+                int $num = $this->operandNumber($valOp)
                 ($num > 0) ? {
                     int $vid = $num - 1
-                    ($inLoop) ? {
-                        $useCount [$vid] = $useCount [$vid] + 3
-                    }
+                    $this->addLoopWeight($useCount, $vid, $loopBonus)
                     $this->extendBounds($vid, $pos, $startPos, $endPos)
                     ($multiBlock &&!$this->hasBit($defBits, $bBase, $vid)) ? {
                         $this->setBit($useBits, $bBase, $vid)
                     }
                 }
             }
+            string $slotName = $inst->args [1]->strVal
+            int $slotNum = $this->valVReg [$slotName]
+            ($slotNum > 0) ? {
+                int $slotVid = $slotNum - 1
+                $this->addLoopWeight($useCount, $slotVid, $loopBonus)
+                $this->extendBounds($slotVid, $pos, $startPos, $endPos)
+                // Stores after an intra-block catch edge do not dominate that edge.
+                ($multiBlock &&!$hasCaughtInBlock) ? {
+                    $this->setBit($defBits, $bBase, $slotVid)
+                }
+                (!$multiBlock) ? {
+                    $singleDef [$slotName] = true
+                }
+            }
         }
-        ($inst->opcode != "alloca" && $inst->dest != "") ? {
-            int $num = $this->valVReg [$inst->dest]
-            ($num > 0) ? {
-                int $vid = $num - 1
-                $this->extendBounds($vid, $pos, $startPos, $endPos)
-                ($multiBlock) ? {
-                    $this->setBit($defBits, $bBase, $vid)
+        : ($promotedLoad) ? {
+            string $slotName = $inst->args [0]->strVal
+            int $slotNum = $this->valVReg [$slotName]
+            ($slotNum > 0) ? {
+                int $slotVid = $slotNum - 1
+                $this->addLoopWeight($useCount, $slotVid, $loopBonus)
+                $this->extendBounds($slotVid, $pos, $startPos, $endPos)
+                ($multiBlock &&!$this->hasBit($defBits, $bBase, $slotVid)) ? {
+                    $this->setBit($useBits, $bBase, $slotVid)
+                }
+                (!$multiBlock &&!isset($singleDef [$slotName])) ? {
+                    $singleReadBeforeDef [$slotName] = true
+                }
+            }
+            ($inst->dest != "") ? {
+                int $num = $this->valVReg [$inst->dest]
+                ($num > 0) ? {
+                    int $vid = $num - 1
+                    $this->extendBounds($vid, $pos, $startPos, $endPos)
+                    ($multiBlock) ? {
+                        $this->setBit($defBits, $bBase, $vid)
+                    }
+                }
+            }
+        } : {
+            foreach ($inst->args as $arg) {
+                ($arg->kind == 5 || $arg->kind == 6) ? {
+                    int $num = $this->operandNumber($arg)
+                    ($num > 0) ? {
+                        int $vid = $num - 1
+                        $this->addLoopWeight($useCount, $vid, $loopBonus)
+                        $this->extendBounds($vid, $pos, $startPos, $endPos)
+                        ($multiBlock &&!$this->hasBit($defBits, $bBase, $vid)) ? {
+                            $this->setBit($useBits, $bBase, $vid)
+                        }
+                    }
+                }
+            }
+            ($inst->opcode != "alloca" && $inst->dest != "") ? {
+                int $num = $this->valVReg [$inst->dest]
+                ($num > 0) ? {
+                    int $vid = $num - 1
+                    $this->extendBounds($vid, $pos, $startPos, $endPos)
+                    ($multiBlock) ? {
+                        $this->setBit($defBits, $bBase, $vid)
+                    }
                 }
             }
         }
@@ -1258,9 +1420,7 @@ while ($bIdx < $numBlocks) {
                 int $num = $this->operandNumber($arg)
                 ($num > 0) ? {
                     int $vid = $num - 1
-                    ($inLoop) ? {
-                        $useCount [$vid] = $useCount [$vid] + 3
-                    }
+                    $this->addLoopWeight($useCount, $vid, $loopBonus)
                     $this->extendBounds($vid, $pos, $startPos, $endPos)
                     ($multiBlock &&!$this->hasBit($defBits, $bBase, $vid)) ? {
                         $this->setBit($useBits, $bBase, $vid)
@@ -1274,9 +1434,7 @@ while ($bIdx < $numBlocks) {
                 int $num = $this->operandNumber($top)
                 ($num > 0) ? {
                     int $vid = $num - 1
-                    ($inLoop) ? {
-                        $useCount [$vid] = $useCount [$vid] + 3
-                    }
+                    $this->addLoopWeight($useCount, $vid, $loopBonus)
                     $this->extendBounds($vid, $pos, $startPos, $endPos)
                     ($multiBlock &&!$this->hasBit($defBits, $bBase, $vid)) ? {
                         $this->setBit($useBits, $bBase, $vid)
@@ -1383,6 +1541,20 @@ while ($bIdx < $numBlocks) {
             $wi++
         }
         $bi++
+    }
+}
+
+// Demote promoted allocas that may be read before being written on any path.
+foreach ($allocaNames as $aName) {
+    ($this->isPromotedAlloca($aName)) ? {
+        int $num = $this->valVReg [$aName]
+        int $vid = $num - 1
+        bool $maybeUninit = $multiBlock ? $this->hasBit($liveIn, 0, $vid) : isset($singleReadBeforeDef [$aName])
+        ($maybeUninit) ? {
+            $this->demoteAlloca($aName)
+            $startPos [$vid] = - 1
+            $endPos [$vid] = - 1
+        }
     }
 }
 
@@ -1847,6 +2019,19 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
     }
     ($op == "load") ? {
         NativeWireOperand $ptrOp = $inst->args [0]
+        ($ptrOp->kind == 5 && $this->isPromotedAlloca($ptrOp->strVal)) ? {
+            int $num = $this->operandNumber($ptrOp)
+            NativeVRegLocation $loc = $this->alloc->getLocation($num - 1)
+            ($loc->inReg) ? {
+                int $src = $this->readOperandReg($out, $ptrOp, $this->scratchA)
+                $this->storeRegIntoDest($out, $inst->dest, $src)
+                return
+            }
+            int $dst = $this->resolveDestReg($inst->dest)
+            $out [] = mInst("mach.load_slot", [mOpReg($dst), mOpSlot($loc->slotOffset)])
+            $this->storeRegIntoDest($out, $inst->dest, $dst)
+            return
+        }
         int $slot = - $this->operandNumber($ptrOp)
         ($slot > 0) ? {
             int $dst = $this->resolveDestReg($inst->dest)
@@ -1863,6 +2048,17 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
     ($op == "store") ? {
         NativeWireOperand $valOp = $inst->args [0]
         NativeWireOperand $ptrOp = $inst->args [1]
+        ($ptrOp->kind == 5 && $this->isPromotedAlloca($ptrOp->strVal)) ? {
+            int $num = $this->operandNumber($ptrOp)
+            NativeVRegLocation $loc = $this->alloc->getLocation($num - 1)
+            ($loc->inReg) ? {
+                $this->loadOperandInto($out, $valOp, $loc->reg)
+                return
+            }
+            int $value = $this->readOperandReg($out, $valOp, $this->scratchA)
+            $out [] = mInst("mach.store_slot", [mOpSlot($loc->slotOffset), mOpReg($value)])
+            return
+        }
         int $slot = - $this->operandNumber($ptrOp)
         ($slot > 0) ? {
             int $value = $this->readOperandReg($out, $valOp, $this->scratchA)
@@ -2069,23 +2265,8 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
         $this->storeRegIntoDest($out, $inst->dest, $dst)
         return
     }
-    ($op == "cmp_eq" || $op == "cmp_ne" || $op == "cmp_lt" || $op == "cmp_le" || $op == "cmp_gt" || $op == "cmp_ge") ? {
-        int $cond = 0
-        ($op == "cmp_ne") ? {
-            $cond = 1
-        }
-        ($op == "cmp_lt") ? {
-            $cond = 2
-        }
-        ($op == "cmp_le") ? {
-            $cond = 3
-        }
-        ($op == "cmp_gt") ? {
-            $cond = 4
-        }
-        ($op == "cmp_ge") ? {
-            $cond = 5
-        }
+    ($this->isCmpOpcode($op)) ? {
+        int $cond = $this->cmpOpcodeCond($op)
         int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
         int $right = $this->readOperandReg($out, $inst->args [1], $this->scratchB)
         int $dst = $this->resolveDestReg($inst->dest)
@@ -3002,37 +3183,51 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             return
         }
         ($inst->callee == "count" || $inst->callee == "len") ? {
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchA)
+            int $base = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
             int $dst = $this->resolveDestReg($inst->dest)
-            $out [] = mInst("mach.load_mem", [mOpReg($dst), mOpReg($this->scratchA), mOpImm(8)])
+            $out [] = mInst("mach.load_mem", [mOpReg($dst), mOpReg($base), mOpImm(8)])
             $this->storeRegIntoDest($out, $inst->dest, $dst)
             return
         }
         ($inst->callee == "__joss_bit_and" || $inst->callee == "__joss_bit_or" || $inst->callee == "__joss_bit_xor" || $inst->callee == "__joss_bit_shl" || $inst->callee == "__joss_bit_shr") ? {
-            string $mop = "mach.and"
+            string $bop = "and"
             ($inst->callee == "__joss_bit_or") ? {
-                $mop = "mach.or"
+                $bop = "or"
             }
             ($inst->callee == "__joss_bit_xor") ? {
-                $mop = "mach.xor"
+                $bop = "xor"
             }
             ($inst->callee == "__joss_bit_shl") ? {
-                $mop = "mach.shl"
+                $bop = "shl"
             }
             ($inst->callee == "__joss_bit_shr") ? {
-                $mop = "mach.shr"
+                $bop = "shr"
             }
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchA)
-            $this->loadOperandInto($out, $inst->args [1], $this->scratchB)
+            ($inst->args [1]->kind == 1) ? {
+                int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
+                int $dst = $this->resolveDestReg($inst->dest)
+                $out [] = mInst("mach." . $bop . "_imm", [mOpReg($dst), mOpReg($left), mOpImm($inst->args [1]->intVal)])
+                $this->storeRegIntoDest($out, $inst->dest, $dst)
+                return
+            }
+            (($bop == "and" || $bop == "or" || $bop == "xor") && $inst->args [0]->kind == 1) ? {
+                int $right = $this->readOperandReg($out, $inst->args [1], $this->scratchA)
+                int $dst = $this->resolveDestReg($inst->dest)
+                $out [] = mInst("mach." . $bop . "_imm", [mOpReg($dst), mOpReg($right), mOpImm($inst->args [0]->intVal)])
+                $this->storeRegIntoDest($out, $inst->dest, $dst)
+                return
+            }
+            int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
+            int $right = $this->readOperandReg($out, $inst->args [1], $this->scratchB)
             int $dst = $this->resolveDestReg($inst->dest)
-            $out [] = mInst($mop, [mOpReg($dst), mOpReg($this->scratchA), mOpReg($this->scratchB)])
+            $out [] = mInst("mach." . $bop, [mOpReg($dst), mOpReg($left), mOpReg($right)])
             $this->storeRegIntoDest($out, $inst->dest, $dst)
             return
         }
         ($inst->callee == "__joss_bit_not") ? {
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchA)
+            int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
             int $dst = $this->resolveDestReg($inst->dest)
-            $out [] = mInst("mach.not", [mOpReg($dst), mOpReg($this->scratchA)])
+            $out [] = mInst("mach.not", [mOpReg($dst), mOpReg($left)])
             $this->storeRegIntoDest($out, $inst->dest, $dst)
             return
         }
@@ -3263,6 +3458,12 @@ private func emitCmpBranchTarget(array<NativeMachineInstruction> $out, NativeWir
         return
     }
     ($lhs->kind == 1 || $lhs->kind == 2 || $lhs->kind == 0) ? {
+        ($cond >= 6) ? {
+            int $lReg = $this->readOperandReg($out, $lhs, $this->scratchA)
+            int $rReg = $this->readOperandReg($out, $rhs, $this->scratchB)
+            $out [] = mInst("mach.cmp_jcc", [mOpReg($lReg), mOpReg($rReg), mOpLabel($target)], 64, $cond)
+            return
+        }
         int $imm = ($lhs->kind == 2) ? ($lhs->boolVal ? 1 : 0) : (($lhs->kind == 0) ? 0 : $lhs->intVal)
         int $rReg = $this->readOperandReg($out, $rhs, $this->scratchA)
         $out [] = mInst("mach.cmp_imm_jcc", [mOpReg($rReg), mOpImm($imm), mOpLabel($target)], 64, $this->swapCond($cond))

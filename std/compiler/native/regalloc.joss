@@ -41,7 +41,7 @@ public class NativeLinearScanAllocator {
         return $reg == 0 || $reg == 14 || $reg == 15 || $reg == 16 || $reg == 17
     }
 
-    private func isCalleeSavedReg(int $reg): bool {
+    private func isCalleeSavedReg(int $reg) : bool {
         foreach ($this->abi->calleeSavedRegs as $cs) {
             ($cs == $reg) ? {
                 return true
@@ -63,6 +63,7 @@ public class NativeLinearScanAllocator {
         }
         array<int> $callerPool = []
         array<int> $callerBusy = []
+        array<int> $callerOwner = []
         foreach ($this->abi->allocatableRegs as $r) {
             (!$this->isScratchClobberedReg($r) &&!$this->isCalleeSavedReg($r)) ? {
                 bool $seen = false
@@ -74,6 +75,7 @@ public class NativeLinearScanAllocator {
                 (!$seen) ? {
                     $callerPool [] = $r
                     $callerBusy [] = - 1
+                    $callerOwner [] = - 1
                 }
             }
         }
@@ -129,6 +131,7 @@ public class NativeLinearScanAllocator {
                     ($callerBusy [$ci] < $cur->startPos) ? {
                         $chosen = $callerPool [$ci]
                         $callerBusy [$ci] = $cur->endPos
+                        $callerOwner [$ci] = $cur->vreg
                         break
                     }
                     $ci++
@@ -150,24 +153,51 @@ public class NativeLinearScanAllocator {
             // interval, keeping one location for all of its uses and edges.
             int $spill = $cur->vreg
             ($chosen < 0) ? {
-                int $victim = - 1
+                int $victimCaller = - 1
+                int $victimCallee = - 1
                 int $cost = $useCost [$cur->vreg]
                 int $last = - 1
+                (!$cur->crossesCall) ? {
+                    int $ci = 0
+                    while ($ci < count($callerPool)) {
+                        int $owner = $callerOwner [$ci]
+                        ($owner >= 0) ? {
+                            int $other = $useCost [$owner]
+                            ($other < $cost || (($victimCaller >= 0 || $victimCallee >= 0) && $other == $cost && $callerBusy [$ci] > $last)) ? {
+                                $victimCaller = $ci
+                                $victimCallee = - 1
+                                $cost = $other
+                                $last = $callerBusy [$ci]
+                            }
+                        }
+                        $ci++
+                    }
+                }
                 int $k = 0
                 while ($k < count($calleePool)) {
-                    int $other = $useCost [$calleeOwner [$k]]
-                    ($other < $cost || ($victim >= 0 && $other == $cost && $calleeBusy [$k] > $last)) ? {
-                        $victim = $k
-                        $cost = $other
-                        $last = $calleeBusy [$k]
+                    int $owner = $calleeOwner [$k]
+                    ($owner >= 0) ? {
+                        int $other = $useCost [$owner]
+                        ($other < $cost || (($victimCaller >= 0 || $victimCallee >= 0) && $other == $cost && $calleeBusy [$k] > $last)) ? {
+                            $victimCaller = - 1
+                            $victimCallee = $k
+                            $cost = $other
+                            $last = $calleeBusy [$k]
+                        }
                     }
                     $k++
                 }
-                ($victim >= 0) ? {
-                    $chosen = $calleePool [$victim]
-                    $spill = $calleeOwner [$victim]
-                    $calleeOwner [$victim] = $cur->vreg
-                    $calleeBusy [$victim] = $cur->endPos
+                ($victimCaller >= 0) ? {
+                    $chosen = $callerPool [$victimCaller]
+                    $spill = $callerOwner [$victimCaller]
+                    $callerOwner [$victimCaller] = $cur->vreg
+                    $callerBusy [$victimCaller] = $cur->endPos
+                }
+                : ($victimCallee >= 0) ? {
+                    $chosen = $calleePool [$victimCallee]
+                    $spill = $calleeOwner [$victimCallee]
+                    $calleeOwner [$victimCallee] = $cur->vreg
+                    $calleeBusy [$victimCallee] = $cur->endPos
                 }
             }
             ($chosen >= 0) ? {

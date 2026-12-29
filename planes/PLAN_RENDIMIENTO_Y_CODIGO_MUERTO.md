@@ -1,6 +1,6 @@
 # Plan Maestro: Rendimiento Nativo y Eliminación de Código Muerto
 
-> **Estado** · Fases 0–3 con evidencia previa en Linux AMD64. Fase 4 abierta en Windows AMD64. Fases 5–8 pendientes. Falta validar la revisión corregida en la matriz de CI.
+> **Estado** · Fases 0–4 cerradas en local (Linux AMD64) con evidencia medida. Pendiente confirmar `Joss CI` y `Memory Safety & Sanitizers CI` 6/6 en verde sobre el commit de Fase 4 antes de abrir Fase 5. Fases 5–8 y plan Kernel-Only (K1–K3) pendientes.
 > **Continuidad:** Extiende [PLAN_CERO_FFI_SOLO_KERNEL.md](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos de [PLAN_MAESTRO.md](PLAN_MAESTRO.md) y `AGENTS.md`.
 > **Metodología:** Espiral estricta por fases (`Análisis → Diseño → Implementación → Pruebas → Gate local → CI 6/6 en verde`) con **orquestador + subagentes** directamente en `main`.
 
@@ -67,7 +67,7 @@ Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejora
 | 1 | Profiler nativo (`joss server start --profile`) | Evidencia previa Linux AMD64 | 1–2 sesiones | `JOSS PERFORMANCE REPORT` por función + overhead < 3 % off |
 | 2 | Representación eficiente de tipos y colecciones | Evidencia previa Linux AMD64 | 1–2 sesiones | `array<int>` sin boxing; cero regresiones en `mixed` |
 | 3 | Optimización de IR, SSA, inlining, bucles y compilador | Evidencia previa Linux AMD64 | 2–3 sesiones | −50 % en bucle indexado; −25 % en compilación JosSecurity |
-| 4 | Optimización de código máquina y registros | 🟡 En ejecución | 2–3 sesiones | Cómputo entero ≤ 1,5× C/Go; 6 semillas reproducidas |
+| 4 | Optimización de código máquina y registros | 🟢 Cerrada local (CI pendiente) | 2–3 sesiones | Escalar `1,13× C` / Indexado `1,26× C`; 6/6 semillas |
 | 5 | SIMD y aceleración criptográfica por hardware | ⬜ Pendiente | 2–4 sesiones | RSA-2048 < 10 ms; AES-GCM/PMULL con paridad portable |
 | 6 | HTTP, TLS, SQL y conexiones persistentes | ⬜ Pendiente | 2–3 sesiones | HTTPS 512 KiB < 100 ms; keep-alive + pooling + SQLite E/S |
 | 7 | Memoria, código muerto y reducción de binarios | ⬜ Pendiente | 1–2 sesiones | Medios < 30 MiB RSS; inventario de símbolos retirados |
@@ -497,3 +497,29 @@ El tamaño del ELF pasó de 229.552 a 192.688 B. Se compiló dos veces la refere
 **Regresión de lectura en tareas, Linux AMD64** · Se reprodujeron los cuatro fallos de HTTP observados en CI en `a35d59ba`. El sistema operativo entregaba los cuatro bytes de la descarga. El selector dejaba el resultado de la lectura en RSI y lo sobrescribía al preparar la llamada que retira la pila publicada ante el recolector. El asignador ahora incluye esa segunda llamada al calcular los intervalos de vida de las esperas. Antes del cambio, `TestDifferential_ParkedReadPreservesByteCount` imprimía solo un salto de línea en JIT y AOT. Con las semillas `6e2eed15` ambas rutas imprimieron `YQD/Yg==` para los bytes `61 00 ff 62`. También pasaron `TestNativeBinaryStreams`, `TestNativeFileStreamPublishesRootsWhileBlocked` y los diez casos de `TestNative_HTTPConcurrentMultipartAndMiddlewareParity` en Ubuntu bajo WSL. Registros en `build/perf/linux-phase4/parked-before.log` y `parked-after.log`.
 
 **Próxima verificación** · El bucle escalar cumple la relación ≤ 1,5× frente a C y Go. El indexado sigue por encima del límite. Revisar las copias entre bloques y el crecimiento del código de medios, repetir la comparación con el equipo libre, completar las suites nativas y validar ambos flujos de CI sobre la misma revisión antes de avanzar. En este entorno WSL se reprodujo un código de salida 1 incluso con `bash -lc 'exit 0'` al cerrar la sesión. Usar `bash -c` con el entorno explícito y comprobar el estado del proceso.
+
+### Fase 4 cerrada en local (Linux AMD64) · 29 de diciembre de 2026
+
+- **Reproducción de semillas en Linux resuelta**: con `build/perf/reference-296cb7ae` (SHA-256 `b949ff813fe5730ce8bd099f2a4942c7cd89b03b8b1c2730c6ab17090928557e`), `backendseed --reproduce` confirmó el punto fijo y reprodujo las 6/6 imágenes tanto en `ca86153` como tras los cambios finales (huella de fuentes `42f5da640f080c78518ac6e24868b071d368aa3db0edb47f3d7a6d61b900177b`). `backendseed --check` y `nativeinventory` (`--matrix`, `--check`) pasaron en verde.
+- **Fallos de `Joss CI` en `ca86153` reproducidos y corregidos** (`Memory Safety & Sanitizers CI` `52618272042` ya estaba 7/7 en verde): los 4 fallos provenían de `InlineLeafFunctions` en `pkg/ir/optimizer.go` (`pure_arith` con bucle inlined 3× causando `300.003` llamadas en `TestNativeProfiler_CPUWaitInlineAllocAndParity`; `compute`, `Calculator_calculate` y `live_helper` inlined y podados por DFE). Se rechazaron ciclos/*back-edges* en candidatos multi-bloque de `InlineLeafFunctions` y se actualizaron `architectural_regression_test.go` y `pruning_verification_test.go` con el patrón `OptLevel = 0` de `ca86153` (sin debilitar aserciones, conservando verificación de origen/semántica optimizada y de función con bucle viva tras DFE).
+- **Implementación de cierre de Fase 4**:
+  - `pkg/ir/{instructions,verifier,verifier_bounds,optimizer,managed_array}.go` + `pkg/backend/native/link_libraries.go`: comparaciones sin signo `OpCmpULt`/`OpCmpUGe` (plegado `uint64`), bloques lentos `arr_get_slow`/`arr_set_slow` emitidos en `coldBlocks` al final de cada región (preservando el *fallthrough* implícito en `TryCatchInst`), y eliminación de cadenas `OpAnd` en `emitManagedArrayHeaderChecks`.
+  - `std/compiler/native/{isa/operations,isa/x86_64,regalloc,selector}.joss`: `amd64.SetBelow32`/`SetAboveEqual32` y cableado de `cmp_ult`/`cmp_uge` (cond `6`/`7`, evitando `swapCond` para `>= 6`); promoción de `alloca`s que no escapan a registros virtuales (estrictamente con `!$hasWait`, resguardando bordes `catch` y demoviendo lecturas previas a escritura; usa `map<string, int>` porque `reference-296cb7ae` no sobrescribe `map<string, bool>` de `true` a `false`, verificado que HEAD sí lo hace: `true, false, true`); inmediatos en `__joss_bit_*`, `__joss_bit_not` y `count`/`len`; peso por profundidad de bucle (`1/8/64/256`) y desalojo por coste en `callerPool` y `calleePool`.
+- **Verificación local**: `std/compiler/native`, `pkg/backend/native` (`39,99 s`), `pkg/ir` (`JOSS_VERIFY_IR_PASSES=1`), `tools/backendseed`, `tools/nativeindependence`, `tests/architecture` (`45,75 s`), `std` (`120,20 s`), y batería dirigida de `tests/native` (`60,10 s`: `TestCleanEnvironment002`, `TestNativeProfiler_CPUWaitInlineAllocAndParity`, `TestArchitecturalRegression_*`, `TestIR_DeadFunctionElimination_PrunesUnreachableFunctions`, `TestDifferential_ParkedReadPreservesByteCount`, `TestPhase4_*`, SQLite, TLS, tutorial-web, registros/aritmética/comparaciones/excepciones/closures/colecciones).
+- **`perfbench -reference build/perf/reference-57e0ce9 -gate` (`build/perf/phase4/perfbench_gate.log`, código `0`, sin anomalía de RSS)**:
+
+| Métrica | Referencia | Candidata (MAD) | Cambio | Joss / Go | Joss / Rust | Joss / C |
+|---|---:|---:|---:|---:|---:|---:|
+| Escalar (ms) | `20,200` | **`13,850`** (`0,250`) | **`−31,44 %`** | **`1,092×`** | **`0,948×`** | **`1,133×`** |
+| Indexado (ms) | `64,200` | **`23,500`** (`1,000`) | **`−63,40 %`** | **`1,143×`** | **`1,131×`** | **`1,260×`** |
+| Proceso (ms) | `85,185` | **`39,237`** (`1,028`) | **`−53,94 %`** | **`1,131×`** | **`1,051×`** | **`1,200×`** |
+| RSS final (B) | `835.584` | **`802.816`** | **`−4,41 %`** | — | — | — |
+
+- **Desensamblado `compute_joss` (ELF `229.552 → 196.784 B`, `build/perf/phase4/disasm/compute.asm`)**:
+  - Escalar (`0x26f18..0x26f7b`): `26` insts, `99 B`, `2` cargas / `1` escritura de pila, `0` llamadas, `0` `idiv`.
+  - Indexado (`0x26ff6..0x270f8`): `67` insts, `258 B`, `9` cargas / `3` escrituras de pila, `0` llamadas, `0` `idiv` (vs `a35d59ba`: `361 B`, `90` insts, `18/8` pila; reducción de `−28,5 %` bytes y `−53,8 %` accesos a pila). Caminos lentos fuera de línea tras `ret` (`0x272cb`, `0x272f6`) y único `cmp/jae` sin signo fusionado.
+- **Medios pre-Fase 5 (`TestBenchmark_MediaBaseline`, rondas `1..10`, `build/perf/phase4/media_baseline.log`, binario `901.344 B`)**:
+  - Firma RSA-2048: `300,95 ms` (Fase 0) → **`57,65 ms`** (MAD `4,00`, **`−80,8 %`** antes de SIMD / base `2^64`).
+  - HTTPS local 512 KiB: `1.374,75 ms` (Fase 0) → **`513,30 ms`** (MAD `17,65`, **`−62,7 %`**, aún incluye intento TLS 1.3 rechazado).
+  - RSS puntual tras la descarga: `115.146.752 B` (MAD `4.096 B`, ~`109,8 MiB`; objetivo `< 30 MiB` en Fases 5 y 7).
+- **Continuidad**: validar `Joss CI` y `Memory Safety & Sanitizers CI` 6/6 sobre este commit antes de iniciar Fase 5 (SIMD/cripto hardware) → Fase 6 (HTTP/TLS/SQL/scheduler) → Fase 7 (memoria/código muerto/binarios) → plan `PLAN_CERO_LIBC_Y_DEPENDENCIAS_SOLO_KERNEL.md` (K1–K3) → Fase 8.

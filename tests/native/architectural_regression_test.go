@@ -98,19 +98,83 @@ func TestArchitecturalRegression_LoweringConsumesPreparedProgramDirectly(t *test
 		t.Fatal("REGRESSION: PreparedProgram lacks inferred types in semantic facts")
 	}
 
+	// Inspect canonical lowered names before inlining/DFE removes small leaves.
+	raw := ir.NewLowerer(prep, nil)
+	raw.OptLevel = 0
+	rawProg, err := raw.LowerProgram("model_test")
+	if err != nil {
+		t.Fatalf("unoptimized lowering failed: %v", err)
+	}
+	if rawProg.Functions["compute"] == nil {
+		t.Fatal("REGRESSION: Function 'compute' was not lowered into IR")
+	}
+	if rawProg.Functions["main"] == nil {
+		t.Fatal("REGRESSION: Main entrypoint was not synthesized in IR")
+	}
+
 	lowerer := ir.NewLowerer(prep, nil)
 	irProg, err := lowerer.LowerProgram("model_test")
 	if err != nil {
 		t.Fatalf("lowering failed: %v", err)
 	}
-
-	// The lowered function must exist in IR program
-	if irProg.Functions["compute"] == nil {
-		t.Fatal("REGRESSION: Function 'compute' was not lowered into IR")
-	}
 	if irProg.Functions["main"] == nil {
-		t.Fatal("REGRESSION: Main entrypoint was not synthesized in IR")
+		t.Fatal("REGRESSION: Main entrypoint was not synthesized in optimized IR")
 	}
+	if irProg.Functions["compute"] == nil && !funcHasOrigin(irProg.Functions["main"], "compute") && !funcPrintsConstInt(irProg.Functions["main"], 42) {
+		t.Fatalf("REGRESSION: Function 'compute' neither survived optimization, preserved its inlined origin, nor folded to print(42) in main:\n%s", irProg.Dump())
+	}
+}
+
+func funcHasOrigin(fn *ir.Function, name string) bool {
+	if fn == nil {
+		return false
+	}
+	for _, blk := range fn.Blocks {
+		if blk == nil {
+			continue
+		}
+		for _, inst := range blk.Instructions {
+			if orig := blk.OriginOf(inst); orig != nil && orig.FuncName == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func funcPrintsConstInt(fn *ir.Function, want int64) bool {
+	if fn == nil {
+		return false
+	}
+	matches := func(args []ir.Value) bool {
+		if len(args) != 1 {
+			return false
+		}
+		c, ok := args[0].(*ir.ConstInt)
+		return ok && c.Val == want
+	}
+	for _, blk := range fn.Blocks {
+		if blk == nil {
+			continue
+		}
+		for _, inst := range blk.Instructions {
+			switch i := inst.(type) {
+			case *ir.CallRuntimeInst:
+				if i.Func == "print_i64" && matches(i.Args) {
+					return true
+				}
+			case *ir.CallBuiltinInst:
+				if i.BuiltinID == "print" && matches(i.Args) {
+					return true
+				}
+			case *ir.CallInst:
+				if (i.Callee == "print" || i.Callee == "fn_print") && matches(i.Args) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // TestArchitecturalRegression_InterpreterConsumesPreparedProgramDirectly verifies that
@@ -206,14 +270,27 @@ func TestArchitecturalRegression_ResolvedCallFactRespectedByLowering(t *testing.
 		t.Fatalf("expected int return type in ResolvedCallFact, got %v", resolved.ReturnType)
 	}
 
+	// Inspect the canonical @Calculator_calculate symbol before optimization
+	// inlines and prunes the tiny static leaf.
+	raw := ir.NewLowerer(prep, nil)
+	raw.OptLevel = 0
+	rawProg, err := raw.LowerProgram("calc")
+	if err != nil {
+		t.Fatalf("unoptimized lowering failed: %v", err)
+	}
+	if rawProg.Functions["Calculator_calculate"] == nil {
+		t.Fatal("REGRESSION: Function @Calculator_calculate missing in unoptimized IR program")
+	}
+
 	lowerer := ir.NewLowerer(prep, nil)
 	irProg, err := lowerer.LowerProgram("calc")
 	if err != nil {
 		t.Fatalf("lowering failed: %v", err)
 	}
-
-	// Verify the lowered function name matches the canonical @Calculator_calculate
-	if irProg.Functions["Calculator_calculate"] == nil {
-		t.Fatal("REGRESSION: Function @Calculator_calculate missing in IR program")
+	if irProg.Functions["main"] == nil {
+		t.Fatal("REGRESSION: Main entrypoint missing in optimized IR program")
+	}
+	if irProg.Functions["Calculator_calculate"] == nil && !funcHasOrigin(irProg.Functions["main"], "Calculator_calculate") && !funcPrintsConstInt(irProg.Functions["main"], 99) {
+		t.Fatalf("REGRESSION: @Calculator_calculate neither survived optimization, preserved its inlined origin, nor folded to print(99) in main:\n%s", irProg.Dump())
 	}
 }

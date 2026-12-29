@@ -130,5 +130,11 @@ public func nativeX86ConditionSetForm(int $cond) : string {
     ($cond == 5) ? {
         return "amd64.SetGreaterEqual32"
     }
+    ($cond == 6) ? {
+        return "amd64.SetBelow32"
+    }
+    ($cond == 7) ? {
+        return "amd64.SetAboveEqual32"
+    }
     throw "JOSS-ISA-X64-002: condición SETcc x86-64 inválida: " . strval($cond)
 }

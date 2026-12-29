@@ -309,4 +309,226 @@ func TestExpandManagedIntArrayAccesses(t *testing.T) {
 			t.Fatalf("expected no block splitting for skipped accesses, got %d blocks", len(fn.Blocks))
 		}
 	})
+
+	t.Run("cold_blocks_at_region_end_and_fusible_unsigned_compares", func(t *testing.T) {
+		prog := NewProgram("cold_layout")
+		fn := NewFunction("loop_sum", TypeI64)
+		fn.SourceFile = "main.joss"
+		arr := fn.AddParam("arr", ArrayType(TypeI64))
+		n := fn.AddParam("n", TypeI64)
+		idx := fn.NewTemp(TypeI64, "idx")
+		sum := fn.NewTemp(TypeI64, "sum")
+		val := fn.NewTemp(TypeI64, "val")
+		tryVal := fn.NewTemp(TypeI64, "try_val")
+
+		loopHdr := fn.NewBlock("loop_hdr")
+		exitBlk := fn.NewBlock("exit")
+		fn.EntryBlock.AddInstruction(&MoveInst{Dest: idx, Src: NewConstInt(0, TypeI64)})
+		fn.EntryBlock.AddInstruction(&MoveInst{Dest: sum, Src: NewConstInt(0, TypeI64)})
+		fn.EntryBlock.SetTerminator(&JumpTerminator{Target: loopHdr})
+
+		loopHdr.AddInstruction(&ArrayGetInst{Dest: val, Array: arr, Index: idx})
+		loopHdr.AddInstruction(&ArraySetInst{Array: arr, Index: idx, Val: val})
+		cond := fn.NewTemp(TypeBool, "cond")
+		loopHdr.AddInstruction(&CompareInst{Dest: cond, Op: OpCmpLt, Left: idx, Right: n})
+		loopHdr.SetTerminator(&BranchTerminator{Cond: cond, TrueBlock: loopHdr, FalseBlock: exitBlk})
+
+		tryBody := NewBasicBlock(90, "try_body")
+		tryBody.AddInstruction(&ArrayGetInst{Dest: tryVal, Array: arr, Index: idx})
+		tryBody.SetTerminator(&ReturnTerminator{Val: tryVal})
+		catchBody := NewBasicBlock(91, "catch_body")
+		catchBody.SetTerminator(&ReturnTerminator{Val: NewConstInt(-1, TypeI64)})
+		exitBlk.AddInstruction(&TryCatchInst{
+			ID:          1,
+			TryBlocks:   []*BasicBlock{tryBody},
+			CatchBlocks: []*BasicBlock{catchBody},
+			CatchVar:    "e",
+		})
+		exitBlk.SetTerminator(&ReturnTerminator{Val: sum})
+		prog.AddFunction(fn)
+
+		ExpandManagedIntArrayAccesses(prog, true)
+		if err := NewVerifier().Verify(prog); err != nil {
+			t.Fatalf("Verify failed: %v", err)
+		}
+
+		// Check top-level region: all slow blocks strictly follow all non-slow blocks
+		// (including exitBlk and every mergeBlk), and OpCmpULt replaces OpAnd chains.
+		isSlow := func(b *BasicBlock) bool {
+			return len(b.Label) >= 12 && (b.Label[:12] == "arr_get_slow" || b.Label[:12] == "arr_set_slow")
+		}
+		checkRegion := func(name string, blocks []*BasicBlock) (slowCount, ultCount int) {
+			seenSlow := false
+			for _, b := range blocks {
+				if isSlow(b) {
+					seenSlow = true
+					slowCount++
+				} else if seenSlow {
+					t.Fatalf("%s: non-slow block %s placed after cold slow block", name, b.Label)
+				}
+				for _, inst := range b.Instructions {
+					if bin, ok := inst.(*BinaryInst); ok && bin.Op == OpAnd {
+						t.Fatalf("%s: unexpected OpAnd chain in %s: %s", name, b.Label, bin)
+					}
+					if cmp, ok := inst.(*CompareInst); ok && cmp.Op == OpCmpULt {
+						ultCount++
+					}
+				}
+			}
+			return slowCount, ultCount
+		}
+
+		topSlow, topULt := checkRegion("fn", fn.Blocks)
+		if topSlow != 2 || topULt != 2 {
+			t.Fatalf("top region slow=%d cmp_ult=%d, want 2, 2", topSlow, topULt)
+		}
+		var tc *TryCatchInst
+		for _, b := range fn.Blocks {
+			for _, inst := range b.Instructions {
+				if found, ok := inst.(*TryCatchInst); ok {
+					tc = found
+				}
+			}
+		}
+		if tc == nil {
+			t.Fatal("missing TryCatchInst after expansion")
+		}
+		trySlow, tryULt := checkRegion("try", tc.TryBlocks)
+		if trySlow != 1 || tryULt != 2 {
+			t.Fatalf("try region slow=%d cmp_ult=%d, want 1, 2", trySlow, tryULt)
+		}
+
+		// Nested TryCatchInst with implicit fallthrough (nil terminator on final block)
+		// must keep that fallthrough block last so the enclosing continuation stays valid.
+		ftProg := NewProgram("try_fallthrough")
+		ftFn := NewFunction("with_fallthrough", TypeI64)
+		ftFn.SourceFile = "main.joss"
+		ftArr := ftFn.AddParam("arr", ArrayType(TypeI64))
+		ftIdx := ftFn.AddParam("idx", TypeI64)
+		ftRes := ftFn.NewTemp(TypeI64, "res")
+		ftTry := NewBasicBlock(20, "ft_try")
+		ftTry.AddInstruction(&ArrayGetInst{Dest: ftRes, Array: ftArr, Index: ftIdx})
+		ftExit := NewBasicBlock(21, "ft_exit") // nil terminator => implicit fallthrough
+		ftTry.SetTerminator(&JumpTerminator{Target: ftExit})
+		ftCatch := NewBasicBlock(22, "ft_catch")
+		ftCatch.SetTerminator(&ReturnTerminator{Val: NewConstInt(-1, TypeI64)})
+		ftFn.EntryBlock.AddInstruction(&TryCatchInst{
+			ID:          2,
+			TryBlocks:   []*BasicBlock{ftTry, ftExit},
+			CatchBlocks: []*BasicBlock{ftCatch},
+			CatchVar:    "e",
+		})
+		ftFn.EntryBlock.SetTerminator(&ReturnTerminator{Val: ftRes})
+		ftProg.AddFunction(ftFn)
+
+		ExpandManagedIntArrayAccesses(ftProg, true)
+		if err := NewVerifier().Verify(ftProg); err != nil {
+			t.Fatalf("fallthrough Verify failed: %v", err)
+		}
+		var ftTC *TryCatchInst
+		for _, inst := range ftFn.EntryBlock.Instructions {
+			if found, ok := inst.(*TryCatchInst); ok {
+				ftTC = found
+			}
+		}
+		if ftTC == nil {
+			t.Fatal("missing TryCatchInst in fallthrough test")
+		}
+		lastTry := ftTC.TryBlocks[len(ftTC.TryBlocks)-1]
+		if lastTry != ftExit || lastTry.Terminator != nil {
+			t.Fatalf("expected implicit-fallthrough block ft_exit to remain last with nil terminator, got %s term=%T", lastTry.Label, lastTry.Terminator)
+		}
+		if len(ftTC.TryBlocks) < 2 || !isSlow(ftTC.TryBlocks[len(ftTC.TryBlocks)-2]) {
+			t.Fatalf("expected cold slow block immediately before ft_exit inside TryBlocks")
+		}
+	})
+}
+
+func TestUnsignedCompareVerifyAndFold(t *testing.T) {
+	t.Run("verifier_accepts_integers_and_rejects_float_or_non_bool_dest", func(t *testing.T) {
+		okProg := NewProgram("ucmp_ok")
+		fn := NewFunction("main", TypeBool)
+		a := fn.AddParam("a", TypeI64)
+		b := fn.AddParam("b", TypeI64)
+		lt := fn.NewTemp(TypeBool, "lt")
+		ge := fn.NewTemp(TypeBool, "ge")
+		fn.EntryBlock.AddInstruction(&CompareInst{Dest: lt, Op: OpCmpULt, Left: a, Right: b})
+		fn.EntryBlock.AddInstruction(&CompareInst{Dest: ge, Op: OpCmpUGe, Left: a, Right: b})
+		fn.EntryBlock.SetTerminator(&ReturnTerminator{Val: lt})
+		okProg.AddFunction(fn)
+		if err := NewVerifier().Verify(okProg); err != nil {
+			t.Fatalf("expected integer OpCmpULt/OpCmpUGe to verify, got %v", err)
+		}
+
+		badFloat := NewProgram("ucmp_float")
+		fFn := NewFunction("main", TypeBool)
+		fx := fFn.AddParam("x", TypeF64)
+		fRes := fFn.NewTemp(TypeBool, "r")
+		fFn.EntryBlock.AddInstruction(&CompareInst{Dest: fRes, Op: OpCmpULt, Left: fx, Right: NewConstFloat(1.0, TypeF64)})
+		fFn.EntryBlock.SetTerminator(&ReturnTerminator{Val: fRes})
+		badFloat.AddFunction(fFn)
+		if err := NewVerifier().Verify(badFloat); err == nil {
+			t.Fatal("expected verifier to reject float operands on OpCmpULt")
+		}
+
+		badDest := NewProgram("ucmp_dest")
+		dFn := NewFunction("main", TypeI64)
+		dx := dFn.AddParam("x", TypeI64)
+		dRes := dFn.NewTemp(TypeI64, "r")
+		dFn.EntryBlock.AddInstruction(&CompareInst{Dest: dRes, Op: OpCmpUGe, Left: dx, Right: NewConstInt(0, TypeI64)})
+		dFn.EntryBlock.SetTerminator(&ReturnTerminator{Val: dRes})
+		badDest.AddFunction(dFn)
+		if err := NewVerifier().Verify(badDest); err == nil {
+			t.Fatal("expected verifier to reject non-bool dest on OpCmpUGe")
+		}
+	})
+
+	t.Run("folds_and_bounds_check_uses_unsigned_order", func(t *testing.T) {
+		fn := NewFunction("ucmp_fold", TypeBool)
+		c1 := fn.NewTemp(TypeBool, "neg_ult_pos")
+		c2 := fn.NewTemp(TypeBool, "neg_uge_pos")
+		c3 := fn.NewTemp(TypeBool, "pos_ult_neg")
+		fn.EntryBlock.AddInstruction(&CompareInst{Dest: c1, Op: OpCmpULt, Left: NewConstInt(-1, TypeI64), Right: NewConstInt(1, TypeI64)})
+		fn.EntryBlock.AddInstruction(&CompareInst{Dest: c2, Op: OpCmpUGe, Left: NewConstInt(-1, TypeI64), Right: NewConstInt(1, TypeI64)})
+		fn.EntryBlock.AddInstruction(&CompareInst{Dest: c3, Op: OpCmpULt, Left: NewConstInt(1, TypeI64), Right: NewConstInt(-1, TypeI64)})
+		fn.EntryBlock.SetTerminator(&ReturnTerminator{Val: c1})
+		prog := NewProgram("ucmp_fold")
+		prog.AddFunction(fn)
+
+		FoldConstants(fn)
+		if err := NewVerifier().Verify(prog); err != nil {
+			t.Fatalf("Verify failed: %v", err)
+		}
+		want := map[int]bool{c1.ID: false, c2.ID: true, c3.ID: true}
+		for _, inst := range fn.EntryBlock.Instructions {
+			d := inst.Result()
+			if d == nil {
+				continue
+			}
+			mv, ok := inst.(*MoveInst)
+			if !ok {
+				t.Fatalf("expected constant unsigned compare %s to fold, got %T", d, inst)
+			}
+			cb, ok := mv.Src.(*ConstBool)
+			if !ok || cb.Val != want[d.ID] {
+				t.Fatalf("temp %d folded to %v, want %v", d.ID, mv.Src, want[d.ID])
+			}
+		}
+
+		// evalRangeCompare must not treat negative values as less than positive values.
+		neg := intRange{hasMin: true, min: -1, hasMax: true, max: -1}
+		pos := intRange{hasMin: true, min: 1, hasMax: true, max: 1}
+		if got, ok := evalRangeCompare(OpCmpULt, neg, pos, true, true); !ok || got {
+			t.Fatalf("evalRangeCompare(OpCmpULt, -1, 1) = (%v, %v), want (false, true)", got, ok)
+		}
+		if got, ok := evalRangeCompare(OpCmpUGe, neg, pos, true, true); !ok || !got {
+			t.Fatalf("evalRangeCompare(OpCmpUGe, -1, 1) = (%v, %v), want (true, true)", got, ok)
+		}
+		if _, ok := evalRangeCompare(OpCmpULt, intRange{hasMax: true, max: -1}, intRange{hasMin: true, min: 0}, true, true); ok {
+			t.Fatal("expected wide signed/mixed-sign unsigned range comparison to stay unknown")
+		}
+		if effectiveOp(OpCmpULt, false) != OpCmpUGe || effectiveOp(OpCmpUGe, false) != OpCmpULt {
+			t.Fatal("effectiveOp must invert OpCmpULt <-> OpCmpUGe")
+		}
+	})
 }

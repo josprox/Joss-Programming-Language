@@ -123,7 +123,7 @@ func numericTextUses(prog *ir.Program) (integer, floating bool) {
 					integer = integer || dynamic(v.Left) || dynamic(v.Right)
 				case *ir.CompareInst:
 					switch v.Op {
-					case ir.OpCmpLt, ir.OpCmpLe, ir.OpCmpGt, ir.OpCmpGe, ir.OpSpaceship:
+					case ir.OpCmpLt, ir.OpCmpLe, ir.OpCmpGt, ir.OpCmpGe, ir.OpCmpULt, ir.OpCmpUGe, ir.OpSpaceship:
 						integer = integer || dynamic(v.Left) || dynamic(v.Right)
 					}
 				case *ir.TryCatchInst:

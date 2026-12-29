@@ -27,7 +27,18 @@ public func live_helper(int $x): int {
     return $x + 1
 }
 
+public func live_loop_helper(int $n): int {
+    int $sum = 0
+    int $i = 0
+    while ($i < $n) {
+        $sum = $sum + $i
+        $i++
+    }
+    return $sum
+}
+
 print(live_helper(41))
+print(live_loop_helper(5))
 `
 	p := parser.NewParser(parser.NewLexer(src))
 	astProg := p.ParseProgram()
@@ -39,6 +50,19 @@ print(live_helper(41))
 	if prep.HasErrors() {
 		t.Fatalf("analyze errors: %v", prep.Diagnostics)
 	}
+	rawLowerer := ir.NewLowerer(prep, nil)
+	rawLowerer.OptLevel = 0
+	rawProg, err := rawLowerer.LowerProgram("dfe_test_raw")
+	if err != nil {
+		t.Fatalf("unoptimized IR lowering failed: %v", err)
+	}
+	if rawProg.Functions["fn_live_helper"] == nil && rawProg.Functions["live_helper"] == nil {
+		t.Fatal("expected live_helper to exist in unoptimized IR before OptimizeProgram")
+	}
+	if rawProg.Functions["fn_live_loop_helper"] == nil && rawProg.Functions["live_loop_helper"] == nil {
+		t.Fatal("expected live_loop_helper to exist in unoptimized IR before OptimizeProgram")
+	}
+
 	irProg, err := ir.NewLowerer(prep, nil).LowerProgram("dfe_test")
 	if err != nil {
 		t.Fatalf("IR lowering failed: %v", err)
@@ -54,13 +78,17 @@ print(live_helper(41))
 	if _, exists := irProg.Functions["unused_heavy_helper"]; exists {
 		t.Fatalf("expected unused_heavy_helper to be pruned by DFE, still present in IR")
 	}
-	if _, exists := irProg.Functions["main"]; !exists {
+	mainFn, exists := irProg.Functions["main"]
+	if !exists || mainFn == nil {
 		t.Fatalf("expected main to remain after DFE")
 	}
-	if _, exists := irProg.Functions["fn_live_helper"]; !exists {
-		if _, exists = irProg.Functions["live_helper"]; !exists {
-			t.Fatal("expected reachable live_helper to remain after DFE")
-		}
+	if irProg.Functions["fn_live_loop_helper"] == nil && irProg.Functions["live_loop_helper"] == nil {
+		t.Fatal("expected reachable non-inlined live_loop_helper to remain after DFE")
+	}
+	if irProg.Functions["fn_live_helper"] == nil && irProg.Functions["live_helper"] == nil &&
+		!funcHasOrigin(mainFn, "fn_live_helper") && !funcHasOrigin(mainFn, "live_helper") &&
+		!funcPrintsConstInt(mainFn, 42) {
+		t.Fatalf("expected reachable live_helper to survive DFE, preserve its inlined origin, or fold to print(42) in main:\n%s", mainFn.Name)
 	}
 	// Memory-policy callbacks are architectural roots: the native runtime calls
 	// them through registered ABI pointers, so they have no ordinary IR caller.

@@ -374,6 +374,13 @@ func (v *IRVerifier) verifyInstruction(prog *Program, fn *Function, block *Basic
 			if i.Dest.Type().Kind != TypeKindBool {
 				v.addError("comparación sin resultado bool en @%s", fn.Name)
 			}
+		case OpCmpULt, OpCmpUGe:
+			if i.Dest.Type().Kind != TypeKindBool {
+				v.addError("comparación sin resultado bool en @%s", fn.Name)
+			}
+			if !i.Left.Type().IsInteger() || !i.Right.Type().IsInteger() {
+				v.addError("comparación sin signo %q requiere operandos enteros en @%s", i.Op, fn.Name)
+			}
 		case OpSpaceship:
 			if !i.Dest.Type().IsInteger() {
 				v.addError("comparación sin resultado entero en @%s", fn.Name)

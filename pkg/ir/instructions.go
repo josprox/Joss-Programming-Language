@@ -39,6 +39,8 @@ const (
 	OpCmpLe     Opcode = "cmp_le"
 	OpCmpGt     Opcode = "cmp_gt"
 	OpCmpGe     Opcode = "cmp_ge"
+	OpCmpULt    Opcode = "cmp_ult"
+	OpCmpUGe    Opcode = "cmp_uge"
 	OpSpaceship Opcode = "cmp_spaceship"
 
 	// Llamadas

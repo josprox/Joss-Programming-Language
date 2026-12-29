@@ -853,3 +853,70 @@ func TestPhase3_PluginDispatchStubNeverInlined(t *testing.T) {
 		t.Fatal("expected regular_tiny_leaf (with unreachable dead1 block) to be inlined")
 	}
 }
+
+func TestPhase3_InlineLeafRejectsLoops(t *testing.T) {
+	prog := NewProgram("inline_no_loops")
+
+	// Multi-block leaf with a loop back-edge (hdr -> body -> hdr).
+	loopFn := NewFunction("loop_leaf", TypeI64)
+	n := loopFn.AddParam("n", TypeI64)
+	slot := loopFn.NewTemp(PtrType(TypeI64), "i")
+	hdr := loopFn.NewBlock("hdr")
+	body := loopFn.NewBlock("body")
+	exit := loopFn.NewBlock("exit")
+	loopFn.EntryBlock.AddInstruction(&AllocaInst{Dest: slot, AllocType: TypeI64})
+	loopFn.EntryBlock.AddInstruction(&StoreInst{Val: NewConstInt(0, TypeI64), Ptr: slot})
+	loopFn.EntryBlock.SetTerminator(&JumpTerminator{Target: hdr})
+	cur := loopFn.NewTemp(TypeI64, "cur")
+	cond := loopFn.NewTemp(TypeBool, "cond")
+	hdr.AddInstruction(&LoadInst{Dest: cur, Ptr: slot})
+	hdr.AddInstruction(&CompareInst{Dest: cond, Op: OpCmpLt, Left: cur, Right: n})
+	hdr.SetTerminator(&BranchTerminator{Cond: cond, TrueBlock: body, FalseBlock: exit})
+	next := loopFn.NewTemp(TypeI64, "next")
+	body.AddInstruction(&BinaryInst{Dest: next, Op: OpAdd, Left: cur, Right: NewConstInt(1, TypeI64)})
+	body.AddInstruction(&StoreInst{Val: next, Ptr: slot})
+	body.SetTerminator(&JumpTerminator{Target: hdr})
+	exit.SetTerminator(&ReturnTerminator{Val: cur})
+	prog.AddFunction(loopFn)
+
+	// Multi-block leaf with a self-loop edge (spin -> spin).
+	selfLoop := NewFunction("self_loop_leaf", TypeI64)
+	flag := selfLoop.AddParam("flag", TypeBool)
+	spin := selfLoop.NewBlock("spin")
+	done := selfLoop.NewBlock("done")
+	selfLoop.EntryBlock.SetTerminator(&BranchTerminator{Cond: flag, TrueBlock: spin, FalseBlock: done})
+	spin.SetTerminator(&BranchTerminator{Cond: flag, TrueBlock: spin, FalseBlock: done})
+	done.SetTerminator(&ReturnTerminator{Val: NewConstInt(1, TypeI64)})
+	prog.AddFunction(selfLoop)
+
+	mainFn := NewFunction("main", TypeI64)
+	r1 := mainFn.NewTemp(TypeI64, "r1")
+	r2 := mainFn.NewTemp(TypeI64, "r2")
+	sum := mainFn.NewTemp(TypeI64, "sum")
+	mainFn.EntryBlock.AddInstruction(&CallInst{Dest: r1, Callee: "loop_leaf", Args: []Value{NewConstInt(3, TypeI64)}})
+	mainFn.EntryBlock.AddInstruction(&CallInst{Dest: r2, Callee: "self_loop_leaf", Args: []Value{NewConstBool(false)}})
+	mainFn.EntryBlock.AddInstruction(&BinaryInst{Dest: sum, Op: OpAdd, Left: r1, Right: r2})
+	mainFn.EntryBlock.SetTerminator(&ReturnTerminator{Val: sum})
+	prog.AddFunction(mainFn)
+
+	if err := NewVerifier().Verify(prog); err != nil {
+		t.Fatalf("pre-inline verify failed: %v", err)
+	}
+	InlineLeafFunctions(prog)
+	assertVerifiedAfter(t, prog)
+
+	seenCalls := map[string]bool{}
+	for _, b := range mainFn.Blocks {
+		for _, inst := range b.Instructions {
+			if c, ok := inst.(*CallInst); ok {
+				seenCalls[c.Callee] = true
+			}
+		}
+	}
+	if !seenCalls["loop_leaf"] {
+		t.Fatal("expected loop-bearing multi-block leaf loop_leaf NOT to be inlined")
+	}
+	if !seenCalls["self_loop_leaf"] {
+		t.Fatal("expected self-looping leaf self_loop_leaf NOT to be inlined")
+	}
+}

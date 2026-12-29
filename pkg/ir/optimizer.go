@@ -288,10 +288,9 @@ func InlineLeafFunctions(prog *Program) {
 		if len(dom.rpo) == 0 || len(dom.rpo) > inlineMultiBlockMaxBlocks {
 			continue
 		}
-		// Reject back-edges (loops inside candidate) conservatively if desired?
-		// Actually bounded multi-block leaves with clean internal loops work fine
-		// as long as all instructions/terminators are pure and non-recursive;
-		// verify every instruction & terminator across reachable blocks.
+		// Reject back-edges (loops inside candidate) so loop-bearing helpers
+		// are never spliced into callers (preserving per-call attribution and
+		// single-pass RPO cloning invariants).
 		allowed := true
 		totalInsts := 0
 		retCount := 0
@@ -301,6 +300,7 @@ func InlineLeafFunctions(prog *Program) {
 				allowed = false
 				break
 			}
+			bbRPO := dom.rpoIndex[bb]
 			totalInsts += len(bb.Instructions)
 			if totalInsts > inlineMultiBlockMaxInsts {
 				allowed = false
@@ -320,11 +320,13 @@ func InlineLeafFunctions(prog *Program) {
 				retCount++
 				soleRetVal = t.Val
 			case *JumpTerminator:
-				if t.Target == nil || dom.rpoIndex[t.Target] == 0 {
+				if t.Target == nil || dom.rpoIndex[t.Target] == 0 || dom.rpoIndex[t.Target] <= bbRPO {
 					allowed = false
 				}
 			case *BranchTerminator:
-				if t.TrueBlock == nil || t.FalseBlock == nil || dom.rpoIndex[t.TrueBlock] == 0 || dom.rpoIndex[t.FalseBlock] == 0 {
+				if t.TrueBlock == nil || t.FalseBlock == nil ||
+					dom.rpoIndex[t.TrueBlock] == 0 || dom.rpoIndex[t.TrueBlock] <= bbRPO ||
+					dom.rpoIndex[t.FalseBlock] == 0 || dom.rpoIndex[t.FalseBlock] <= bbRPO {
 					allowed = false
 				}
 			case *UnreachableTerminator:
@@ -1875,6 +1877,10 @@ func FoldConstants(fn *Function) {
 							res = cLeft.Val > cRight.Val
 						case OpCmpGe:
 							res = cLeft.Val >= cRight.Val
+						case OpCmpULt:
+							res = uint64(cLeft.Val) < uint64(cRight.Val)
+						case OpCmpUGe:
+							res = uint64(cLeft.Val) >= uint64(cRight.Val)
 						default:
 							newInsts = append(newInsts, inst)
 							continue
