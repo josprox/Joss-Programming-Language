@@ -15,6 +15,7 @@ import (
 	"html"
 	"math"
 	"math/big"
+	"math/bits"
 	"net/url"
 	"strconv"
 	"strings"
@@ -612,7 +613,7 @@ func (r *Runtime) callBuiltinString(name string, args []interface{}) (interface{
 		}
 		return sample.Add(sample, low).Int64(), true
 
-	case "__joss_bit_and", "__joss_bit_or", "__joss_bit_xor":
+	case "__joss_bit_and", "__joss_bit_or", "__joss_bit_xor", "__joss_umulh":
 		var a, b int64
 		if len(args) >= 1 {
 			if v, ok := toInt64Safe(args[0]); ok {
@@ -625,6 +626,9 @@ func (r *Runtime) callBuiltinString(name string, args []interface{}) (interface{
 			}
 		}
 		switch name {
+		case "__joss_umulh":
+			hi, _ := bits.Mul64(uint64(a), uint64(b))
+			return int64(hi), true
 		case "__joss_bit_and":
 			return a & b, true
 		case "__joss_bit_or":

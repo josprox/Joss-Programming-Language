@@ -384,10 +384,12 @@ private static func commitDiskImageLocked(JossPureSQLiteConnection $conn, JossPu
         }
     }
     JossSQLiteRollbackJournal::commitOrCreate($conn->path, $expected, $newImage, JossPureSQLiteRegistry::$maxBytes)
-    // Clear cached snapshot so subsequent writes/reads observe exact committed header bytes.
-    $conn->cachedDb = null
-    $conn->loadedChangeCounter = - 1
-    $conn->loadedFileSize = - 1
+    // Keep cached snapshot warm by matching header metadata to the committed image.
+    map $newHdr = JossSQLiteFormat::parseHeader($newImage)
+    $snapshot->rawDiskImage = $newImage
+    $conn->cachedDb = $snapshot
+    $conn->loadedChangeCounter = intval($newHdr["changeCounter"])
+    $conn->loadedFileSize = $newImage->len()
 }
 
 private static func beginTx(JossPureSQLiteConnection $conn) : void {

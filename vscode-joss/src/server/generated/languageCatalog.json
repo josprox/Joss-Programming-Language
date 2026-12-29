@@ -118,6 +118,7 @@
     "__joss_tcp_read_line",
     "__joss_tcp_write",
     "__joss_timezone_data",
+    "__joss_umulh",
     "__joss_value_kind",
     "__joss_view_copy",
     "__joss_view_load",

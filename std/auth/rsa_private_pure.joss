@@ -366,41 +366,54 @@ private func __joss_bi_pad(array<int> $a, int $k) : array<int> {
 }
 
 // The DER and CRT helpers use 16-bit limbs. Pack only the hot Montgomery
-// loop into 30-bit limbs so products plus both carries fit a signed int.
-private func __joss_bi_repack(array<int> $input, int $from, int $to) : array<int> {
+// loop into 64-bit unsigned limbs using the native __joss_umulh intrinsic.
+private func __joss_bi_pack64(array<int> $input) : array<int> {
     array<int> $out = []
-    int $pending = 0
-    int $bits = 0
-    int $mask = (1 << $to) - 1
-    foreach ($input as $word) {
-        $pending = $pending + ($word << $bits)
-        $bits += $from
-        while ($bits >= $to) {
-            $out[] = __joss_bit_and($pending, $mask)
-            $pending = $pending >> $to
-            $bits -= $to
+    int $n = count($input)
+    int $i = 0
+    while ($i < $n) {
+        int $w = $input[$i]
+        ($i + 1 < $n) ? {
+            $w = __joss_bit_or($w, $input[$i + 1] << 16)
         }
-    }
-    ($bits > 0) ? {
-        $out[] = $pending
+        ($i + 2 < $n) ? {
+            $w = __joss_bit_or($w, $input[$i + 2] << 32)
+        }
+        ($i + 3 < $n) ? {
+            $w = __joss_bit_or($w, $input[$i + 3] << 48)
+        }
+        $out[] = $w
+        $i += 4
     }
     return $out
 }
 
-private func __joss_bi_mont_inv30(int $n0) : int {
-    // Computes -n0^(-1) mod 2^30 for odd n0 via Newton-Raphson.
-    int $inv = 1
-    int $i = 0
-    while ($i < 5) {
-        $inv = __joss_bit_and($inv * (2 - __joss_bit_and($n0 * $inv, 1073741823)), 1073741823)
-        $i++
+private func __joss_bi_unpack64(array<int> $input) : array<int> {
+    array<int> $out = []
+    foreach ($input as $w) {
+        $out[] = __joss_bit_and($w, 65535)
+        $out[] = __joss_bit_and($w >> 16, 65535)
+        $out[] = __joss_bit_and($w >> 32, 65535)
+        $out[] = __joss_bit_and($w >> 48, 65535)
     }
-    return __joss_bit_and(1073741824 - $inv, 1073741823)
+    return $out
 }
 
-private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k, array<int> $t, array<int> $out): void {
-    // Montgomery CIOS multiplication in base 2^30 (zero divisions, zero heap allocations).
+private func __joss_bi_mont_inv64(int $n0) : int {
+    // Computes -n0^(-1) mod 2^64 for odd n0 via Newton-Raphson.
+    int $inv = 1
+    int $i = 0
+    while ($i < 6) {
+        $inv = $inv * (2 - ($n0 * $inv))
+        $i++
+    }
+    return 0 - $inv
+}
+
+private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k, array<int> $t, array<int> $out) : void {
+    // Montgomery CIOS multiplication in base 2^64 (zero divisions, zero heap allocations).
     // $t must have length >= $k + 2; $out must have length >= $k and not alias $a, $b, or $mod.
+    int $bias = 1 << 63
     int $z = 0
     while ($z < $k + 2) {
         $t[$z] = 0
@@ -412,42 +425,61 @@ private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $m
         int $carry = 0
         int $j = 0
         while ($j < $k) {
-            int $cur = $t[$j] + ($ai * $b[$j]) + $carry
-            $t[$j] = __joss_bit_and($cur, 1073741823)
-            $carry = $cur >> 30
+            int $bj = $b[$j]
+            int $lo = $ai * $bj
+            int $hi = __joss_umulh($ai, $bj)
+            int $s1 = $t[$j] + $lo
+            int $c1 = (__joss_bit_xor($s1, $bias) < __joss_bit_xor($lo, $bias)) ? 1 : 0
+            int $s2 = $s1 + $carry
+            int $c2 = (__joss_bit_xor($s2, $bias) < __joss_bit_xor($carry, $bias)) ? 1 : 0
+            $t[$j] = $s2
+            $carry = $hi + $c1 + $c2
             $j++
         }
         int $top = $t[$k] + $carry
-        $t[$k] = __joss_bit_and($top, 1073741823)
-        $t[$k + 1] = $top >> 30
+        int $ctop = (__joss_bit_xor($top, $bias) < __joss_bit_xor($carry, $bias)) ? 1 : 0
+        $t[$k] = $top
+        $t[$k + 1] = $ctop
 
-        int $m = __joss_bit_and($t[0] * $m0, 1073741823)
-        int $c0 = ($t[0] + ($m * $mod[0])) >> 30
-        $carry = $c0
+        int $m = $t[0] * $m0
+        int $lo0 = $m * $mod[0]
+        int $hi0 = __joss_umulh($m, $mod[0])
+        int $s0 = $t[0] + $lo0
+        int $c0 = (__joss_bit_xor($s0, $bias) < __joss_bit_xor($lo0, $bias)) ? 1 : 0
+        $carry = $hi0 + $c0
         $j = 1
         while ($j < $k) {
-            int $cur = $t[$j] + ($m * $mod[$j]) + $carry
-            $t[$j - 1] = __joss_bit_and($cur, 1073741823)
-            $carry = $cur >> 30
+            int $mj = $mod[$j]
+            int $lo = $m * $mj
+            int $hi = __joss_umulh($m, $mj)
+            int $s1 = $t[$j] + $lo
+            int $c1 = (__joss_bit_xor($s1, $bias) < __joss_bit_xor($lo, $bias)) ? 1 : 0
+            int $s2 = $s1 + $carry
+            int $c2 = (__joss_bit_xor($s2, $bias) < __joss_bit_xor($carry, $bias)) ? 1 : 0
+            $t[$j - 1] = $s2
+            $carry = $hi + $c1 + $c2
             $j++
         }
         int $end = $t[$k] + $carry
-        $t[$k - 1] = __joss_bit_and($end, 1073741823)
-        $t[$k] = $t[$k + 1] + ($end >> 30)
+        int $cend = (__joss_bit_xor($end, $bias) < __joss_bit_xor($carry, $bias)) ? 1 : 0
+        $t[$k - 1] = $end
+        $t[$k] = $t[$k + 1] + $cend
         $t[$k + 1] = 0
         $i++
     }
 
     // Conditional final subtraction: if t >= mod, t = t - mod.
-    int $ge = ($t[$k] > 0) ? 1 : 0
+    int $ge = ($t[$k] != 0) ? 1 : 0
     ($ge == 0) ? {
         int $idx = $k - 1
         while ($idx >= 0) {
-            ($t[$idx] > $mod[$idx]) ? {
+            int $tu = __joss_bit_xor($t[$idx], $bias)
+            int $mu = __joss_bit_xor($mod[$idx], $bias)
+            ($tu > $mu) ? {
                 $ge = 1
                 break
             }
-            ($t[$idx] < $mod[$idx]) ? {
+            ($tu < $mu) ? {
                 break
             }
             $idx--
@@ -459,14 +491,13 @@ private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $m
     while ($p < $k) {
         int $val = $t[$p]
         ($ge == 1) ? {
-            int $d = $val - $mod[$p] - $borrow
-            ($d < 0) ? {
-                $d = $d + 1073741824
-                $borrow = 1
-            } : {
-                $borrow = 0
-            }
-            $val = $d
+            int $mp = $mod[$p]
+            int $d1 = $val - $mp
+            int $b1 = (__joss_bit_xor($val, $bias) < __joss_bit_xor($mp, $bias)) ? 1 : 0
+            int $d2 = $d1 - $borrow
+            int $b2 = (__joss_bit_xor($d1, $bias) < __joss_bit_xor($borrow, $bias)) ? 1 : 0
+            $val = $d2
+            $borrow = $b1 + $b2
         }
         $out[$p] = $val
         $p++
@@ -491,28 +522,32 @@ private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, i
 }
 
 private func __joss_bi_mont_r2(array<int> $modPad, int $k) : array<int> {
-    // Computes R^2 mod mod where R = (2^30)^k via 2*k*30 modular doublings.
+    // Computes R^2 mod mod where R = (2^64)^k via 2*k*64 modular doublings.
+    int $bias = 1 << 63
     array<int> $r = __joss_bi_pad([1], $k)
-    int $totalBits = 2 * $k * 30
+    int $totalBits = 2 * $k * 64
     int $bit = 0
     while ($bit < $totalBits) {
         int $carry = 0
         int $i = 0
         while ($i < $k) {
-            int $v = ($r[$i] << 1) + $carry
-            $r[$i] = __joss_bit_and($v, 1073741823)
-            $carry = $v >> 30
+            int $ri = $r[$i]
+            int $nextCarry = ($ri < 0) ? 1 : 0
+            $r[$i] = ($ri << 1) + $carry
+            $carry = $nextCarry
             $i++
         }
-        int $ge = ($carry > 0) ? 1 : 0
+        int $ge = ($carry != 0) ? 1 : 0
         ($ge == 0) ? {
             int $idx = $k - 1
             while ($idx >= 0) {
-                ($r[$idx] > $modPad[$idx]) ? {
+                int $ru = __joss_bit_xor($r[$idx], $bias)
+                int $mu = __joss_bit_xor($modPad[$idx], $bias)
+                ($ru > $mu) ? {
                     $ge = 1
                     break
                 }
-                ($r[$idx] < $modPad[$idx]) ? {
+                ($ru < $mu) ? {
                     break
                 }
                 $idx--
@@ -522,14 +557,14 @@ private func __joss_bi_mont_r2(array<int> $modPad, int $k) : array<int> {
             int $borrow = 0
             int $j = 0
             while ($j < $k) {
-                int $d = $r[$j] - $modPad[$j] - $borrow
-                ($d < 0) ? {
-                    $d = $d + 1073741824
-                    $borrow = 1
-                } : {
-                    $borrow = 0
-                }
-                $r[$j] = $d
+                int $rj = $r[$j]
+                int $mj = $modPad[$j]
+                int $d1 = $rj - $mj
+                int $b1 = (__joss_bit_xor($rj, $bias) < __joss_bit_xor($mj, $bias)) ? 1 : 0
+                int $d2 = $d1 - $borrow
+                int $b2 = (__joss_bit_xor($d1, $bias) < __joss_bit_xor($borrow, $bias)) ? 1 : 0
+                $r[$j] = $d2
+                $borrow = $b1 + $b2
                 $j++
             }
         }
@@ -540,13 +575,13 @@ private func __joss_bi_mont_r2(array<int> $modPad, int $k) : array<int> {
 
 private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod) : array<int> {
     array<int> $tm = __joss_bi_trim($mod)
-    array<int> $modPad = __joss_bi_repack($tm, 16, 30)
+    array<int> $modPad = __joss_bi_pack64($tm)
     defer __joss_rsa_wipe($modPad)
     int $k = count($modPad)
-    int $m0 = __joss_bi_mont_inv30($modPad[0])
+    int $m0 = __joss_bi_mont_inv64($modPad[0])
     array<int> $onePad = __joss_bi_pad([1], $k)
     array<int> $rr = __joss_bi_mont_r2($modPad, $k)
-    array<int> $baseMod = __joss_bi_pad(__joss_bi_repack(__joss_bi_mod($base, $tm), 16, 30), $k)
+    array<int> $baseMod = __joss_bi_pad(__joss_bi_pack64(__joss_bi_mod($base, $tm)), $k)
 
     // Pre-allocated scratch and ping-pong buffers reused across all Montgomery muls.
     array<int> $t = []
@@ -628,7 +663,7 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
     }
 
     __joss_bi_mont_mul_into($result, $onePad, $modPad, $m0, $k, $t, $next)
-    return __joss_bi_trim(__joss_bi_repack($next, 30, 16))
+    return __joss_bi_trim(__joss_bi_unpack64($next))
 }
 
 // Builds EMSA-PKCS1-v1_5 padded message for SHA-256 (RFC 8017 section 9.2).

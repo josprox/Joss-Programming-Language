@@ -19144,6 +19144,7 @@
         "std/auth/rsa_private_pure.joss:__joss_bi_mod",
         "std/auth/rsa_private_pure.joss:__joss_bi_modpow",
         "std/auth/rsa_private_pure.joss:__joss_bi_mul",
+        "std/auth/rsa_private_pure.joss:__joss_bi_pack64",
         "std/auth/rsa_private_pure.joss:__joss_bi_pad",
         "std/auth/rsa_private_pure.joss:__joss_bi_shl1",
         "std/auth/rsa_private_pure.joss:__joss_bi_sub",
