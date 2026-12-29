@@ -4,48 +4,222 @@ public class JossChaCha20 {
         return $bytes[$index] + ($bytes[$index + 1] << 8) + ($bytes[$index + 2] << 16) + ($bytes[$index + 3] << 24)
     }
 
-    private static func rotate(int $value, int $shift): int {
-        return __joss_bit_and($value << $shift, 4294967295) + ($value >> (32 - $shift))
-    }
-
-    private static func quarter(array<int> $state, int $a, int $b, int $c, int $d): void {
-        $state[$a] = __joss_bit_and($state[$a] + $state[$b], 4294967295)
-        $state[$d] = self::rotate(__joss_bit_xor($state[$d], $state[$a]), 16)
-        $state[$c] = __joss_bit_and($state[$c] + $state[$d], 4294967295)
-        $state[$b] = self::rotate(__joss_bit_xor($state[$b], $state[$c]), 12)
-        $state[$a] = __joss_bit_and($state[$a] + $state[$b], 4294967295)
-        $state[$d] = self::rotate(__joss_bit_xor($state[$d], $state[$a]), 8)
-        $state[$c] = __joss_bit_and($state[$c] + $state[$d], 4294967295)
-        $state[$b] = self::rotate(__joss_bit_xor($state[$b], $state[$c]), 7)
+    private static func blockInto(array<int> $initial, array<int> $bytes): void {
+        int $x0 = $initial[0]
+        int $x1 = $initial[1]
+        int $x2 = $initial[2]
+        int $x3 = $initial[3]
+        int $x4 = $initial[4]
+        int $x5 = $initial[5]
+        int $x6 = $initial[6]
+        int $x7 = $initial[7]
+        int $x8 = $initial[8]
+        int $x9 = $initial[9]
+        int $x10 = $initial[10]
+        int $x11 = $initial[11]
+        int $x12 = $initial[12]
+        int $x13 = $initial[13]
+        int $x14 = $initial[14]
+        int $x15 = $initial[15]
+        int $t = 0
+        int $round = 0
+        while ($round < 10) {
+            // Column round 0: (0, 4, 8, 12)
+            $x0 = __joss_bit_and($x0 + $x4, 4294967295)
+            $t = __joss_bit_xor($x12, $x0)
+            $x12 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x8 = __joss_bit_and($x8 + $x12, 4294967295)
+            $t = __joss_bit_xor($x4, $x8)
+            $x4 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x0 = __joss_bit_and($x0 + $x4, 4294967295)
+            $t = __joss_bit_xor($x12, $x0)
+            $x12 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x8 = __joss_bit_and($x8 + $x12, 4294967295)
+            $t = __joss_bit_xor($x4, $x8)
+            $x4 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Column round 1: (1, 5, 9, 13)
+            $x1 = __joss_bit_and($x1 + $x5, 4294967295)
+            $t = __joss_bit_xor($x13, $x1)
+            $x13 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x9 = __joss_bit_and($x9 + $x13, 4294967295)
+            $t = __joss_bit_xor($x5, $x9)
+            $x5 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x1 = __joss_bit_and($x1 + $x5, 4294967295)
+            $t = __joss_bit_xor($x13, $x1)
+            $x13 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x9 = __joss_bit_and($x9 + $x13, 4294967295)
+            $t = __joss_bit_xor($x5, $x9)
+            $x5 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Column round 2: (2, 6, 10, 14)
+            $x2 = __joss_bit_and($x2 + $x6, 4294967295)
+            $t = __joss_bit_xor($x14, $x2)
+            $x14 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x10 = __joss_bit_and($x10 + $x14, 4294967295)
+            $t = __joss_bit_xor($x6, $x10)
+            $x6 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x2 = __joss_bit_and($x2 + $x6, 4294967295)
+            $t = __joss_bit_xor($x14, $x2)
+            $x14 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x10 = __joss_bit_and($x10 + $x14, 4294967295)
+            $t = __joss_bit_xor($x6, $x10)
+            $x6 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Column round 3: (3, 7, 11, 15)
+            $x3 = __joss_bit_and($x3 + $x7, 4294967295)
+            $t = __joss_bit_xor($x15, $x3)
+            $x15 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x11 = __joss_bit_and($x11 + $x15, 4294967295)
+            $t = __joss_bit_xor($x7, $x11)
+            $x7 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x3 = __joss_bit_and($x3 + $x7, 4294967295)
+            $t = __joss_bit_xor($x15, $x3)
+            $x15 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x11 = __joss_bit_and($x11 + $x15, 4294967295)
+            $t = __joss_bit_xor($x7, $x11)
+            $x7 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Diagonal round 0: (0, 5, 10, 15)
+            $x0 = __joss_bit_and($x0 + $x5, 4294967295)
+            $t = __joss_bit_xor($x15, $x0)
+            $x15 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x10 = __joss_bit_and($x10 + $x15, 4294967295)
+            $t = __joss_bit_xor($x5, $x10)
+            $x5 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x0 = __joss_bit_and($x0 + $x5, 4294967295)
+            $t = __joss_bit_xor($x15, $x0)
+            $x15 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x10 = __joss_bit_and($x10 + $x15, 4294967295)
+            $t = __joss_bit_xor($x5, $x10)
+            $x5 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Diagonal round 1: (1, 6, 11, 12)
+            $x1 = __joss_bit_and($x1 + $x6, 4294967295)
+            $t = __joss_bit_xor($x12, $x1)
+            $x12 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x11 = __joss_bit_and($x11 + $x12, 4294967295)
+            $t = __joss_bit_xor($x6, $x11)
+            $x6 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x1 = __joss_bit_and($x1 + $x6, 4294967295)
+            $t = __joss_bit_xor($x12, $x1)
+            $x12 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x11 = __joss_bit_and($x11 + $x12, 4294967295)
+            $t = __joss_bit_xor($x6, $x11)
+            $x6 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Diagonal round 2: (2, 7, 8, 13)
+            $x2 = __joss_bit_and($x2 + $x7, 4294967295)
+            $t = __joss_bit_xor($x13, $x2)
+            $x13 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x8 = __joss_bit_and($x8 + $x13, 4294967295)
+            $t = __joss_bit_xor($x7, $x8)
+            $x7 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x2 = __joss_bit_and($x2 + $x7, 4294967295)
+            $t = __joss_bit_xor($x13, $x2)
+            $x13 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x8 = __joss_bit_and($x8 + $x13, 4294967295)
+            $t = __joss_bit_xor($x7, $x8)
+            $x7 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            // Diagonal round 3: (3, 4, 9, 14)
+            $x3 = __joss_bit_and($x3 + $x4, 4294967295)
+            $t = __joss_bit_xor($x14, $x3)
+            $x14 = __joss_bit_and($t << 16, 4294967295) + ($t >> 16)
+            $x9 = __joss_bit_and($x9 + $x14, 4294967295)
+            $t = __joss_bit_xor($x4, $x9)
+            $x4 = __joss_bit_and($t << 12, 4294967295) + ($t >> 20)
+            $x3 = __joss_bit_and($x3 + $x4, 4294967295)
+            $t = __joss_bit_xor($x14, $x3)
+            $x14 = __joss_bit_and($t << 8, 4294967295) + ($t >> 24)
+            $x9 = __joss_bit_and($x9 + $x14, 4294967295)
+            $t = __joss_bit_xor($x4, $x9)
+            $x4 = __joss_bit_and($t << 7, 4294967295) + ($t >> 25)
+            $round++
+        }
+        int $w = __joss_bit_and($x0 + $initial[0], 4294967295)
+        $bytes[0] = __joss_bit_and($w, 255)
+        $bytes[1] = __joss_bit_and($w >> 8, 255)
+        $bytes[2] = __joss_bit_and($w >> 16, 255)
+        $bytes[3] = $w >> 24
+        $w = __joss_bit_and($x1 + $initial[1], 4294967295)
+        $bytes[4] = __joss_bit_and($w, 255)
+        $bytes[5] = __joss_bit_and($w >> 8, 255)
+        $bytes[6] = __joss_bit_and($w >> 16, 255)
+        $bytes[7] = $w >> 24
+        $w = __joss_bit_and($x2 + $initial[2], 4294967295)
+        $bytes[8] = __joss_bit_and($w, 255)
+        $bytes[9] = __joss_bit_and($w >> 8, 255)
+        $bytes[10] = __joss_bit_and($w >> 16, 255)
+        $bytes[11] = $w >> 24
+        $w = __joss_bit_and($x3 + $initial[3], 4294967295)
+        $bytes[12] = __joss_bit_and($w, 255)
+        $bytes[13] = __joss_bit_and($w >> 8, 255)
+        $bytes[14] = __joss_bit_and($w >> 16, 255)
+        $bytes[15] = $w >> 24
+        $w = __joss_bit_and($x4 + $initial[4], 4294967295)
+        $bytes[16] = __joss_bit_and($w, 255)
+        $bytes[17] = __joss_bit_and($w >> 8, 255)
+        $bytes[18] = __joss_bit_and($w >> 16, 255)
+        $bytes[19] = $w >> 24
+        $w = __joss_bit_and($x5 + $initial[5], 4294967295)
+        $bytes[20] = __joss_bit_and($w, 255)
+        $bytes[21] = __joss_bit_and($w >> 8, 255)
+        $bytes[22] = __joss_bit_and($w >> 16, 255)
+        $bytes[23] = $w >> 24
+        $w = __joss_bit_and($x6 + $initial[6], 4294967295)
+        $bytes[24] = __joss_bit_and($w, 255)
+        $bytes[25] = __joss_bit_and($w >> 8, 255)
+        $bytes[26] = __joss_bit_and($w >> 16, 255)
+        $bytes[27] = $w >> 24
+        $w = __joss_bit_and($x7 + $initial[7], 4294967295)
+        $bytes[28] = __joss_bit_and($w, 255)
+        $bytes[29] = __joss_bit_and($w >> 8, 255)
+        $bytes[30] = __joss_bit_and($w >> 16, 255)
+        $bytes[31] = $w >> 24
+        $w = __joss_bit_and($x8 + $initial[8], 4294967295)
+        $bytes[32] = __joss_bit_and($w, 255)
+        $bytes[33] = __joss_bit_and($w >> 8, 255)
+        $bytes[34] = __joss_bit_and($w >> 16, 255)
+        $bytes[35] = $w >> 24
+        $w = __joss_bit_and($x9 + $initial[9], 4294967295)
+        $bytes[36] = __joss_bit_and($w, 255)
+        $bytes[37] = __joss_bit_and($w >> 8, 255)
+        $bytes[38] = __joss_bit_and($w >> 16, 255)
+        $bytes[39] = $w >> 24
+        $w = __joss_bit_and($x10 + $initial[10], 4294967295)
+        $bytes[40] = __joss_bit_and($w, 255)
+        $bytes[41] = __joss_bit_and($w >> 8, 255)
+        $bytes[42] = __joss_bit_and($w >> 16, 255)
+        $bytes[43] = $w >> 24
+        $w = __joss_bit_and($x11 + $initial[11], 4294967295)
+        $bytes[44] = __joss_bit_and($w, 255)
+        $bytes[45] = __joss_bit_and($w >> 8, 255)
+        $bytes[46] = __joss_bit_and($w >> 16, 255)
+        $bytes[47] = $w >> 24
+        $w = __joss_bit_and($x12 + $initial[12], 4294967295)
+        $bytes[48] = __joss_bit_and($w, 255)
+        $bytes[49] = __joss_bit_and($w >> 8, 255)
+        $bytes[50] = __joss_bit_and($w >> 16, 255)
+        $bytes[51] = $w >> 24
+        $w = __joss_bit_and($x13 + $initial[13], 4294967295)
+        $bytes[52] = __joss_bit_and($w, 255)
+        $bytes[53] = __joss_bit_and($w >> 8, 255)
+        $bytes[54] = __joss_bit_and($w >> 16, 255)
+        $bytes[55] = $w >> 24
+        $w = __joss_bit_and($x14 + $initial[14], 4294967295)
+        $bytes[56] = __joss_bit_and($w, 255)
+        $bytes[57] = __joss_bit_and($w >> 8, 255)
+        $bytes[58] = __joss_bit_and($w >> 16, 255)
+        $bytes[59] = $w >> 24
+        $w = __joss_bit_and($x15 + $initial[15], 4294967295)
+        $bytes[60] = __joss_bit_and($w, 255)
+        $bytes[61] = __joss_bit_and($w >> 8, 255)
+        $bytes[62] = __joss_bit_and($w >> 16, 255)
+        $bytes[63] = $w >> 24
     }
 
     private static func block(array<int> $initial): array<int> {
-        array<int> $state = []
-        foreach ($initial as $word) {
-            $state[] = $word
-        }
-        int $round = 0
-        while ($round < 10) {
-            self::quarter($state, 0, 4, 8, 12)
-            self::quarter($state, 1, 5, 9, 13)
-            self::quarter($state, 2, 6, 10, 14)
-            self::quarter($state, 3, 7, 11, 15)
-            self::quarter($state, 0, 5, 10, 15)
-            self::quarter($state, 1, 6, 11, 12)
-            self::quarter($state, 2, 7, 8, 13)
-            self::quarter($state, 3, 4, 9, 14)
-            $round++
-        }
-        array<int> $bytes = []
-        int $index = 0
-        while ($index < 16) {
-            int $word = __joss_bit_and($state[$index] + $initial[$index], 4294967295)
-            $bytes[] = __joss_bit_and($word, 255)
-            $bytes[] = __joss_bit_and($word >> 8, 255)
-            $bytes[] = __joss_bit_and($word >> 16, 255)
-            $bytes[] = $word >> 24
-            $index++
-        }
+        array<int> $bytes = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+        self::blockInto($initial, $bytes)
         return $bytes
     }
 
@@ -78,10 +252,16 @@ public class JossChaCha20 {
         $state[] = self::word($nonce, 4)
         $state[] = self::word($nonce, 8)
 
+        array<int> $stream = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
         array<int> $output = []
         $offset = 0
         while ($offset < $length) {
-            array<int> $stream = self::block($state)
+            self::blockInto($state, $stream)
             int $index = 0
             while ($index < 64 && $offset < $length) {
                 int $byte = $input[$offset]

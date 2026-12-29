@@ -398,12 +398,12 @@ private func __joss_bi_mont_inv30(int $n0) : int {
     return __joss_bit_and(1073741824 - $inv, 1073741823)
 }
 
-private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k): array<int> {
-    // Montgomery CIOS multiplication in base 2^30 (zero divisions).
-    array<int> $t = []
+private func __joss_bi_mont_mul_into(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k, array<int> $t, array<int> $out) : void {
+    // Montgomery CIOS multiplication in base 2^30 (zero divisions, zero heap allocations).
+    // $t must have length >= $k + 2; $out must have length >= $k and not alias $a, $b, or $mod.
     int $z = 0
     while ($z < $k + 2) {
-        $t[] = 0
+        $t[$z] = 0
         $z++
     }
     int $i = 0
@@ -454,7 +454,6 @@ private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, i
         }
     }
 
-    array<int> $out = []
     int $borrow = 0
     int $p = 0
     while ($p < $k) {
@@ -469,9 +468,25 @@ private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, i
             }
             $val = $d
         }
-        $out[] = $val
+        $out[$p] = $val
         $p++
     }
+}
+
+private func __joss_bi_mont_mul(array<int> $a, array<int> $b, array<int> $mod, int $m0, int $k): array<int> {
+    array<int> $t = []
+    int $z = 0
+    while ($z < $k + 2) {
+        $t[] = 0
+        $z++
+    }
+    array<int> $out = []
+    int $p = 0
+    while ($p < $k) {
+        $out[] = 0
+        $p++
+    }
+    __joss_bi_mont_mul_into($a, $b, $mod, $m0, $k, $t, $out)
     return $out
 }
 
@@ -532,28 +547,88 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
     array<int> $onePad = __joss_bi_pad([1], $k)
     array<int> $rr = __joss_bi_mont_r2($modPad, $k)
     array<int> $baseMod = __joss_bi_pad(__joss_bi_repack(__joss_bi_mod($base, $tm), 16, 30), $k)
-    array<int> $result = __joss_bi_mont_mul($onePad, $rr, $modPad, $m0, $k)
-    array<int> $b = __joss_bi_mont_mul($baseMod, $rr, $modPad, $m0, $k)
-    int $n = count($exp)
-    int $i = 0
-    while ($i < $n) {
-        int $limb = $exp[$i]
-        int $bit = 0
-        while ($bit < 16) {
-            int $isLast = ($i == $n - 1 && ($limb >> $bit) == 0) ? 1 : 0
-            ($isLast == 1) ? {
-                break
-            }
-            (__joss_bit_and($limb >> $bit, 1) == 1) ? {
-                $result = __joss_bi_mont_mul($result, $b, $modPad, $m0, $k)
-            }
-            $b = __joss_bi_mont_mul($b, $b, $modPad, $m0, $k)
-            $bit++
-        }
-        $i++
+
+    // Pre-allocated scratch and ping-pong buffers reused across all Montgomery muls.
+    array<int> $t = []
+    int $z = 0
+    while ($z < $k + 2) {
+        $t[] = 0
+        $z++
     }
-    array<int> $out = __joss_bi_mont_mul($result, $onePad, $modPad, $m0, $k)
-    return __joss_bi_trim(__joss_bi_repack($out, 30, 16))
+    array<int> $result = []
+    array<int> $next = []
+    array<int> $bMont = []
+    int $p = 0
+    while ($p < $k) {
+        $result[] = 0
+        $next[] = 0
+        $bMont[] = 0
+        $p++
+    }
+
+    __joss_bi_mont_mul_into($onePad, $rr, $modPad, $m0, $k, $t, $result)
+    __joss_bi_mont_mul_into($baseMod, $rr, $modPad, $m0, $k, $t, $bMont)
+
+    // Fixed-window (w=4) precomputation table: table[i] = b^i in Montgomery form for i = 0..15.
+    array<array<int>> $table = []
+    array<int> $t0 = []
+    $p = 0
+    while ($p < $k) {
+        $t0[] = $result[$p]
+        $p++
+    }
+    $table[] = $t0
+    $table[] = $bMont
+    int $wIdx = 2
+    while ($wIdx < 16) {
+        array<int> $entry = []
+        $p = 0
+        while ($p < $k) {
+            $entry[] = 0
+            $p++
+        }
+        __joss_bi_mont_mul_into($table[$wIdx - 1], $bMont, $modPad, $m0, $k, $t, $entry)
+        $table[] = $entry
+        $wIdx++
+    }
+
+    // Left-to-right fixed-window (w=4) exponentiation. Each 16-bit limb holds 4 windows.
+    int $started = 0
+    int $i = count($exp) - 1
+    while ($i >= 0) {
+        int $limb = $exp[$i]
+        int $shift = 12
+        while ($shift >= 0) {
+            int $win = __joss_bit_and($limb >> $shift, 15)
+            ($started == 0) ? {
+                ($win != 0) ? {
+                    array<int> $tw = $table[$win]
+                    $p = 0
+                    while ($p < $k) {
+                        $result[$p] = $tw[$p]
+                        $p++
+                    }
+                    $started = 1
+                }
+            } : {
+                __joss_bi_mont_mul_into($result, $result, $modPad, $m0, $k, $t, $next)
+                __joss_bi_mont_mul_into($next, $next, $modPad, $m0, $k, $t, $result)
+                __joss_bi_mont_mul_into($result, $result, $modPad, $m0, $k, $t, $next)
+                __joss_bi_mont_mul_into($next, $next, $modPad, $m0, $k, $t, $result)
+                ($win != 0) ? {
+                    __joss_bi_mont_mul_into($result, $table[$win], $modPad, $m0, $k, $t, $next)
+                    array<int> $tmp = $result
+                    $result = $next
+                    $next = $tmp
+                }
+            }
+            $shift -= 4
+        }
+        $i--
+    }
+
+    __joss_bi_mont_mul_into($result, $onePad, $modPad, $m0, $k, $t, $next)
+    return __joss_bi_trim(__joss_bi_repack($next, 30, 16))
 }
 
 // Builds EMSA-PKCS1-v1_5 padded message for SHA-256 (RFC 8017 section 9.2).

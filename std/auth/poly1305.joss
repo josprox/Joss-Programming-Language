@@ -15,34 +15,46 @@ public class JossPoly1305 {
     }
 
     private static func multiply(array<int> $accumulator, array<int> $r): void {
-        array<int> $product = [0, 0, 0, 0, 0]
-        int $i = 0
-        while ($i < 5) {
-            int $j = 0
-            while ($j < 5) {
-                int $index = $i + $j
-                int $term = $accumulator[$i] * $r[$j]
-                // Limbs beyond bit 130 wrap with a factor of five.
-                ($index >= 5) ? {
-                    $index -= 5
-                    $term *= 5
-                }
-                $product[$index] = $product[$index] + $term
-                $j++
-            }
-            $i++
-        }
+        int $a0 = $accumulator[0]
+        int $a1 = $accumulator[1]
+        int $a2 = $accumulator[2]
+        int $a3 = $accumulator[3]
+        int $a4 = $accumulator[4]
+        int $r0 = $r[0]
+        int $r1 = $r[1]
+        int $r2 = $r[2]
+        int $r3 = $r[3]
+        int $r4 = $r[4]
+        int $s1 = $r1 * 5
+        int $s2 = $r2 * 5
+        int $s3 = $r3 * 5
+        int $s4 = $r4 * 5
+        int $p0 = $a0 * $r0 + $a1 * $s4 + $a2 * $s3 + $a3 * $s2 + $a4 * $s1
+        int $p1 = $a0 * $r1 + $a1 * $r0 + $a2 * $s4 + $a3 * $s3 + $a4 * $s2
+        int $p2 = $a0 * $r2 + $a1 * $r1 + $a2 * $r0 + $a3 * $s4 + $a4 * $s3
+        int $p3 = $a0 * $r3 + $a1 * $r2 + $a2 * $r1 + $a3 * $r0 + $a4 * $s4
+        int $p4 = $a0 * $r4 + $a1 * $r3 + $a2 * $r2 + $a3 * $r1 + $a4 * $r0
         int $carry = 0
-        $i = 0
-        while ($i < 5) {
-            int $value = $product[$i] + $carry
-            $accumulator[$i] = __joss_bit_and($value, 67108863)
-            $carry = $value >> 26
-            $i++
-        }
-        int $low = $accumulator[0] + 5 * $carry
+        $a0 = __joss_bit_and($p0, 67108863)
+        $carry = $p0 >> 26
+        int $v = $p1 + $carry
+        $a1 = __joss_bit_and($v, 67108863)
+        $carry = $v >> 26
+        $v = $p2 + $carry
+        $a2 = __joss_bit_and($v, 67108863)
+        $carry = $v >> 26
+        $v = $p3 + $carry
+        $a3 = __joss_bit_and($v, 67108863)
+        $carry = $v >> 26
+        $v = $p4 + $carry
+        $a4 = __joss_bit_and($v, 67108863)
+        $carry = $v >> 26
+        int $low = $a0 + 5 * $carry
         $accumulator[0] = __joss_bit_and($low, 67108863)
-        $accumulator[1] = $accumulator[1] + ($low >> 26)
+        $accumulator[1] = $a1 + ($low >> 26)
+        $accumulator[2] = $a2
+        $accumulator[3] = $a3
+        $accumulator[4] = $a4
     }
 
     private static func finish(array<int> $accumulator, array<int> $key) : array<int> {
@@ -123,30 +135,31 @@ public class JossPoly1305 {
         $clamped[] = 0
         array<int> $r = self::limbs($clamped)
         array<int> $accumulator = [0, 0, 0, 0, 0]
+        array<int> $block = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $offset = 0
         int $length = count($message)
         while ($offset < $length) {
-            array<int> $block = []
             $index = 0
             while ($index < 16 && $offset < $length) {
                 int $byte = $message[$offset]
                 guard ($byte >= 0 && $byte <= 255) : {
                     throw "Invalid Poly1305 message byte"
                 }
-                $block[] = $byte
+                $block[$index] = $byte
                 $index++
                 $offset++
             }
-            $block[] = 1
-            while (count($block) < 17) {
-                $block[] = 0
-            }
-            array<int> $limbs = self::limbs($block)
-            $index = 0
-            while ($index < 5) {
-                $accumulator[$index] = $accumulator[$index] + $limbs[$index]
+            $block[$index] = 1
+            $index++
+            while ($index < 17) {
+                $block[$index] = 0
                 $index++
             }
+            $accumulator[0] = $accumulator[0] + __joss_bit_and(self::word($block, 0), 67108863)
+            $accumulator[1] = $accumulator[1] + __joss_bit_and(self::word($block, 3) >> 2, 67108863)
+            $accumulator[2] = $accumulator[2] + __joss_bit_and(self::word($block, 6) >> 4, 67108863)
+            $accumulator[3] = $accumulator[3] + __joss_bit_and(self::word($block, 9) >> 6, 67108863)
+            $accumulator[4] = $accumulator[4] + (self::word($block, 12) >> 8) + ($block[16] << 24)
             self::multiply($accumulator, $r)
         }
         return self::finish($accumulator, $key)
