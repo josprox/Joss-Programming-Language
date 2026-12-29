@@ -21,10 +21,77 @@ public class JossAES128GCM {
 public class JossAESGCM {
     private JossAESBlock $aes
     private array<int> $hashKey
+    private array<int> $ghashA
+    private array<int> $ghashB
+    private array<int> $ghashC
+    private array<int> $ghashD
+    private array<int> $ghashR
 
     public func Init(array<int> $key): void {
         $this->aes = new JossAESBlock($key)
         $this->hashKey = $this->aes->encrypt(self::zeroBlock())
+        $this->buildGhashTables()
+    }
+
+    private func buildGhashTables(): void {
+        array<int> $key = $this->hashKey
+        array<int> $ta = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        array<int> $tb = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        array<int> $tc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        array<int> $td = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        int $a = self::word($key, 0)
+        int $b = self::word($key, 4)
+        int $c = self::word($key, 8)
+        int $d = self::word($key, 12)
+        // Table[8] = H, Table[4] = H*x, Table[2] = H*x^2, Table[1] = H*x^3
+        $ta[8] = $a
+        $tb[8] = $b
+        $tc[8] = $c
+        $td[8] = $d
+        int $step = 4
+        while ($step >= 1) {
+            int $prev = $step << 1
+            int $pa = $ta[$prev]
+            int $pb = $tb[$prev]
+            int $pc = $tc[$prev]
+            int $pd = $td[$prev]
+            int $red = __joss_bit_and($pd, 1) * 3774873600
+            $td[$step] = ($pd >> 1) + (__joss_bit_and($pc, 1) << 31)
+            $tc[$step] = ($pc >> 1) + (__joss_bit_and($pb, 1) << 31)
+            $tb[$step] = ($pb >> 1) + (__joss_bit_and($pa, 1) << 31)
+            $ta[$step] = __joss_bit_xor($pa >> 1, $red)
+            $step = $step >> 1
+        }
+        int $i = 3
+        while ($i < 16) {
+            int $lsb = __joss_bit_and($i, 0 - $i)
+            int $rest = __joss_bit_xor($i, $lsb)
+            $ta[$i] = __joss_bit_xor($ta[$rest], $ta[$lsb])
+            $tb[$i] = __joss_bit_xor($tb[$rest], $tb[$lsb])
+            $tc[$i] = __joss_bit_xor($tc[$rest], $tc[$lsb])
+            $td[$i] = __joss_bit_xor($td[$rest], $td[$lsb])
+            $i++
+        }
+        array<int> $tr = []
+        int $r = 0
+        while ($r < 16) {
+            int $x = 0
+            int $y = $r
+            int $j = 0
+            while ($j < 4) {
+                int $red = __joss_bit_and($y, 1) * 3774873600
+                $y = $y >> 1
+                $x = __joss_bit_xor($x >> 1, $red)
+                $j++
+            }
+            $tr[] = $x
+            $r++
+        }
+        $this->ghashA = $ta
+        $this->ghashB = $tb
+        $this->ghashC = $tc
+        $this->ghashD = $td
+        $this->ghashR = $tr
     }
 
     private static func zeroBlock(): array<int> {
@@ -35,32 +102,45 @@ public class JossAESGCM {
         return ($bytes[$i] << 24) + ($bytes[$i + 1] << 16) + ($bytes[$i + 2] << 8) + $bytes[$i + 3]
     }
 
-    // GHASH shifts the same 128 bits in four big-endian words. Reuse the
-    // caller's private accumulator once all of its input bits have been read.
-    private static func multiply(array<int> $block, array<int> $key): array<int> {
-        int $a = self::word($key, 0)
-        int $b = self::word($key, 4)
-        int $c = self::word($key, 8)
-        int $d = self::word($key, 12)
+    // GHASH 4-bit Shoup table multiplication over GF(2^128). Processes 32
+    // nibbles from byte 15 down to byte 0 with zero per-block allocations.
+    private func multiply(array<int> $block): array<int> {
+        array<int> $ta = $this->ghashA
+        array<int> $tb = $this->ghashB
+        array<int> $tc = $this->ghashC
+        array<int> $td = $this->ghashD
+        array<int> $tr = $this->ghashR
         int $p = 0
         int $q = 0
         int $r = 0
         int $s = 0
-        foreach ($block as $byte) {
-            int $bit = 7
-            while ($bit >= 0) {
-                int $mask = 0 - __joss_bit_and($byte >> $bit, 1)
-                $p = __joss_bit_xor($p, __joss_bit_and($a, $mask))
-                $q = __joss_bit_xor($q, __joss_bit_and($b, $mask))
-                $r = __joss_bit_xor($r, __joss_bit_and($c, $mask))
-                $s = __joss_bit_xor($s, __joss_bit_and($d, $mask))
-                int $reduce = __joss_bit_and($d, 1) * 3774873600
-                $d = ($d >> 1) + (__joss_bit_and($c, 1) << 31)
-                $c = ($c >> 1) + (__joss_bit_and($b, 1) << 31)
-                $b = ($b >> 1) + (__joss_bit_and($a, 1) << 31)
-                $a = __joss_bit_xor($a >> 1, $reduce)
-                $bit--
+        int $idx = 15
+        while ($idx >= 0) {
+            int $byte = $block[$idx]
+            int $lo = __joss_bit_and($byte, 15)
+            $p = __joss_bit_xor($p, $ta[$lo])
+            $q = __joss_bit_xor($q, $tb[$lo])
+            $r = __joss_bit_xor($r, $tc[$lo])
+            $s = __joss_bit_xor($s, $td[$lo])
+            int $rem = __joss_bit_and($s, 15)
+            $s = ($s >> 4) + (__joss_bit_and($r, 15) << 28)
+            $r = ($r >> 4) + (__joss_bit_and($q, 15) << 28)
+            $q = ($q >> 4) + (__joss_bit_and($p, 15) << 28)
+            $p = __joss_bit_xor($p >> 4, $tr[$rem])
+
+            int $hi = __joss_bit_and($byte >> 4, 15)
+            $p = __joss_bit_xor($p, $ta[$hi])
+            $q = __joss_bit_xor($q, $tb[$hi])
+            $r = __joss_bit_xor($r, $tc[$hi])
+            $s = __joss_bit_xor($s, $td[$hi])
+            ($idx > 0) ? {
+                int $rem2 = __joss_bit_and($s, 15)
+                $s = ($s >> 4) + (__joss_bit_and($r, 15) << 28)
+                $r = ($r >> 4) + (__joss_bit_and($q, 15) << 28)
+                $q = ($q >> 4) + (__joss_bit_and($p, 15) << 28)
+                $p = __joss_bit_xor($p >> 4, $tr[$rem2])
             }
+            $idx--
         }
         int $i = 0
         while ($i < 4) {
@@ -83,7 +163,7 @@ public class JossAESGCM {
                 $offset++
                 $i++
             }
-            $previous = self::multiply($previous, $this->hashKey)
+            $previous = $this->multiply($previous)
         }
         return $previous
     }
@@ -157,7 +237,7 @@ public class JossAESGCM {
             $state[$i + 8] = __joss_bit_xor($state[$i + 8], __joss_bit_and($cipherBits >> $shift, 255))
             $i++
         }
-        $state = self::multiply($state, $this->hashKey)
+        $state = $this->multiply($state)
         array<int> $mask = $this->aes->encrypt(self::counter($nonce))
         $i = 0
         while ($i < 16) {
