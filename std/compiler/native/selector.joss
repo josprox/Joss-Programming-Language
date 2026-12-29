@@ -1354,6 +1354,31 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
         }
         return
     }
+    // Signed remainder by a positive power of two. The bias is zero for
+    // nonnegative dividends and d-1 otherwise, including INT64_MIN. Both
+    // CPUs reserve the return register and scratchB for machine helpers.
+    ($op == "mod" && $inst->args [1]->kind == 1) ? {
+        int $divisor = $inst->args [1]->intVal
+        ($divisor > 0 && __joss_bit_and($divisor, $divisor - 1) == 0) ? {
+            int $dst = $this->resolveDestReg($inst->dest)
+            ($divisor == 1) ? {
+                $out [] = mInst("mach.mov_imm", [mOpReg($dst), mOpImm(0)])
+            } : {
+                int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
+                int $bias = $this->abi->returnReg
+                int $mask = $this->scratchB
+                $out [] = mInst("mach.mov_imm", [mOpReg($mask), mOpImm(63)])
+                $out [] = mInst("mach.shr", [mOpReg($bias), mOpReg($left), mOpReg($mask)])
+                $out [] = mInst("mach.mov_imm", [mOpReg($mask), mOpImm($divisor - 1)])
+                $out [] = mInst("mach.and", [mOpReg($bias), mOpReg($bias), mOpReg($mask)])
+                $out [] = mInst("mach.add", [mOpReg($dst), mOpReg($left), mOpReg($bias)])
+                $out [] = mInst("mach.and", [mOpReg($dst), mOpReg($dst), mOpReg($mask)])
+                $out [] = mInst("mach.sub", [mOpReg($dst), mOpReg($dst), mOpReg($bias)])
+            }
+            $this->storeRegIntoDest($out, $inst->dest, $dst)
+            return
+        }
+    }
     ($op == "add" || $op == "sub" || $op == "mul" || $op == "div" || $op == "mod" || $op == "and" || $op == "or" || $op == "xor" || $op == "shl" || $op == "shr") ? {
         int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
         int $right = $this->readOperandReg($out, $inst->args [1], $this->scratchB)

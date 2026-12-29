@@ -4,7 +4,7 @@
 
 ## Continuidad
 
-**Siguiente trabajo propuesto** · El [plan de rendimiento y eliminación de código muerto](PLAN_RENDIMIENTO_Y_CODIGO_MUERTO.md) empieza con una referencia reproducible. No se atribuyen mejoras de velocidad a la retirada de adaptadores sin medirlas.
+**29 de diciembre de 2026 UTC · Rendimiento, fase 0.** El [plan de rendimiento y eliminación de código muerto](PLAN_RENDIMIENTO_Y_CODIGO_MUERTO.md) comprende nueve fases con cero FFI de terceros. Se midieron IR y el servidor MVC en Windows AMD64 sobre `de203c9e` con cambios locales de medios. Diez rondas de 1.000 peticiones después de tres calentamientos dieron 119,26 peticiones/s y un p95 mediano de 10,66 ms. La emisión del ejecutable fue la etapa de mayor duración medida en tutorial-web. El plan recoge cómo repetir las cargas, separar la comparación histórica de las mediciones actuales y revisar las regresiones. Queda perfilar los costes por función y verificar en los demás equipos. Esta numeración es independiente de las fases de autoalojamiento.
 
 **29 de diciembre de 2026 UTC · Cero FFI de terceros.** En `8b9c33b5` pasaron Joss CI (11/11) y Memory Safety (7/7), incluidos los dos casos que fallaron en Windows ARM64. Después se retiraron los adaptadores residuales del compilador y las importaciones dinámicas predeterminadas de PE. La referencia fijada reprodujo las seis semillas en Windows amd64. La [auditoría por fase](PLAN_CERO_FFI_SOLO_KERNEL.md) recoge el alcance y la evidencia. Queda ejecutar la nueva revisión y el paso de SQLite en los seis equipos de CI.
 

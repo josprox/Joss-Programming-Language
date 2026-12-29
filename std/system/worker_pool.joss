@@ -135,6 +135,9 @@ public func __joss_pool_wait(int $ctx) : bool {
             // The signaler releases the lock after finishing with the event.
             joss_sched_event_lock()
             (* $wake) = 0
+            // Shutdown also wakes idle workers. Drain any published work,
+            // but do not allocate another event just to observe an empty stop.
+            $again = * $pending != 0 || * $stop == 0
             joss_sched_event_unlock()
         }
     }

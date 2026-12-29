@@ -78,6 +78,12 @@ print($ok ? "true" : "false")
 	exePath := filepath.Join(dir, exeName)
 
 	cli := wbBuildJossCLI(t)
+	jit := exec.Command(cli, "run", srcPath)
+	jit.Dir = dir
+	jitOut, err := jit.CombinedOutput()
+	if err != nil {
+		t.Fatalf("JIT signing failed: %v\n%s", err, jitOut)
+	}
 	buildCmd := exec.Command(cli, "build", srcPath, "-o", exePath)
 	buildCmd.Dir = dir
 	if buildOut, err := buildCmd.CombinedOutput(); err != nil {
@@ -91,6 +97,9 @@ print($ok ? "true" : "false")
 		t.Fatalf("native binary failed: %v\n%s", err, runOut)
 	}
 
+	if string(runOut) != string(jitOut) {
+		t.Fatal("RSA signing output differs between JIT and AOT")
+	}
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(runOut), "\r\n", "\n")), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 output lines, got %d:\n%q", len(lines), string(runOut))

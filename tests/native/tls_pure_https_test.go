@@ -465,6 +465,43 @@ echo("TLS_PURE_HTTPS_OK\n")
 	return seenCiphers[0]
 }
 
+func TestNativeTLSPureHTTPSBinaryDownload(t *testing.T) {
+	now := time.Now()
+	fix := newRSAFixture(t, 2048, now.Add(-time.Hour), now.Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	// Span several TLS records and a partial block, including NUL and high bytes.
+	body := make([]byte, 128*1024+13)
+	for i := range body {
+		body[i] = byte(i ^ (i >> 11))
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		_, _ = w.Write(body)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{fix.tlsCert}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+		CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}}
+	srv.StartTLS()
+	defer srv.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, fix.caPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := fmt.Sprintf(`
+map $res = Http::request("GET", %q)
+guard (intval($res["status"]) == 200) : { throw "Image download failed" }
+file_put_contents("download.bin", $res["body"])
+print("integrity=" . strval(__joss_memory_check_integrity()))
+%s
+print("TLS_PURE_HTTPS_OK")
+`, srv.URL+"/cover.png", linuxZeroOpenSSLCheckJoss())
+	runPureHTTPSBinary(t, dir, "media", src, ca)
+	got, err := os.ReadFile(filepath.Join(dir, "download.bin"))
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("download mismatch: got %d bytes, want %d, error %v", len(got), len(body), err)
+	}
+}
+
 func TestNativeTLSPureHTTPS(t *testing.T) {
 	now := time.Now().UTC()
 	localDNS := []string{"localhost"}

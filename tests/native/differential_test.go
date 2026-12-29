@@ -4962,6 +4962,29 @@ echo file_get_contents("DIR/missing.bin") ?? "fallback"
 	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source, "4 65 0 66 255 0 0 true false 4 0 fallback")
 }
 
+func TestDifferential_PowerOfTwoRemainder(t *testing.T) {
+	// Exercise the constant-divisor path with a runtime dividend. In
+	// particular, a bit mask alone changes the sign of negative remainders.
+	var source, want strings.Builder
+	source.WriteString("private func probe(int $x): void {\n")
+	divisors := []int64{1, 2, 4, 32, 4096, 1 << 31, 1 << 62, 4095, 4097, -8}
+	for _, d := range divisors {
+		fmt.Fprintf(&source, "    print($x %% %d)\n", d)
+	}
+	source.WriteString("}\n")
+	for _, x := range []int64{math.MinInt64, math.MinInt64 + 1, -4097, -4096, -4095, -1, 0, 1, 4095, 4096, 4097, math.MaxInt64} {
+		if x == math.MinInt64 {
+			source.WriteString("probe(-9223372036854775807 - 1)\n")
+		} else {
+			fmt.Fprintf(&source, "probe(%d)\n", x)
+		}
+		for _, d := range divisors {
+			fmt.Fprintf(&want, "%d ", x%d)
+		}
+	}
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source.String(), strings.TrimSpace(want.String()))
+}
+
 func TestDifferential_CheckedIntegerDivision(t *testing.T) {
 	const source = `private func remainderOf(int $a, int $b): int {
     return $a % $b

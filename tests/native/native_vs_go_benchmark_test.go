@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,9 +52,12 @@ public func fib(int $n): int {
 
 print(fib(28));
 `
-		// 1. Go Interpreter
+		// Reference interpreter only. Compiled Go is measured in tools/perfbench.
 		p := parser.NewParser(parser.NewLexer(source))
 		prog := p.ParseProgram()
+		if len(p.Errors()) != 0 {
+			t.Fatal(p.Errors())
+		}
 		units := []analyzer.SourceUnit{{Path: "fib28.joss", Program: prog}}
 		prep := analyzer.PrepareProgram(units, core.BuildAnalysisEnvironment())
 		if prep.HasErrors() {
@@ -78,7 +83,7 @@ print(fib(28));
 
 		tmpDir := t.TempDir()
 		nativeExe := filepath.Join(tmpDir, "fib28_native")
-		llvmExe := filepath.Join(tmpDir, "fib28_llvm")
+		autoExe := filepath.Join(tmpDir, "fib28_auto")
 
 		resNative, err := backend.BuildProgram(irProg, backend.BuildOptions{
 			Target:     backend.Target{OS: runtime.GOOS, Arch: runtime.GOARCH},
@@ -89,13 +94,13 @@ print(fib(28));
 			t.Fatalf("BackendNative build failed: %v", err)
 		}
 
-		resLLVM, err := backend.BuildProgram(irProg, backend.BuildOptions{
+		resAuto, err := backend.BuildProgram(irProg, backend.BuildOptions{
 			Target:     backend.Target{OS: runtime.GOOS, Arch: runtime.GOARCH},
 			Backend:    backend.BackendAuto,
-			OutputPath: llvmExe,
+			OutputPath: autoExe,
 		})
 		if err != nil {
-			t.Fatalf("BackendLLVM build failed: %v", err)
+			t.Fatalf("BackendAuto build failed: %v", err)
 		}
 
 		tNat0 := time.Now()
@@ -105,21 +110,22 @@ print(fib(28));
 			t.Fatalf("native exec failed: %v", err)
 		}
 
-		tLLVM0 := time.Now()
-		outLLVM, err := exec.Command(llvmExe).CombinedOutput()
-		llvmDur := time.Since(tLLVM0)
+		tAuto0 := time.Now()
+		outAuto, err := exec.Command(autoExe).CombinedOutput()
+		autoDur := time.Since(tAuto0)
 		if err != nil {
 			t.Fatalf("llvm exec failed: %v", err)
 		}
 
 		want := "317811"
-		if strings.TrimSpace(goOut.String()) != want || strings.TrimSpace(string(outNat)) != want || strings.TrimSpace(string(outLLVM)) != want {
-			t.Fatalf("mismatch: go=%q native=%q llvm=%q", goOut.String(), string(outNat), string(outLLVM))
+		compareHistorical(t, source, want)
+		if strings.TrimSpace(goOut.String()) != want || strings.TrimSpace(string(outNat)) != want || strings.TrimSpace(string(outAuto)) != want {
+			t.Fatalf("mismatch: go=%q native=%q auto=%q", goOut.String(), string(outNat), string(outAuto))
 		}
 
 		t.Logf("[Compute fib(28)] Go Interpreter: exec=%v", goDur)
-		t.Logf("[Compute fib(28)] Native Integrated: exec=%v (%.1fx faster), size=%d bytes", natDur, float64(goDur)/float64(natDur), resNative.ExecutableSize)
-		t.Logf("[Compute fib(28)] Native LLVM+LLD:   exec=%v (%.1fx faster), size=%d bytes", llvmDur, float64(goDur)/float64(llvmDur), resLLVM.ExecutableSize)
+		t.Logf("[Compute fib(28)] Native Integrated: exec=%v, size=%d bytes", natDur, resNative.ExecutableSize)
+		t.Logf("[Compute fib(28)] BackendAuto: exec=%v, size=%d bytes", autoDur, resAuto.ExecutableSize)
 	})
 
 	t.Run("WebApp_TutorialWeb_NativeServer", func(t *testing.T) {
@@ -130,17 +136,23 @@ print(fib(28));
 		repoRoot := filepath.Clean(filepath.Join(origWd, "..", ".."))
 		webDir := filepath.Join(repoRoot, "ejemplos", "tutorial-web")
 		tmpDir := t.TempDir()
+		var metricsCLI string
+		if os.Getenv("JOSS_PERF_HTTP_PROFILE") == "1" {
+			metricsCLI = wbBuildJossCLI(t)
+		}
 
-		// Build Native AOT Web App binary (BackendLLVM, zero Go runtime)
+		// Build Native AOT Web App binary (BackendAuto, zero Go runtime)
 		if err := os.Chdir(webDir); err != nil {
 			t.Fatal(err)
 		}
 		defer os.Chdir(origWd)
 
+		start := time.Now()
 		units, parseDiags := analyzer.LoadProject("main.joss", "app")
 		if len(parseDiags) > 0 {
 			t.Fatalf("parse diags: %v", parseDiags)
 		}
+		loaded := time.Now()
 		report := core.AnalyzeSourceUnits(units)
 		if report.HasErrors() {
 			t.Fatalf("analysis errors: %v", report.Diagnostics)
@@ -149,6 +161,7 @@ print(fib(28));
 			Entrypoint: "main.joss",
 			RouteFiles: []string{"routes.joss", "api.joss"},
 		})
+		analyzed := time.Now()
 		irProg, err := ir.LowerAndVerify(report.Prepared, "tutorial_web", reach)
 		if err != nil {
 			t.Fatalf("LowerAndVerify failed: %v", err)
@@ -158,22 +171,34 @@ print(fib(28));
 		if runtime.GOOS == "windows" {
 			nativeWebBin += ".exe"
 		}
+		lowered := time.Now()
 		resNat, err := backend.BuildProgram(irProg, backend.BuildOptions{
 			Target:     backend.Target{OS: runtime.GOOS, Arch: runtime.GOARCH},
 			Backend:    backend.BackendAuto,
 			OutputPath: nativeWebBin,
 		})
 		if err != nil {
-			t.Fatalf("BuildProgram(BackendLLVM) failed: %v", err)
+			t.Fatalf("BuildProgram(BackendAuto) failed: %v", err)
 		}
 
-		const numReqs = 50
+		t.Logf("web compiler ns load=%d analysis_reach=%d lower_verify=%d emit=%d",
+			loaded.Sub(start), analyzed.Sub(loaded), lowered.Sub(analyzed), time.Since(lowered))
+		numReqs := 50
+		if os.Getenv("JOSS_PERF_BASELINE") == "1" {
+			numReqs = 1000
+		}
+		latency := make([]int64, numReqs)
+		var metrics bytes.Buffer
 		benchServer := func(label, binPath, port string) (coldStart time.Duration, reqTotal time.Duration, rssKB int64) {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binPath)
 			cmd.Dir = webDir
 			cmd.Env = append(os.Environ(), "HOST=127.0.0.1", "PORT="+port, "DISABLE_WATCHDOG=true", "APP_ENV=production")
+			if metricsCLI != "" {
+				cmd.Env = append(cmd.Env, "JOSS_VERBOSE_METRICS=1")
+				cmd.Stdout = &metrics
+			}
 			tStart := time.Now()
 			if err := cmd.Start(); err != nil {
 				t.Fatalf("%s start failed: %v", label, err)
@@ -181,13 +206,14 @@ print(fib(28));
 			defer func() {
 				if cmd.Process != nil {
 					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
 				}
 			}()
 
 			addr := "127.0.0.1:" + port
 			ready := false
 			for i := 0; i < 250; i++ {
-				if resp, rerr := httpGetLocal(addr, "/"); rerr == nil && strings.Contains(resp, "200 OK") {
+				if resp, rerr := httpGetLocal(addr, "/"); rerr == nil && strings.Contains(resp, "HTTP/1.1 200 OK") && strings.Contains(resp, "Bienvenido a") {
 					coldStart = time.Since(tStart)
 					ready = true
 					break
@@ -198,27 +224,54 @@ print(fib(28));
 				t.Fatalf("%s failed to become ready on %s", label, addr)
 			}
 
+			bodies := make(map[string]string)
 			tReq := time.Now()
 			for i := 0; i < numReqs; i++ {
 				path := "/"
 				if i%2 == 1 {
 					path = "/saludo/Joss"
 				}
+				before := time.Now()
 				resp, rerr := httpGetLocal(addr, path)
-				if rerr != nil || !strings.Contains(resp, "200 OK") {
+				latency[i] = time.Since(before).Nanoseconds()
+				header, body, ok := strings.Cut(resp, "\r\n\r\n")
+				if rerr != nil || !ok || !strings.HasPrefix(header, "HTTP/1.1 200 OK") || !strings.Contains(body, "Joss") || !strings.Contains(body, "</html>") {
 					t.Fatalf("%s req %d (%s) failed: err=%v", label, i, path, rerr)
 				}
+				if prev, seen := bodies[path]; seen && prev != body {
+					t.Fatalf("response changed on %s request %d", path, i)
+				}
+				bodies[path] = body
 			}
 			reqTotal = time.Since(tReq)
 			rssKB = readProcessRSSKB(cmd.Process.Pid)
 			return coldStart, reqTotal, rssKB
 		}
 
-		natCold, natTotal, natRSS := benchServer("Native-AOT", nativeWebBin, "18997")
+		natCold, natTotal, natRSS := benchServer("Native-AOT", nativeWebBin, strconv.Itoa(allocFreePort(t)))
 		natRPS := float64(numReqs) / natTotal.Seconds()
+		if metricsCLI != "" {
+			// Reuse the CLI parser so only aggregates leave the test process.
+			report := exec.Command(metricsCLI, "check", "--cpu", "-")
+			report.Dir = tmpDir
+			report.Stdin = &metrics
+			out, err := report.CombinedOutput()
+			if err != nil || !bytes.Contains(out, []byte("routes=2 skipped=0 ")) {
+				t.Fatalf("HTTP metrics: %v %s", err, out)
+			}
+			t.Logf("HTTP profile (includes readiness request)\n%s", out)
+		}
 
-		t.Logf("[Web tutorial-web] Native AOT: binary=%d bytes (%.2f MB), cold_start=%v, %d reqs=%v (%.0f req/s, avg=%v), RSS=%d KB",
-			resNat.ExecutableSize, float64(resNat.ExecutableSize)/(1024*1024), natCold, numReqs, natTotal, natRPS, natTotal/numReqs, natRSS)
+		rss := "unavailable"
+		if natRSS >= 0 {
+			rss = fmt.Sprintf("%d KiB", natRSS)
+		}
+		t.Logf("web binary=%d cold_ns=%d requests=%d total_ns=%d rps=%.2f RSS=%s", resNat.ExecutableSize, natCold, numReqs, natTotal, natRPS, rss)
+		if numReqs >= 1000 {
+			t.Logf("latency_ns=%v", latency)
+			slices.Sort(latency)
+			t.Logf("web p95_ns=%d", latency[(95*numReqs+99)/100-1])
+		}
 	})
 }
 
@@ -270,6 +323,9 @@ runBench()
 	tLower0 := time.Now()
 	p := parser.NewParser(parser.NewLexer(source))
 	prog := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
 	if len(p.Errors()) > 0 {
 		t.Fatalf("parse errors: %v", p.Errors())
 	}
@@ -309,6 +365,7 @@ runBench()
 	}
 	got := strings.Join(strings.Fields(string(out)), " ")
 	const want = "24999750000 450000 317811"
+	compareHistorical(t, source, want)
 	if got != want {
 		t.Fatalf("phase4_bench output mismatch: got=%q want=%q", got, want)
 	}

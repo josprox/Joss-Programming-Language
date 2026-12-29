@@ -22,7 +22,7 @@ func TestBenchmark_JossNativeVsJavaGoCNodePython(t *testing.T) {
 	tmpDir := t.TempDir()
 	target := backend.Target{OS: runtime.GOOS, Arch: runtime.GOARCH}
 
-	// 1. Joss Native (LLVM + Auto-DP) — fib(35)
+	// 1. Joss Native (BackendAuto) — fib(35)
 	jossSrc := `
 public func fib(int $n): int {
 	($n <= 1) ? {
@@ -46,23 +46,26 @@ print(fib(35));
 	if err != nil {
 		t.Fatalf("lower error: %v", err)
 	}
-	jossLLVMBin := filepath.Join(tmpDir, "joss_fib35")
+	jossNativeBin := filepath.Join(tmpDir, "joss_fib35")
 	if runtime.GOOS == "windows" {
-		jossLLVMBin += ".exe"
+		jossNativeBin += ".exe"
 	}
 	if _, err := backend.BuildProgram(irProg, backend.BuildOptions{
 		Target:     target,
 		Backend:    backend.BackendAuto,
-		OutputPath: jossLLVMBin,
+		OutputPath: jossNativeBin,
 	}); err != nil {
-		t.Fatalf("BuildProgram(LLVM) failed: %v", err)
+		t.Fatalf("BuildProgram(BackendAuto) failed: %v", err)
 	}
-	jossLLVMInfo, _ := os.Stat(jossLLVMBin)
+	jossNativeInfo, err := os.Stat(jossNativeBin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t0 := time.Now()
-	out, err := exec.Command(jossLLVMBin).CombinedOutput()
-	jossLLVMDur := time.Since(t0)
+	out, err := exec.Command(jossNativeBin).CombinedOutput()
+	jossNativeDur := time.Since(t0)
 	if err != nil || strings.TrimSpace(string(out)) != "9227465" {
-		t.Fatalf("Joss LLVM fib(35) failed: %v out=%q", err, string(out))
+		t.Fatalf("Joss native fib(35) failed: %v out=%q", err, string(out))
 	}
 
 	type benchRow struct {
@@ -72,7 +75,7 @@ print(fib(35));
 		status string
 	}
 	rows := []benchRow{
-		{lang: "Joss Native (LLVM + Auto-DP)", dur: jossLLVMDur, size: jossLLVMInfo.Size(), status: "OK"},
+		{lang: "Joss Native (BackendAuto)", dur: jossNativeDur, size: jossNativeInfo.Size(), status: "OK"},
 	}
 
 	// 2. C (clang -O2) — fib(35)
@@ -165,7 +168,8 @@ print(fib(35))`), 0644)
 	}
 
 	var report strings.Builder
-	report.WriteString("\n=== BENCHMARK fib(35) = 9227465 (v3.6.8.3) ===\n")
+	compareHistorical(t, jossSrc, "9227465")
+	report.WriteString("\n=== BENCHMARK fib(35) = 9227465 ===\n")
 	for _, r := range rows {
 		sizeStr := "interpreted"
 		if r.size > 0 {

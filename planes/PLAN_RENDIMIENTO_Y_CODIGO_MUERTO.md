@@ -1,15 +1,23 @@
 # Rendimiento y eliminación de código muerto
 
-**Estado** · Propuesta pendiente de mediciones. Continúa la [auditoría de dependencias](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos del [plan maestro](PLAN_MAESTRO.md). La prioridad inicial es reducir el tiempo de compilación y la memoria de aplicaciones reales sin perder paridad entre JIT y AOT.
+**Estado** · Fase 0 en ejecución. Las fases 1 a 8 permanecen abiertas hasta reunir evidencia de sus criterios de salida. Este plan continúa la [auditoría de dependencias](PLAN_CERO_FFI_SOLO_KERNEL.md) y respeta los contratos del [plan maestro](PLAN_MAESTRO.md).
+
+**Restricción para todas las fases** · Cero FFI de terceros. La lógica compartida se escribe en Joss. Solo se admiten las primitivas de SO autorizadas y las instrucciones físicas de cada CPU. Go, Rust y C sirven como controles independientes de laboratorio. Sus ejecutables, compiladores y bibliotecas no se enlazan ni se distribuyen con Joss. Ejecutar `TestArchitecture_OnlyOSKernelExterns`, el inventario y la verificación de semillas en cada cambio. No introducir dependencias opcionales para acelerar una carga.
+
+Las metas exploratorias son menos de 10 ms para una firma RSA-2048, menos de 100 ms para 512 KiB por HTTPS local y menos de 30 MiB de RSS en la carga de medios. Contrastar los 150–250 ms por consulta remota con la latencia de red y el tiempo del servidor SQL. No tratar estas cifras como resultados ni extrapolar la red local a OCI.
+
+**Objetivo de rendimiento** · Acercarse a C y Go compilados en cada carga equivalente. Para cada bucle publicar la razón de las medianas de Joss respecto de cada control. La paridad requiere que las diferencias estén dentro del margen de variación y que se mantengan corrección y consumo. No inferir rendimiento global de un solo ejemplo.
 
 ## 0. Establecer una referencia reproducible
 
 1. Partir de una revisión con las seis semillas verificadas. Registrar commit, huella de fuentes de la semilla, sistema, CPU, RAM, versión de Go, opciones y estado de cachés. Comparar siempre en la misma máquina, sin otras suites pesadas en paralelo.
 2. Medir por separado construcción del CLI, análisis, lowering y verificación, generación de código, arranque y ejecución. Separar arranque frío de proceso caliente y primera petición de tráfico sostenido. Usar el mismo programa, datos, número de hilos y resultado comprobado en ambas revisiones.
-3. Ejecutar tres calentamientos y diez repeticiones alternadas de referencia y candidato. Para p95 usar al menos 1.000 peticiones por ronda. Guardar muestras crudas en `build/perf/` y publicar un resumen con mediana, dispersión, p95, máximo de RSS y tamaño del ejecutable en bytes. No mezclar resultados de arquitecturas distintas.
+3. Ejecutar tres calentamientos y diez repeticiones alternadas de referencia y candidato. Para p95 usar al menos 1.000 peticiones por ronda. Guardar muestras crudas en `build/perf/` y publicar un resumen con mediana, desviación absoluta mediana (MAD), p95, máximo de RSS y tamaño del ejecutable en bytes. Distinguir pico del proceso de máximo entre lecturas puntuales. No mezclar resultados de arquitecturas distintas.
+4. Conservar las cargas históricas de Fibonacci, estructuras, arrays y MVC. Repetirlas con ambos compiladores en el mismo equipo. Los tiempos de Linux x86-64 con LLVM de la versión 3.6.8.3 y las cifras antiguas del plan maestro sirven como antecedentes. No acreditan una mejora ni una regresión en Windows. Mantener al menos el rendimiento de la referencia dentro de la variación medida y exigir además resultados correctos, consumo acotado y ausencia de trabajo omitido.
 
 | Carga | Medición principal | Verificación |
 |---|---|---|
+| Joss AOT, Go, Rust y C | Bucle entero y actualización de un array indexado con dependencia de datos | Misma entrada en ejecución, ancho de entero, orden y resultados. Comparar JIT y AOT sin instrumentación de tiempo |
 | CLI mínimo y JosSecurity | Tiempo de análisis, compilación y primer arranque | Salida, errores, código de salida y migraciones en base temporal |
 | IR | ns/op, B/op, asignaciones/op | Verificador y dominancia SSA |
 | HTTP y TLS local | Peticiones/s, p95 y CPU por petición | Cuerpo exacto, cabeceras, rechazo de certificados inválidos y cancelación |
@@ -21,25 +29,62 @@ Comandos iniciales desde la raíz. Verificar primero que cada benchmark ejecuta 
 ```sh
 go run ./tools/backendseed --check
 go run ./tools/nativeinventory --check
-go test ./pkg/ir -run '^$' -bench '^BenchmarkIR_' -benchmem -count=10
+go test ./tools/perfbench
+go run ./tools/perfbench
+go test ./pkg/ir -run '^$' -bench '^BenchmarkIR_' -benchmem -count=13
 go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_(NativeVsGo_ComputeAndWeb|Phase4OptimizerGains)$'
-go test -v -count=1 -timeout 45m ./tests/native -run '^TestNative(SQLitePureInterop|SQLitePureBoundedRSSSoak|TLSPureHTTPS|WebApp_TutorialWeb_LiveHTTP)$'
+go test -v -count=1 -timeout 45m ./tests/native -run '^TestNative(SQLitePureInterop|SQLitePureBoundedRSSSoak|TLSPureHTTPS(BinaryDownload)?|WebApp_TutorialWeb_LiveHTTP)$'
 ```
 
 Los tiempos de `tools/testperf` incluyen preparación y compilación de las pruebas. Usarlos para detectar regresiones de CI. Medir el rendimiento de la aplicación dentro de la carga. Los benchmarks del intérprete Go solo caracterizan el oráculo.
 
-## 1. Identificar y retirar código muerto
+### Comparación con una revisión anterior
 
-Crear una ficha por candidato con símbolo, archivo, dueño, llamadores, etiquetas de construcción, plataformas, evidencias y prueba que protege su sustitución. Clasificar como alcanzable, condicional, obsoleto demostrado o pendiente. Solo retirar la tercera categoría.
+Guardar el CLI anterior fuera del árbol de fuentes. En PowerShell, desde la raíz, usar una sesión dedicada. Ajustar la ruta al ejecutable de referencia de la máquina. Conservar los registros completos y comprobar el código de salida de cada prueba. El programa de comparación requiere Go, `rustc` y GCC en el PATH del laboratorio.
 
-- Empezar por adaptadores de FFI retirados, callbacks sin consumidores, banderas redundantes y duplicación de rutas de llamada. Revisar en particular si el callback de lectura atómica del selector aún tiene consumidores independientes de las primitivas atómicas del planificador.
-- Cruzar búsquedas con el grafo de `pkg/analyzer/reachability.go`, las entradas de runtime del IR y los símbolos de las imágenes emitidas. Revisar llamadas por nombre, plugins, catálogo, métodos registrados, configuraciones ligeras, procesos, manejadores de error y destinos alternativos. Una búsqueda sin coincidencias es insuficiente.
-- Eliminar una familia por cambio. Añadir una prueba positiva del comportamiento conservado y una negativa que detecte la reaparición del símbolo en el artefacto. Conservar pruebas históricas, guardias, APIs públicas vigentes y rutas de recuperación.
-- Si cambia `std/compiler/native/`, reconstruir con la referencia fijada en `migration/native-reference.json`, generar las seis imágenes, ejecutar `--check` y `--reproduce`. Conservar las semillas necesarias para arrancar el CLI.
+```powershell
+$env:CGO_ENABLED = '0'
+$env:JOSS_PERF_REFERENCE = (Resolve-Path build/perf/reference-de203c9e.exe).Path
+go run ./tools/perfbench -reference $env:JOSS_PERF_REFERENCE -gate
+$env:JOSS_PERF_BASELINE = '1'
+go test -v -count=13 -timeout 45m ./tests/native -run '^TestBenchmark_NativeVsGo_ComputeAndWeb$/^WebApp_TutorialWeb_NativeServer$' *> build/perf/web.log
+go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_MediaBaseline$' *> build/perf/media.log
+go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_SQLiteAndTasks$' *> build/perf/workload.log
+go test -v -count=13 -timeout 45m ./tests/native -run '^TestBenchmark_JosSecurityHost$' *> build/perf/jossecurity.log
+$env:JOSS_PERF_HTTP_PROFILE = '1'
+go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_NativeVsGo_ComputeAndWeb$/^WebApp_TutorialWeb_NativeServer$' *> build/perf/profile.log
+Remove-Item Env:JOSS_PERF_HTTP_PROFILE
+$env:JOSS_PERF_HISTORY = '1'
+go test -v -count=1 -timeout 45m ./tests/native -run '^TestBenchmark_(JossNativeVsJavaGoCNodePython|Phase4OptimizerGains|NativeVsGo_ComputeAndWeb)$/^Compute_Fib28$' *> build/perf/history.log
+```
 
-**Salida** · Inventario revisado con diferencias de símbolos y bytes por destino. Cada eliminación tiene una justificación y una prueba. Las dudas quedan abiertas con un paso concreto para resolverlas.
+- `tools/perfbench` verifica las semillas, el inventario y la guardia de bibliotecas. Crea un directorio nuevo en `build/perf/` con entradas, binarios y `report.json`. Los dos bucles de 3.000.000 pasos usan enteros de 64 bits y una semilla diferente por ronda. Cada lectura del segundo bucle depende de la escritura previa. Se cronometra el interior de cada bucle y el proceso completo. La construcción única de cada control se registra aparte.
+- Con `-reference` se comparan las medianas de tiempo de cada bucle, proceso completo y RSS final. Con `-gate` una subida superior al 3 % y al doble de la mayor MAD devuelve error tras guardar el informe. Una bajada de al menos 5 % que supera esa dispersión se considera mejora. Repetir los casos marcados como ruidosos. El indicador no cubre la compilación única ni sustituye las pruebas de servicios.
+- En los registros de medios e históricos, 0 identifica el candidato y 1 la referencia. Descartar rondas −2, −1 y 0 al agregar. Verificar cada firma y cada byte descargado. Cada proceso abre una conexión TLS 1.2 local nueva, con CA y claves temporales, sin OCI ni datos de usuarios. No estimar p95 de estas diez transferencias.
+- En web e IR, descartar las primeras tres repeticiones. El p95 web es el valor 950 de 1.000 latencias ordenadas, alternando `/` y `/saludo/Joss`, con conexión nueva y un cliente. La compilación, la espera hasta el primer 200 y el lote sostenido tienen relojes distintos. SQLite mide 40 ciclos de apertura, inserción, actualización, consulta y cierre tras cinco de calentamiento. El tamaño final del archivo no mide las escrituras físicas.
+- El perfil HTTP usa `joss check --cpu -` en una ejecución independiente con telemetría detallada. JosSecurity usa una copia temporal sin credenciales, bases ni claves del proyecto. Mantener la prueba completa de seis destinos y la de migraciones en base temporal fuera de los cronómetros.
 
-## 2. Reducir el tiempo de compilación
+**Salida** · Publicar instrucciones, muestras identificables y dispersión por carga. Rechazar procesos fallidos, diagnósticos, resultados parciales y mediciones de trabajo eliminado. Registrar por separado los casos pendientes y repetir antes de aceptar una mejora.
+
+## 1. Perfilador nativo y coste del compilador
+
+Implementar perfilado optativo para `joss server start --profile` y programas nativos. Separar CPU, tiempo de espera, llamadas y asignaciones por función, además de E/S de red, TLS, SQL y GC por petición. Atribuir el coste al origen tras inlining. Acotar buffers y medir la sobrecarga con y sin perfilado. No registrar cuerpos, parámetros, claves ni credenciales.
+
+**Salida** · Una carga conocida permite distinguir trabajo de CPU de espera, comparar perfiles JIT/AOT y comprobar que el camino desactivado conserva salida, memoria y rendimiento. Adjuntar perfiles de compilación por etapa y de la aplicación de medios.
+
+## 2. Tipos y colecciones
+
+En `std/mem/managed_array.joss` ya existen accesos a posiciones contiguas de ocho bytes y rutas para índices enteros. Medir con el IR emitido cuándo se usan y qué comprobaciones, llamadas y conversiones permanecen. Especializar solo cuando el tipo esté demostrado, evitar empaquetado por elemento y reutilizar capacidad. Medir también mapas, cadenas y buffers. Mantener la ruta general de `mixed`, nulabilidad, alias y mutación por referencia.
+
+**Salida** · Comparar acceso secuencial y aleatorio, crecimiento y copias. Probar vacíos, último índice, índices inválidos, cambios de capacidad, precisión, excepciones y raíces de GC en JIT y AOT. Documentar bytes y asignaciones por elemento.
+
+## 3. IR, SSA, inlining y bucles
+
+Medir los pases existentes de `pkg/ir/optimizer.go`, incluidos inlining de hojas, eliminación de cargas, reemplazo escalar, movimiento de invariantes y eliminación de código muerto. Usar dominancia y rangos para retirar solo comprobaciones redundantes. Limitar inlining por coste y tamaño. Mover invariantes puros sin alterar cortocircuitos, overflow ni errores en bucles de cero iteraciones. Preservar la exclusión de efectos en Auto-DP.
+
+**Salida** · Verificar IR antes y después, contar instrucciones y comparar resultados con y sin cada pase. Incluir contraejemplos con mutación, llamadas impuras, ramas, iteraciones vacías y excepciones. Medir además el coste de compilar.
+
+### Trabajo del compilador
 
 Perfilar primero el proyecto grande. Medir CPU y asignaciones del frontend con perfiles de Go y separar el tiempo empleado dentro del backend nativo. Contar lecturas, análisis repetidos, funciones alcanzables, instrucciones IR y bytes emitidos. Elegir los dos costes mayores demostrados.
 
@@ -49,7 +94,23 @@ Perfilar primero el proyecto grande. Medir CPU y asignaciones del frontend con p
 
 **Salida** · Tiempos por etapa antes y después, perfiles comparables y prueba de que una modificación de entrada invalida cualquier resultado reutilizado.
 
-## 3. Optimizar el runtime nativo
+## 4. Código máquina y registros
+
+Contar cargas, escrituras, movimientos y derrames a pila en las funciones más costosas. Ajustar selección y asignación de registros respetando vidas, llamadas, alineación, ABI y registros preservados para x86-64 y AArch64.
+
+**Salida** · Contrastar desensamblado, bytes y tiempos con presión de registros alta y baja. Cubrir llamadas anidadas y ramas. Toda modificación del backend fijado exige regenerar y reproducir las seis semillas con la referencia.
+
+## 5. SIMD y aceleración por hardware
+
+Medir primero la ruta portable de Joss. Seleccionar capacidades comprobadas en ejecución y aislar instrucciones por ISA. Evaluar AES-NI, PCLMULQDQ, AVX2 y BMI2 en AMD64 y NEON, AES y PMULL en ARM64 según la operación. Mantener una ruta portable comprobable sin esas extensiones.
+
+**Salida** · Probar vectores conocidos, paridad de rutas, etiquetas inválidas, bloques parciales y CPU sin la extensión. No debilitar validación, introducir accesos dependientes de secretos ni ejecutar instrucciones sin soporte. Registrar el coste de selección y los tamaños donde la mejora compensa.
+
+## 6. HTTP, TLS, SQL y conexiones persistentes
+
+Desglosar la carga de imágenes en consulta, firma, conexión, negociación, primer byte, transferencia y respuesta al navegador. Medir por separado aciertos y fallos de caché. Evaluar keep-alive y reutilización acotada por origen, reanudación TLS compatible y conexiones y sentencias preparadas SQL por sesión. Probar desconexión, cancelación, caducidad, límites y aislamiento entre usuarios. No repetir escrituras tras respuestas ambiguas.
+
+**Salida** · Verificar contenido binario exacto y errores, contar conexiones y negociaciones, comparar tráfico frío y sostenido. Probar certificados inválidos, rollback y limpieza sin fugas de estado entre peticiones.
 
 Ordenar los experimentos por coste observado. Implementar cada mejora compartida en Joss. Mantener las diferencias por ISA, ABI y SO en sus módulos físicos.
 
@@ -60,7 +121,22 @@ Ordenar los experimentos por coste observado. Implementar cada mejora compartida
 | Retención de memoria por petición | Medir varias oleadas con reposo entre ellas y cruzar RSS con `Memory::gcStats()` | Mantener raíces, propiedad de arenas y limpieza idempotente |
 | Trabajo del planificador | Comparar una CPU y varias con tareas cortas, temporizadores y cancelación | Sin esperas indefinidas ni pérdida de excepciones o capturas |
 
-## 4. Decidir y validar
+## 7. Memoria, código muerto y tamaño de binarios
+
+Medir picos y reposo tras oleadas de solicitudes, tareas y cancelación. Revisar arenas, raíces, liberación por petición y vida de buffers. Comparar símbolos, importaciones y bytes de CLI mínimo, web, SQLite y TLS. Distinguir RSS del proceso de los contadores del Mini-GC.
+
+### Identificar y retirar código muerto
+
+Crear una ficha por candidato con símbolo, archivo, dueño, llamadores, etiquetas de construcción, plataformas, evidencias y prueba que protege su sustitución. Clasificar como alcanzable, condicional, obsoleto demostrado o pendiente. Solo retirar la tercera categoría.
+
+- Empezar por adaptadores de FFI retirados, callbacks sin consumidores, banderas redundantes y duplicación de rutas de llamada. Revisar en particular si el callback de lectura atómica del selector aún tiene consumidores independientes de las primitivas atómicas del planificador.
+- Cruzar búsquedas con el grafo de `pkg/analyzer/reachability.go`, las entradas de runtime del IR y los símbolos de las imágenes emitidas. Revisar llamadas por nombre, plugins, catálogo, métodos registrados, configuraciones ligeras, procesos, manejadores de error y destinos alternativos. Una búsqueda sin coincidencias es insuficiente.
+- Eliminar una familia por cambio. Añadir una prueba positiva del comportamiento conservado y una negativa que detecte la reaparición del símbolo en el artefacto. Conservar pruebas históricas, guardias, APIs públicas vigentes y rutas de recuperación.
+- Si cambia `std/compiler/native/`, reconstruir con la referencia fijada en `migration/native-reference.json`, generar las seis imágenes, ejecutar `--check` y `--reproduce`. Conservar las semillas necesarias para arrancar el CLI.
+
+**Salida** · Inventario revisado con diferencias de símbolos y bytes por destino. Cada eliminación tiene una justificación y una prueba. Las dudas quedan abiertas con un paso concreto para resolverlas.
+
+## 8. Validación transversal y decisión
 
 Umbrales iniciales propuestos, ajustables tras medir la variación natural. Buscar una mejora de al menos 5 % en la métrica principal y superior al doble de la variación entre rondas. Investigar toda regresión superior al 3 % en p95, RSS o tiempo de compilación. Repetir resultados dudosos. Para limpieza sin ganancia medible exigir una reducción verificable de código o dependencias y ausencia de regresiones.
 
@@ -70,8 +146,98 @@ Umbrales iniciales propuestos, ajustables tras medir la variación natural. Busc
 
 ## Registro de seguimiento
 
-| Revisión y destino | Carga y métrica | Referencia | Candidato | Variación | Pruebas y decisión |
-|---|---|---|---|---|---|
-| Pendiente | Compilación de JosSecurity en Windows AMD64 | Sin medir | Sin medir | — | Primera medición tras obtener CI verde |
+### Windows AMD64 · 29 de diciembre de 2026
 
-**Primer paso** · Ejecutar la fase 0 en un equipo libre de otras cargas, verificar que los benchmarks no omiten trabajo y anexar los resultados a este registro antes de cambiar una ruta de rendimiento.
+Intel Core i5-10300H, 8 procesadores lógicos, 34.188.722.176 bytes de RAM, Windows 10.0.26300, Go 1.27.3, Rust 1.99.1 MSVC y GCC 16.2.0. Cachés de Go y del SO existentes. Procesos nuevos por ronda, sin otras suites de carga simultáneas. Referencia `de203c9e` limpia, candidato local sobre esa revisión con los cambios de AES, GCM y firma RSA anteriores al plan. CLI compilados con `CGO_ENABLED=0` y `-trimpath`. Semillas verificadas con huella de fuentes `9cc70f77cbdd05eb3c02b2e2b8fb0a5316015f6b96d870b9d1210b0959475d52`.
+
+| Carga del candidato | Mediana | MAD | Alcance |
+|---|---:|---:|---|
+| IR, lowering y verificación | 122.546 ns/op | 1.016 ns/op | 33.490 B/op y 545 asignaciones/op |
+| Volcado textual de IR | 21.950 ns/op | 593 ns/op | 8.732 B/op y 167 asignaciones/op |
+| tutorial-web, carga | 8,83 ms | 0,66 ms | Lectura de unidades |
+| Análisis y alcanzabilidad | 731,01 ms | 80,48 ms | Mismo programa preparado |
+| Lowering y verificación | 1.378,74 ms | 93,78 ms | Incluye optimización |
+| Emisión y escritura | 5.991,28 ms | 127,74 ms | 2.715.136 bytes |
+| Arranque hasta primer 200 | 259,97 ms | 9,45 ms | Incluye sondeo cada 20 ms |
+| Tráfico sostenido | 119,26 peticiones/s | 2,11 | 10.000 respuestas medidas y 3.000 de calentamiento |
+| p95 de cada lote | 10,66 ms | 0,41 ms | Mediana de diez percentiles |
+
+Los resultados de IR usan la ruta canónica `LowerAndVerify`. Se comprobaron errores de parser, preparación y lowering y el estado de verificación. La versión previa medía una verificación adicional y descartaba un error del segundo benchmark. No comparar esas dos definiciones como si fueran la misma carga.
+
+En la pasada separada de diagnóstico de tutorial-web se registraron 501 respuestas de `/` y 500 de `/saludo/Joss`, sin errores ni registros omitidos. La CPU media por petición fue 5,43 y 4,63 ms respectivamente, con RSS máximo observado de 7,60 y 7,57 MiB. El muestreo de CPU del proceso no permite atribuir ese tiempo a funciones concretas.
+
+### JosSecurity
+
+Aplicación local basada en `ea43ddda`, con el cambio anterior del controlador de medios y el espejo de documentación local. Se comprobaron las vistas, CSS, archivos públicos, formularios y respuestas de error en las 13 rondas. La copia descartable usó SQLite y excluyó secretos y datos originales. Se generaron 2.182 funciones y 8.454.144 bytes de ejecutable en cada ronda.
+
+| Etapa | Mediana | MAD |
+|---|---:|---:|
+| Lectura y plugins | 648,05 ms | 76,72 ms |
+| Análisis y alcanzabilidad | 965,12 ms | 66,27 ms |
+| Lowering y verificación | 6.949,03 ms | 683,63 ms |
+| Emisión y escritura | 11.602,02 ms | 1.043,99 ms |
+| Inicio hasta detectar el puerto | 43,86 ms | 1,74 ms |
+| Primera respuesta completa de la portada | 42,77 ms | 9,21 ms |
+
+La detección del puerto incluye un intervalo de sondeo de 30 ms. La primera petición mide la portada de la copia de prueba, sin OCI. Conservar las dos últimas rondas lentas en los datos originales. Perfilar primero emisión y lowering. Los máximos respectivos fueron 19,51 y 18,28 s.
+
+### SQLite y tareas
+
+Se descartó la primera serie al detectar un tiempo de 0,0000 s para 200 tareas. Se aumentó la carga a 2.000 pares de `async` y `await` secuenciales por proceso para superar la resolución del reloj. Cada proceso comprobó los resultados y que no quedaran manejadores de hilos. El lector independiente verificó las 45 filas, integridad y claves foráneas. Se ejecutaron 13 rondas completas.
+
+| Medida por proceso | Mediana | MAD |
+|---|---:|---:|
+| 40 ciclos SQLite | 2.900,15 ms | 95,25 ms |
+| 2.000 tareas | 64,75 ms | 6,85 ms |
+| Pausas acumuladas del GC durante ambos lotes | 277,51 ms | 8,61 ms |
+| RSS antes de medir | 5.804.032 B | 0 B |
+| RSS después de medir | 6.486.016 B | 2.048 B |
+| RSS tras la recolección explícita | 6.035.456 B | 2.048 B |
+
+El archivo final ocupó 8.192 bytes. Queda instrumentar los bytes escritos por operación, incluidos journal y sincronización, antes de decidir cambios en la persistencia. La prueba mide SQLite local y no cuantifica MySQL remoto.
+
+### Cómputo compilado antes de optimizar el backend
+
+Medianas en ms y MAD entre paréntesis, 3.000.000 de pasos por bucle. El tiempo de proceso incluye arranque, ambos bucles, salida y cierre.
+
+| Ejecutable | Enteros | Índices y escrituras | Proceso | Bytes |
+|---|---:|---:|---:|---:|
+| Joss anterior | 55,70 (2,90) | 226,30 (6,55) | 297,84 (3,91) | 222.720 |
+| Joss con cambios de medios | 55,20 (2,65) | 227,60 (11,55) | 296,12 (3,26) | 222.720 |
+| Go | 17,41 (0,06) | 25,61 (1,07) | 67,65 (0,89) | 2.508.800 |
+| Rust | 19,63 (0,18) | 27,00 (0,32) | 66,67 (1,55) | 162.816 |
+| C | 17,12 (0,11) | 27,12 (0,20) | 62,08 (0,84) | 89.230 |
+
+Ambos Joss produjeron el mismo SHA-256 del ejecutable de cómputo y un máximo observado de 4.124.672 bytes tras los bucles. Los cambios de medios mantienen el rendimiento de esta carga. Falta cerrar una diferencia de 3,22× frente a C y 3,17× frente a Go en enteros, y de 8,39× y 8,89× en el bucle indexado. El desensamblado de este último muestra dos divisiones enteras, dos llamadas de array y una llamada al comienzo del bucle. Medir cada coste antes de atribuir el total a las colecciones.
+
+La construcción única del CLI tomó 5,10 s y produjo 46.954.496 bytes. La emisión del programa de cómputo desde el CLI tomó 1,39 s. Son observaciones de preparación. Las comparaciones históricas siguientes usan compilaciones repetidas.
+
+### Cargas históricas
+
+Cada una de las 26 compilaciones por programa produjo el mismo SHA-256 para ambas versiones. Se comprobó salida exacta de JIT y AOT. Las diferencias de arranque con ejecutables idénticos ilustran el ruido de medir procesos cortos. Ninguna demuestra mejoras de ejecución del código generado.
+
+| Carga | Compilación anterior y actual, ms | Proceso anterior y actual, ms | Bytes |
+|---|---:|---:|---:|
+| Fibonacci 28 | 1.101 y 1.195 | 69,70 y 69,53 | 118.784 |
+| Fibonacci 35 | 1.250 y 1.434 | 78,10 y 88,01 | 118.784 |
+| Estructuras, arrays y Fibonacci | 1.269 y 1.245 | 249,09 y 228,48 | 166.400 |
+
+Repetir las dos series de compilación de Fibonacci. Sus diferencias superaron el 3 % con MAD de 60 y 89 ms para Fibonacci 28 y de 91 y 312 ms para Fibonacci 35. La referencia histórica de Linux con LLVM no es un control de esta prueba de Windows.
+
+### Imágenes y firma
+
+| Carga | Anterior (MAD) | Cambios de medios (MAD) | Diferencia |
+|---|---:|---:|---:|
+| Firma RSA-2048 | 1.982,20 ms (94,15) | 639,95 ms (27,15) | −67,7 % |
+| HTTPS local, 512 KiB | 15.623,05 ms (325,10) | 3.068,65 ms (118,65) | −80,4 % |
+| RSS tras la descarga | 265,10 MiB | 118,68 MiB | −55,2 % |
+| Binario de medios | 819.200 B | 822.272 B | +3.072 B |
+
+Las 26 firmas se verificaron con una clave pública generada para la prueba y las 26 respuestas coincidieron byte a byte. El servidor de prueba solo admite TLS 1.2 con AES-128-GCM. Se observó un primer intento TLS 1.3 rechazado por el servidor en cada ejecución. El tiempo HTTPS incluye ese intento y la negociación posterior. Medir el coste de negociación por separado en la fase 6. Aún no se cumplen las metas de tiempo y RSS. El máximo de las lecturas finales fue 277.991.424 B antes y 124.461.056 B después.
+
+### Experimentos posteriores a la referencia y fallos abiertos
+
+- El selector nativo sustituye el resto entero con divisor constante positivo potencia de dos por desplazamiento, sesgo y máscara. El sesgo conserva el signo del dividendo. La prueba de selección comprueba que 4.096 evita la división y 4.097 la conserva en AMD64 y ARM64. Se comprobaron 120 combinaciones por JIT y AOT en Windows AMD64, incluidos los extremos de int64 y divisores vecinos. La referencia fijada reprodujo las seis imágenes con huella de fuentes `7f90b28df1544915b140f7948dc0832612d46f49857009ceffc89a706a94c229`. Pasaron inventario y guardia de bibliotecas del SO.
+- La primera comparación del selector con el CLI anterior a este cambio tuvo carga externa alta. El bucle de índices pasó de 376,25 ms (MAD 61,95) a 310,45 ms (MAD 20,95), el ejecutable aumentó de 222.720 a 223.232 bytes y el RSS final permaneció igual. Los tres tiempos quedaron marcados para repetición por dispersión. Repetir con el equipo libre antes de aceptar la optimización. No se ha demostrado paridad con C ni Go.
+- [Joss CI de de203c9e en macOS Intel](https://github.com/josprox/Joss-Programming-Language/actions/runs/52465632440/job/162304815873) terminó el quinto proceso de 256 tareas tras imprimir 256. En Windows, una comprobación adicional de la cola reprodujo un retorno al bucle de trabajo durante el cierre. Se vuelve a comprobar si hay trabajo pendiente al despertar bajo el bloqueo. Pasaron el caso antes fallido de la cola, las cinco ejecuciones de 256 tareas, el ensayo de interrupción de Darwin y la compilación para seis destinos. Falta confirmar el cierre en el equipo afectado. El tiempo límite se mantiene.
+- La fase 0 permanece abierta hasta repetir las series ruidosas y completar las mediciones de escritura y la validación transversal. El resumen de CPU por ruta disponible hoy no implementa todavía el perfilador por función de la fase 1. Las fases 2 a 8 requieren sus propias pruebas de salida.

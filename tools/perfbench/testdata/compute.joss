@@ -1,0 +1,31 @@
+int $x = intval(env("BENCH_SEED", "1"))
+int $n = intval(env("BENCH_N", "1"))
+array<int> $a = []
+int $i = 0
+while ($i < 4096) {
+    $a[] = $i
+    $i++
+}
+$i = 0
+float $t0 = microtime(true)
+while ($i < $n) {
+    $x = ($x * 48271 + $i) % 2147483647
+    $i++
+}
+float $t1 = microtime(true)
+int $scalar = $x
+$i = 0
+while ($i < $n) {
+    int $j = $x % 4096
+    $x = ($x + $a[$j] + $i) % 2147483647
+    $a[$j] = $x
+    $i++
+}
+float $t2 = microtime(true)
+print($scalar)
+print($x)
+(env("BENCH_TIMED", "0") == "1") ? {
+    print(strval($t1 - $t0))
+    print(strval($t2 - $t1))
+    print(Memory::rss())
+}

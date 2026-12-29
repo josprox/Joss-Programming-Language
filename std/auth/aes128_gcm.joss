@@ -31,28 +31,47 @@ public class JossAESGCM {
         return[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
+    private static func word(array<int> $bytes, int $i): int {
+        return ($bytes[$i] << 24) + ($bytes[$i + 1] << 16) + ($bytes[$i + 2] << 8) + $bytes[$i + 3]
+    }
+
+    // GHASH shifts the same 128 bits in four big-endian words. Reuse the
+    // caller's private accumulator once all of its input bits have been read.
     private static func multiply(array<int> $block, array<int> $key): array<int> {
-        array<int> $product = self::zeroBlock()
-        array<int> $value = []
-        foreach ($key as $byte) {
-            $value[] = $byte
-        }
-        int $bit = 0
-        while ($bit < 128) {
-            int $mask = 0 - __joss_bit_and($block[$bit >> 3] >> (7 - $bit % 8), 1)
-            int $carry = 0
-            int $i = 0
-            while ($i < 16) {
-                int $current = $value[$i]
-                $product[$i] = __joss_bit_xor($product[$i], __joss_bit_and($current, $mask))
-                $value[$i] = ($current >> 1) + $carry
-                $carry = __joss_bit_and($current, 1) << 7
-                $i++
+        int $a = self::word($key, 0)
+        int $b = self::word($key, 4)
+        int $c = self::word($key, 8)
+        int $d = self::word($key, 12)
+        int $p = 0
+        int $q = 0
+        int $r = 0
+        int $s = 0
+        foreach ($block as $byte) {
+            int $bit = 7
+            while ($bit >= 0) {
+                int $mask = 0 - __joss_bit_and($byte >> $bit, 1)
+                $p = __joss_bit_xor($p, __joss_bit_and($a, $mask))
+                $q = __joss_bit_xor($q, __joss_bit_and($b, $mask))
+                $r = __joss_bit_xor($r, __joss_bit_and($c, $mask))
+                $s = __joss_bit_xor($s, __joss_bit_and($d, $mask))
+                int $reduce = __joss_bit_and($d, 1) * 3774873600
+                $d = ($d >> 1) + (__joss_bit_and($c, 1) << 31)
+                $c = ($c >> 1) + (__joss_bit_and($b, 1) << 31)
+                $b = ($b >> 1) + (__joss_bit_and($a, 1) << 31)
+                $a = __joss_bit_xor($a >> 1, $reduce)
+                $bit--
             }
-            $value[0] = __joss_bit_xor($value[0], __joss_bit_and(225, 0 - ($carry >> 7)))
-            $bit++
         }
-        return $product
+        int $i = 0
+        while ($i < 4) {
+            int $shift = 24 - $i * 8
+            $block[$i] = __joss_bit_and($p >> $shift, 255)
+            $block[$i + 4] = __joss_bit_and($q >> $shift, 255)
+            $block[$i + 8] = __joss_bit_and($r >> $shift, 255)
+            $block[$i + 12] = __joss_bit_and($s >> $shift, 255)
+            $i++
+        }
+        return $block
     }
 
     private func hash(array<int> $previous, array<int> $bytes): array<int> {

@@ -347,6 +347,9 @@ public func main(): int {
     ($ready) ? { __joss_pool_wake($queue) }
     bool $woke = $ready && allIdle($queue, 1)
     guard (__joss_pool_stop($queue)) : { return 2 }
+    // Only the explicit work notification should enter the loop. A worker
+    // released by shutdown with no pending work must go directly to cleanup.
+    guard (__joss_mem_read_word($queue + 64) == 1) : { return 6 }
     guard (__joss_mem_read_word($queue + 24) == 0 && __joss_mem_read_word($queue + 32) == 0 && __joss_mem_read_word($queue + 40) == 0 && __joss_mem_read_word($queue + 56) == 0) : { return 3 }
     guard (__joss_worker_key_free($key) && __joss_os_free_pages($queue, 4096) == 0) : { return 4 }
     return $woke ? 0 : 5

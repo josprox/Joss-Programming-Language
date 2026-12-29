@@ -188,6 +188,21 @@ func TestNativeGranDBToSqlMultiDialect(t *testing.T) {
 // ejemplos/Joss-Red-JosSecurity application into standalone Windows PE32+ and Linux ELF64
 // native binaries, verifies zero Go runtime / zero AST interpreter embedding, and executes it.
 func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
+	runJosSecurityProject(t, []backend.Target{
+		{OS: "windows", Arch: "amd64"}, {OS: "linux", Arch: "amd64"}, {OS: "darwin", Arch: "amd64"},
+		{OS: "windows", Arch: "arm64"}, {OS: "linux", Arch: "arm64"}, {OS: "darwin", Arch: "arm64"},
+	})
+}
+
+func TestBenchmark_JosSecurityHost(t *testing.T) {
+	if os.Getenv("JOSS_PERF_BASELINE") != "1" {
+		t.Skip("opt in with JOSS_PERF_BASELINE=1")
+	}
+	runJosSecurityProject(t, []backend.Target{backend.HostTarget()})
+}
+
+func runJosSecurityProject(t *testing.T, targets []backend.Target) {
+	t.Helper()
 	src := filepath.Join(wbRepoRoot(t), "ejemplos", "Joss-Red-JosSecurity")
 	if _, err := os.Stat(filepath.Join(src, "main.joss")); os.IsNotExist(err) {
 		t.Skip("JosSecurity example absent from checkout")
@@ -214,19 +229,18 @@ func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
 	defer core.CleanupAssetCache()
 	tempDir := t.TempDir()
 	var hostExe string
-	for _, target := range []backend.Target{
-		{OS: "windows", Arch: "amd64"}, {OS: "linux", Arch: "amd64"}, {OS: "darwin", Arch: "amd64"},
-		{OS: "windows", Arch: "arm64"}, {OS: "linux", Arch: "arm64"}, {OS: "darwin", Arch: "arm64"},
-	} {
+	for _, target := range targets {
 		// Load fresh units so platform stdlib bindings and semantic annotations
 		// cannot leak across targets.
 		t.Logf("building JosSecurity for %s", target.DashString())
+		start := time.Now()
 		units, loadDiags := analyzer.LoadProject("main.joss", "app")
 		if len(loadDiags) > 0 {
 			t.Fatalf("LoadProject diagnostics on Joss-Red-JosSecurity: %v", loadDiags)
 		}
 
 		units = append(units, pluginpkg.ExtractPluginSourceUnits(".")...)
+		loaded := time.Now()
 		report := core.AnalyzeSourceUnitsForTarget(units, target.OS, target.Arch)
 		if report.Prepared == nil {
 			t.Fatalf("AnalyzeSourceUnits returned nil PreparedProgram")
@@ -238,7 +252,9 @@ func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
 		graph := analyzer.BuildReachabilityGraph(report.Prepared, analyzer.ReachabilityOptions{
 			Entrypoint: "main.joss", RouteFiles: []string{"routes.joss", "api.joss"},
 		})
+		analyzed := time.Now()
 		irProg, err := ir.LowerAndVerify(report.Prepared, "JosSecurity", graph)
+		lowered := time.Now()
 		if err != nil {
 			t.Fatalf("Lowering Joss-Red-JosSecurity failed: %v", err)
 		}
@@ -269,12 +285,15 @@ func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
 		if target.OS == "windows" {
 			name += ".exe"
 		}
+		emitStart := time.Now()
 		buildRes, err := backend.BuildProgram(irProg, backend.BuildOptions{
 			Backend: backend.BackendStandalone, Target: target, OutputPath: filepath.Join(tempDir, name),
 		})
 		if err != nil {
 			t.Fatalf("build %s: %v", target, err)
 		}
+		t.Logf("JosSecurity target=%s load_ns=%d analysis_reach_ns=%d lower_verify_ns=%d emit_ns=%d functions=%d bytes=%d",
+			target.DashString(), loaded.Sub(start), analyzed.Sub(loaded), lowered.Sub(analyzed), time.Since(emitStart), len(irProg.Functions), buildRes.ExecutableSize)
 		image, err := os.ReadFile(buildRes.OutputPath)
 		if err != nil || len(image) < 4096 {
 			t.Fatalf("invalid %s image (%d bytes): %v", target, len(image), err)
@@ -306,7 +325,9 @@ func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
 	}
 	srvCmd := exec.Command(hostExe)
 	srvCmd.Dir = josSecurityDir
+	start := time.Now()
 	srvCmd, logs := startServerCommand(t, srvCmd, port, []string{"RATE_LIMIT_REQUESTS=0"})
+	listening := time.Now()
 	defer func() {
 		_ = srvCmd.Process.Kill()
 		_ = srvCmd.Wait()
@@ -320,12 +341,14 @@ func TestNativeJosSecurityFullProjectCompilationAndExecution(t *testing.T) {
 	}
 	client := &http.Client{Jar: jar, Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
+	first := time.Now()
 	resp, err := client.Get(base + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	bodyBytes, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	t.Logf("JosSecurity listen_ns=%d first_request_ns=%d", listening.Sub(start), time.Since(first))
 	if err != nil {
 		t.Fatalf("failed reading HTTP response body: %v", err)
 	}

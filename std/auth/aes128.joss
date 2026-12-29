@@ -22,12 +22,16 @@ public class JossAESBlock {
         return __joss_bit_xor(__joss_bit_and($a << 1, 255), __joss_bit_and(27, 0 - ($a >> 7)))
     }
 
-    private static func multiply(int $a, int $b): int {
+    // Four independent bytes per word. Mask shifted bits before they can
+    // cross a lane boundary. No secret-dependent lookups or loop counts.
+    private static func multiplyLanes(int $a, int $b): int {
         int $product = 0
         int $i = 0
         while ($i < 8) {
-            $product = __joss_bit_xor($product, __joss_bit_and($a, 0 - __joss_bit_and($b, 1)))
-            $a = self::xtime($a)
+            int $mask = __joss_bit_and($b, 16843009) * 255
+            $product = __joss_bit_xor($product, __joss_bit_and($a, $mask))
+            int $high = __joss_bit_and($a >> 7, 16843009)
+            $a = __joss_bit_xor(__joss_bit_and($a << 1, 4278124286), $high * 27)
             $b = $b >> 1
             $i++
         }
@@ -35,27 +39,33 @@ public class JossAESBlock {
     }
 
     private static func subByte(int $a): int {
-        int $inverse = 1
-        int $i = 0
-        // a^254 in GF(2^8), with zero mapped to zero.
-        while ($i < 8) {
-            ($i != 0) ? {
-                $inverse = self::multiply($inverse, $a)
-            }
-            $a = self::multiply($a, $a)
-            $i++
-        }
-        int $result = __joss_bit_xor($inverse, 99)
-        $i = 1
+        return __joss_bit_and(self::subWord($a), 255)
+    }
+
+    private static func subWord(int $a): int {
+        // a^254 in each lane, with zero mapped to zero.
+        int $a2 = self::multiplyLanes($a, $a)
+        int $a3 = self::multiplyLanes($a2, $a)
+        int $a6 = self::multiplyLanes($a3, $a3)
+        int $a12 = self::multiplyLanes($a6, $a6)
+        int $a15 = self::multiplyLanes($a12, $a3)
+        int $a30 = self::multiplyLanes($a15, $a15)
+        int $a60 = self::multiplyLanes($a30, $a30)
+        int $a120 = self::multiplyLanes($a60, $a60)
+        int $a240 = self::multiplyLanes($a120, $a120)
+        int $inverse = self::multiplyLanes(self::multiplyLanes($a240, $a12), $a2)
+        int $result = __joss_bit_xor($inverse, 1667457891)
+        int $i = 1
         while ($i <= 4) {
-            int $rotated = __joss_bit_and($inverse << $i, 255) + ($inverse >> (8 - $i))
+            int $low = ((1 << $i) - 1) * 16843009
+            int $rotated = __joss_bit_and($inverse << $i, 4294967295 - $low) + __joss_bit_and($inverse >> (8 - $i), $low)
             $result = __joss_bit_xor($result, $rotated)
             $i++
         }
         return $result
     }
 
-    public func Init(array<int> $key) : void {
+    public func Init(array<int> $key): void {
         int $width = count($key)
         guard ($width == 16 || $width == 32) : {
             throw "AES requires a 16-byte or 32-byte key"
@@ -132,23 +142,27 @@ public class JossAESBlock {
             $i++
         }
         array<int> $shift = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]
+        array<int> $next = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $round = 1
         while ($round <= $this->rounds) {
-            array<int> $next = []
             $i = 0
             while ($i < 16) {
-                $next[] = self::subByte($state[$shift[$i]])
-                $i++
+                int $word = $state[$shift[$i]] + ($state[$shift[$i + 1]] << 8) + ($state[$shift[$i + 2]] << 16) + ($state[$shift[$i + 3]] << 24)
+                int $sub = self::subWord($word)
+                $next[$i] = __joss_bit_and($sub, 255)
+                $next[$i + 1] = __joss_bit_and($sub >> 8, 255)
+                $next[$i + 2] = __joss_bit_and($sub >> 16, 255)
+                $next[$i + 3] = $sub >> 24
+                $i += 4
             }
             ($round < $this->rounds) ? {
                 self::mixColumns($next)
             }
             $i = 0
             while ($i < 16) {
-                $next[$i] = __joss_bit_xor($next[$i], $keys[$round * 16 + $i])
+                $state[$i] = __joss_bit_xor($next[$i], $keys[$round * 16 + $i])
                 $i++
             }
-            $state = $next
             $round++
         }
         return $state

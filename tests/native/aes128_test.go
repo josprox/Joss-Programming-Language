@@ -66,6 +66,20 @@ try {
 guard ($rejected) : {
     throw "AES-GCM accepted modified associated data"
 }
+array<int> $longKey = []
+$i = 0
+while ($i < 32) {
+    $longKey[] = $i
+    $i++
+}
+JossAESBlock $aes256 = new JossAESBlock($longKey)
+array<int> $block256 = $aes256->encrypt($input)
+array<int> $expected256 = [142, 162, 183, 202, 81, 103, 69, 191, 234, 252, 73, 144, 75, 73, 96, 137]
+$i = 0
+while ($i < 16) {
+    guard ($block256[$i] == $expected256[$i]) : { throw "AES-256 block mismatch" }
+    $i++
+}
 print("AES128_OK")
 `
 	var key [16]byte
