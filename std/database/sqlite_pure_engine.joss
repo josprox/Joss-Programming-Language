@@ -267,6 +267,7 @@ public static func open(string $path) : int {
                 JossPureSQLiteDatabase $fresh = JossPureSQLiteCatalog::emptyDatabase()
                 JossBytes $emptyImage = JossPureSQLiteCatalog::toDiskImage($fresh)
                 JossSQLiteImageWriter::saveNewOrEmpty($path, $emptyImage)
+                JossSQLiteRollbackJournal::recordImageInstall($emptyImage->len(), intval($emptyImage->len() / $fresh->pageSize))
             }
             JossPureSQLiteDatabase $loaded = JossPureSQLiteCatalog::loadFromDisk($path, JossPureSQLiteRegistry::$maxBytes)
             map $meta = JossSQLiteRollbackJournal::readHeaderMeta($path)

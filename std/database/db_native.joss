@@ -155,16 +155,16 @@ public func __joss_db_query(string $sql, array $bindings = []) : array {
     ($trace == null) ? {
         return __joss_db_query_impl($sql, $bindings)
     }
-    float $started = microtime(true)
-    int $sample = CPUWatch::micros()
+    int $startedNs = __joss_clock_monotonic_ns()
+    int $sampleCpuNs = __joss_clock_thread_cpu_ns()
     array $result = []
     try {
         $result = __joss_db_query_impl($sql, $bindings)
     }  catch ($failure) {
-        $trace->record(false, $started, $sample)
+        $trace->recordNs(false, $startedNs, $sampleCpuNs)
         throw $failure
     }
-    $trace->record(false, $started, $sample)
+    $trace->recordNs(false, $startedNs, $sampleCpuNs)
     return $result
 }
 
@@ -189,16 +189,16 @@ public func __joss_db_execute(string $sql, array $bindings = [], bool $interrupt
     ($trace == null) ? {
         return __joss_db_execute_impl($sql, $bindings, $interruptible)
     }
-    float $started = microtime(true)
-    int $sample = CPUWatch::micros()
+    int $startedNs = __joss_clock_monotonic_ns()
+    int $sampleCpuNs = __joss_clock_thread_cpu_ns()
     int $result = 0
     try {
         $result = __joss_db_execute_impl($sql, $bindings, $interruptible)
     }  catch ($failure) {
-        $trace->record(false, $started, $sample)
+        $trace->recordNs(false, $startedNs, $sampleCpuNs)
         throw $failure
     }
-    $trace->record(false, $started, $sample)
+    $trace->recordNs(false, $startedNs, $sampleCpuNs)
     return $result
 }
 

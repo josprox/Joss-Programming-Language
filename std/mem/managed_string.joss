@@ -4,7 +4,7 @@ extern "C" library "" {
 private func joss_i64_to_str(int $number): int
 }
 
-private func __joss_managed_string_header(int $word): int {
+public func __joss_managed_string_header(int $word): int {
     guard ($word >= 4194304 && $word < 281474976710656 && ($word % 8) == 0) : {
         return 0
     }
@@ -25,11 +25,7 @@ private func __joss_managed_string_binary_length(int $word): int {
     guard (__joss_managed_string_binary($word)) : {
         return - 1
     }
-    int $length = 0
-    unsafe {
-        explicit * int $size = $word + 16
-        $length = * $size
-    }
+    int $length = __joss_managed_string_header($word + 16)
     guard ($length >= 0 && $length < 281474976710656) : {
         throw "JOSS-MEM-007: invalid byte view length"
     }
@@ -40,11 +36,45 @@ public func __joss_managed_string_length(int $word): int {
     guard ($word >= 4194304 && $word < 281474976710656) : {
         return 0
     }
-    int $binary = __joss_managed_string_binary_length($word)
-    ($binary >= 0) ? {
-        return $binary
-    }
     int $cursor = $word
+    unsafe {
+        (__joss_bit_and($word, 7) == 0) ? {
+            explicit * int $wp = $cursor
+            int $firstWord = * $wp
+            ($firstWord == - 9110039102727651320) ? {
+                explicit * int $lenPtr = $word + 16
+                int $length = * $lenPtr
+                guard ($length >= 0 && $length < 281474976710656) : {
+                    throw "JOSS-MEM-007: invalid byte view length"
+                }
+                return $length
+            }
+            (__joss_bit_and(__joss_bit_and($firstWord - 72340172838076673, - 1 - $firstWord), - 9187201950435737472) == 0) ? {
+                $cursor = $cursor + 8
+            } : {
+                while (joss_raw_byte($cursor) != 0) {
+                    $cursor++
+                }
+                return $cursor - $word
+            }
+        } : {
+            while (__joss_bit_and($cursor, 7) != 0) {
+                (joss_raw_byte($cursor) == 0) ? {
+                    return $cursor - $word
+                }
+                $cursor++
+            }
+        }
+        // Aligned 8-byte SWAR reads never cross a page boundary.
+        while ($cursor < 281474976710656) {
+            explicit * int $cp = $cursor
+            int $chunk = * $cp
+            (__joss_bit_and(__joss_bit_and($chunk - 72340172838076673, - 1 - $chunk), - 9187201950435737472) != 0) ? {
+                break
+            }
+            $cursor = $cursor + 8
+        }
+    }
     while (joss_raw_byte($cursor) != 0) {
         $cursor++
     }
@@ -53,10 +83,7 @@ public func __joss_managed_string_length(int $word): int {
 
 public func __joss_managed_string_data(int $word) : int {
     (__joss_managed_string_binary($word)) ? {
-        unsafe {
-            explicit * int $data = $word + 8
-            return * $data
-        }
+        return __joss_managed_string_header($word + 8)
     }
     return $word
 }
@@ -64,10 +91,63 @@ public func __joss_managed_string_data(int $word) : int {
 // The caller owns eight extra bytes after the combined payload. The tail
 // writes a terminator without reading past the end of either input.
 private func __joss_managed_string_copy(int $dst, int $src, int $size) : void {
-    int $at = 0
-    int $shift = $dst % 8
-    int $base = $dst - $shift
+    guard ($size >= 0) : {
+        return
+    }
     unsafe {
+        // Handle overlapping right-shift copies backward while preserving
+        // leading bytes before $dst and zero-terminating after $dst + $size.
+        ($size > 0 && $dst > $src && $dst < $src + $size) ? {
+            int $endAddr = $dst + $size
+            int $w = $endAddr - __joss_bit_and($endAddr, 7)
+            int $tailVal = 0
+            int $pos = $w
+            ($w < $dst) ? {
+                explicit * int $headPtr = $w
+                int $orig = * $headPtr
+                int $keepBytes = $dst - $w
+                int $keepMask = (1 << ($keepBytes * 8)) - 1
+                $tailVal = __joss_bit_and($orig, $keepMask)
+                $pos = $dst
+            }
+            while ($pos < $endAddr) {
+                int $b = joss_raw_byte($src + ($pos - $dst))
+                $tailVal = __joss_bit_or($tailVal, $b << (($pos - $w) * 8))
+                $pos++
+            }
+            explicit * int $tailPtr = $w
+            (* $tailPtr) = $tailVal
+            $w = $w - 8
+            while ($w >= $dst) {
+                int $word = 0
+                int $k = 0
+                int $sOff = $w - $dst
+                while ($k < 8) {
+                    $word = __joss_bit_or($word, joss_raw_byte($src + $sOff + $k) << ($k * 8))
+                    $k++
+                }
+                explicit * int $outPtr = $w
+                (* $outPtr) = $word
+                $w = $w - 8
+            }
+            ($w + 8 > $dst) ? {
+                explicit * int $leadPtr = $w
+                int $orig = * $leadPtr
+                int $keepBytes = $dst - $w
+                int $keepMask = (1 << ($keepBytes * 8)) - 1
+                int $word = __joss_bit_and($orig, $keepMask)
+                int $p = $keepBytes
+                while ($p < 8) {
+                    $word = __joss_bit_or($word, joss_raw_byte($src + ($p - $keepBytes)) << ($p * 8))
+                    $p++
+                }
+                (* $leadPtr) = $word
+            }
+            return
+        }
+        int $at = 0
+        int $shift = __joss_bit_and($dst, 7)
+        int $base = $dst - $shift
         // The previous segment zero-filled the high bytes of this word.
         ($shift != 0) ? {
             explicit * int $head = $base
@@ -83,13 +163,36 @@ private func __joss_managed_string_copy(int $dst, int $src, int $size) : void {
             }
             $base = $base + 8
         }
-        (($src + $at) % 8 == 0) ? {
-            while ($at + 8 <= $size) {
-                explicit * int $input = $src + $at
-                explicit * int $output = $base
-                (* $output) = * $input
-                $at = $at + 8
-                $base = $base + 8
+        ($at + 8 <= $size) ? {
+            int $sAddr = $src + $at
+            int $sShift = __joss_bit_and($sAddr, 7)
+            ($sShift == 0) ? {
+                while ($at + 8 <= $size) {
+                    explicit * int $input = $src + $at
+                    explicit * int $output = $base
+                    (* $output) = * $input
+                    $at = $at + 8
+                    $base = $base + 8
+                }
+            } : {
+                // Safe: $at + 8 <= $size guarantees byte $sAddr + 7 is valid,
+                // so the aligned word containing it stays within the same page.
+                int $sAligned = $sAddr - $sShift
+                int $loShift = $sShift * 8
+                int $hiShift = 64 - $loShift
+                int $loMask = (1 << $hiShift) - 1
+                explicit * int $initSrc = $sAligned
+                int $cur = * $initSrc
+                while ($at + 8 <= $size) {
+                    $sAligned = $sAligned + 8
+                    explicit * int $nextSrc = $sAligned
+                    int $next = * $nextSrc
+                    explicit * int $output = $base
+                    (* $output) = __joss_bit_or(__joss_bit_and($cur >> $loShift, $loMask), $next << $hiShift)
+                    $cur = $next
+                    $at = $at + 8
+                    $base = $base + 8
+                }
             }
         }
         int $tail = 0
@@ -161,11 +264,11 @@ private func __joss_managed_string_byte(int $value) : int {
     return $owner
 }
 
-private func __joss_managed_string_append_int(int $left, int $right): int {
+private func __joss_managed_string_append_int(int $left, int $right) : int {
     return __joss_managed_string_concat($left, joss_i64_to_str($right))
 }
 
-public func __joss_managed_string_compare(int $left, int $right): int {
+public func __joss_managed_string_compare(int $left, int $right) : int {
     ($left == $right) ? {
         return 0
     }
@@ -183,6 +286,25 @@ public func __joss_managed_string_compare(int $left, int $right): int {
         int $a = __joss_managed_string_data($left)
         int $b = __joss_managed_string_data($right)
         int $index = 0
+        (__joss_bit_and($a, 7) == __joss_bit_and($b, 7)) ? {
+            while ($index < $end && __joss_bit_and($a + $index, 7) != 0) {
+                int $diff = joss_raw_byte($a + $index) - joss_raw_byte($b + $index)
+                ($diff != 0) ? {
+                    return $diff
+                }
+                $index++
+            }
+            unsafe {
+                while ($index + 8 <= $end) {
+                    explicit * int $pa = $a + $index
+                    explicit * int $pb = $b + $index
+                    ((* $pa) != (* $pb)) ? {
+                        break
+                    }
+                    $index = $index + 8
+                }
+            }
+        }
         while ($index < $end) {
             int $diff = joss_raw_byte($a + $index) - joss_raw_byte($b + $index)
             ($diff != 0) ? {
@@ -192,6 +314,40 @@ public func __joss_managed_string_compare(int $left, int $right): int {
         }
         return $size - $other
     }
+    ($first != $second || $first == 0) ? {
+        return $first - $second
+    }
+    $left++
+    $right++
+    (__joss_bit_and($left, 7) == __joss_bit_and($right, 7)) ? {
+        while (__joss_bit_and($left, 7) != 0) {
+            $first = joss_raw_byte($left)
+            $second = joss_raw_byte($right)
+            ($first != $second || $first == 0) ? {
+                return $first - $second
+            }
+            $left++
+            $right++
+        }
+        unsafe {
+            while ($left < 281474976710656 && $right < 281474976710656) {
+                explicit * int $pa = $left
+                explicit * int $pb = $right
+                int $wa = * $pa
+                int $wb = * $pb
+                ($wa != $wb) ? {
+                    break
+                }
+                (__joss_bit_and(__joss_bit_and($wa - 72340172838076673, - 1 - $wa), - 9187201950435737472) != 0) ? {
+                    return 0
+                }
+                $left = $left + 8
+                $right = $right + 8
+            }
+        }
+    }
+    $first = joss_raw_byte($left)
+    $second = joss_raw_byte($right)
     while ($first == $second && $first != 0) {
         $left++
         $right++

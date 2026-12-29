@@ -22,7 +22,7 @@ func (g *verificationGraph) reachingLoads(nodes []*verificationNode) map[int]Val
 	}
 	loads := make(map[int]Value)
 	g.localLoads = loads
-	slots := LocalOnlySlots(g.fn)
+	slots := g.localOnlySlots()
 	if len(slots) == 0 {
 		return loads
 	}
@@ -439,7 +439,7 @@ func (g *verificationGraph) verifyFieldOrigin(nodes []*verificationNode, n *veri
 }
 
 func validPointerOriginType(t Type) bool {
-	if t.Kind == TypeKindPtr || t.IsInteger() {
+	if t.Kind == TypeKindPtr || t.Kind == TypeKindArray || t.IsInteger() {
 		return true
 	}
 	switch t.Kind {
@@ -521,11 +521,18 @@ func (g *verificationGraph) verifyAccessOrigin(nodes []*verificationNode, n *ver
 	}
 }
 
+func (g *verificationGraph) localOnlySlots() map[int]bool {
+	if g.localSlots == nil {
+		g.localSlots = LocalOnlySlots(g.fn)
+	}
+	return g.localSlots
+}
+
 // Conservative may-init dataflow check for non-escaping local alloca slots.
 // Escaping slots (including TryCatchInst.CatchVarPtr and address-taken locals)
 // are already excluded by LocalOnlySlots.
 func (g *verificationGraph) verifyLocalSlotInit(nodes []*verificationNode) {
-	slots := LocalOnlySlots(g.fn)
+	slots := g.localOnlySlots()
 	if len(slots) == 0 {
 		return
 	}

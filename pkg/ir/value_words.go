@@ -68,7 +68,7 @@ func EmitValueWords(prog *Program, needs func(...string) bool, label func(string
 	if err != nil {
 		return err
 	}
-	lib, err := LowerAndVerify(prepared, "value_words", graph)
+	lib, err := lowerCachedRuntimeTemplate(prepared, "value_words", graph)
 	if err != nil {
 		return err
 	}

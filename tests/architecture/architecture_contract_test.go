@@ -161,8 +161,10 @@ func TestArchitecture_NativeLoweringNeverResolvesTypesOrCallsIndependently(t *te
 		t.Fatalf("expected resolved return type int, got %v", resolvedFact.ReturnType)
 	}
 
-	// Lower to IR
+	// Lower to IR at OptLevel 0 to assert raw lowering output before leaf
+	// inlining, constant folding, and dead-function elimination run.
 	lowerer := ir.NewLowerer(prep, nil)
+	lowerer.OptLevel = 0
 	irProg, err := lowerer.LowerProgram("util")
 	if err != nil {
 		t.Fatalf("lowering failed: %v", err)

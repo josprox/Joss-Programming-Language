@@ -10,7 +10,8 @@ struct NativeVRegLocation {
 struct NativeLiveRange {
     int vreg,
     int startPos,
-    int endPos
+    int endPos,
+    bool crossesCall
 }
 
 public class NativeLinearScanAllocator {
@@ -40,59 +41,117 @@ public class NativeLinearScanAllocator {
         return $reg == 0 || $reg == 14 || $reg == 15 || $reg == 16 || $reg == 17
     }
 
-    public func allocate(array<NativeLiveRange> $ranges, bool $calleeSavedOnly) : void {
-        array<int> $pool = []
-        foreach ($this->abi->calleeSavedRegs as $r) {
-            $pool [] = $r
+    private func isCalleeSavedReg(int $reg): bool {
+        foreach ($this->abi->calleeSavedRegs as $cs) {
+            ($cs == $reg) ? {
+                return true
+            }
         }
-        (!$calleeSavedOnly) ? {
-            foreach ($this->abi->allocatableRegs as $r) {
-                (!$this->isScratchClobberedReg($r)) ? {
-                    bool $seen = false
-                    foreach ($pool as $p) {
-                        ($p == $r) ? {
-                            $seen = true
-                        }
+        return false
+    }
+
+    public func allocate(array<NativeLiveRange> $ranges) : void {
+        array<int> $calleePool = []
+        array<int> $calleeBusy = []
+        foreach ($this->abi->calleeSavedRegs as $r) {
+            (!$this->isScratchClobberedReg($r)) ? {
+                $calleePool [] = $r
+                $calleeBusy [] = - 1
+            }
+        }
+        array<int> $callerPool = []
+        array<int> $callerBusy = []
+        foreach ($this->abi->allocatableRegs as $r) {
+            (!$this->isScratchClobberedReg($r) &&!$this->isCalleeSavedReg($r)) ? {
+                bool $seen = false
+                foreach ($callerPool as $p) {
+                    ($p == $r) ? {
+                        $seen = true
                     }
-                    (!$seen) ? {
-                        $pool [] = $r
-                    }
+                }
+                (!$seen) ? {
+                    $callerPool [] = $r
+                    $callerBusy [] = - 1
                 }
             }
         }
 
-        // El selector numera intervalos contiguos por primer uso. Cada registro
-        // físico solo necesita el final de su último intervalo asignado.
-        array<int> $busyUntil = []
-        foreach ($pool as $reg) {
-            $busyUntil [] = - 1
-        }
-        int $previous = - 1
-        foreach ($ranges as $cur) {
-            guard ($cur->vreg == count($this->locations) && $cur->startPos >= $previous && $cur->endPos >= $cur->startPos) : {
-                throw "JOSS-RA-001: intervalo de registro fuera de orden"
+        int $n = count($ranges)
+        $this->locations = []
+        array<NativeLiveRange> $sorted = []
+        int $i = 0
+        while ($i < $n) {
+            $this->locations [] = new NativeVRegLocation($i, false, - 1, 0)
+            NativeLiveRange $r = $ranges [$i]
+            guard ($r->vreg == $i && $r->endPos >= $r->startPos) : {
+                throw "JOSS-RA-001: intervalo de registro inválido"
             }
-            $previous = $cur->startPos
-            int $chosen = - 1
-            int $index = 0
-            // Un salto hacia atrás puede mantener vivo el valor en bloques
-            // que preceden a su primera aparición en el orden de emisión.
-            while ($cur->endPos != 9223372036854775807 && $index < count($pool)) {
-                ($busyUntil [$index] < $cur->startPos) ? {
-                    $chosen = $pool [$index]
-                    $busyUntil [$index] = $cur->endPos
-                    break
+            $sorted [] = $r
+            $i++
+        }
+
+        // Shell sort por (startPos, vreg) para admitir intervalos extendidos por CFG.
+        int $gap = $n >> 1
+        while ($gap > 0) {
+            int $gi = $gap
+            while ($gi < $n) {
+                NativeLiveRange $cur = $sorted [$gi]
+                int $gj = $gi
+                while ($gj >= $gap) {
+                    NativeLiveRange $prev = $sorted [$gj - $gap]
+                    bool $swap = ($prev->startPos > $cur->startPos) || ($prev->startPos == $cur->startPos && $prev->vreg > $cur->vreg)
+                    (!$swap) ? {
+                        break
+                    }
+                    $sorted [$gj] = $prev
+                    $gj = $gj - $gap
                 }
-                $index++
+                $sorted [$gj] = $cur
+                $gi++
+            }
+            $gap = $gap >> 1
+        }
+
+        int $si = 0
+        while ($si < $n) {
+            NativeLiveRange $cur = $sorted [$si]
+            ($cur->startPos < 0) ? {
+                $si++
+                continue
+            }
+            int $chosen = - 1
+            // Los intervalos sin llamadas prefieren caller-saved para reservar callee-saved.
+            (!$cur->crossesCall) ? {
+                int $ci = 0
+                while ($ci < count($callerPool)) {
+                    ($callerBusy [$ci] < $cur->startPos) ? {
+                        $chosen = $callerPool [$ci]
+                        $callerBusy [$ci] = $cur->endPos
+                        break
+                    }
+                    $ci++
+                }
+            }
+            ($chosen < 0) ? {
+                int $ki = 0
+                while ($ki < count($calleePool)) {
+                    ($calleeBusy [$ki] < $cur->startPos) ? {
+                        $chosen = $calleePool [$ki]
+                        $calleeBusy [$ki] = $cur->endPos
+                        break
+                    }
+                    $ki++
+                }
             }
             ($chosen >= 0) ? {
-                $this->locations [] = new NativeVRegLocation($cur->vreg, true, $chosen, 0)
+                $this->locations [$cur->vreg] = new NativeVRegLocation($cur->vreg, true, $chosen, 0)
                 $this->recordIfCalleeSaved($chosen)
             } : {
                 int $slot = $this->nextSlotOffset
                 $this->nextSlotOffset = $slot + 8
-                $this->locations [] = new NativeVRegLocation($cur->vreg, false, - 1, $slot)
+                $this->locations [$cur->vreg] = new NativeVRegLocation($cur->vreg, false, - 1, $slot)
             }
+            $si++
         }
         int $saveBytes = count($this->usedCalleeSaved) * 8
         $this->frameBytes = nativeAlignUp($this->nextSlotOffset + $saveBytes + $this->abi->shadowSpace + 16, 16)

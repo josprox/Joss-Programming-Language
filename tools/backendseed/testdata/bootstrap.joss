@@ -41,6 +41,77 @@ public class NativeWireBuffer {
     }
 }
 
+public class NativeByteStore {
+    private array<int> $bytes = []
+
+    public func len(): int {
+        return count($this->bytes)
+    }
+
+    public func get(int $index): int {
+        return $this->bytes [$index]
+    }
+
+    public func set(int $index, int $value): void {
+        $this->bytes [$index] = __joss_bit_and($value, 255)
+    }
+
+    public func push(int $value): void {
+        $this->bytes [] = __joss_bit_and($value, 255)
+    }
+
+    public func writeWord(int $word, int $count): void {
+        int $w = $word
+        int $rem = $count
+        while ($rem > 0) {
+            $this->bytes [] = __joss_bit_and($w, 255)
+            $w = $w >> 8
+            $rem = $rem - 1
+        }
+    }
+
+    public func appendArray(array<int> $items): void {
+        foreach ($items as $b) {
+            $this->bytes [] = __joss_bit_and($b, 255)
+        }
+    }
+
+    public func appendStore(NativeByteStore $other): void {
+        int $n = $other->len()
+        int $i = 0
+        while ($i < $n) {
+            $this->bytes [] = $other->get($i)
+            $i++
+        }
+    }
+
+    public func appendViewPrefix(NativeWireBuffer $view, int $limit): void {
+        int $i = 0
+        while ($i < $limit) {
+            $this->bytes [] = $view->get($i)
+            $i++
+        }
+    }
+
+    public func padZero(int $count): void {
+        int $i = 0
+        while ($i < $count) {
+            $this->bytes [] = 0
+            $i++
+        }
+    }
+
+    public func sliceArray(int $start, int $end): array<int> {
+        array<int> $out = []
+        int $i = $start
+        while ($i < $end) {
+            $out [] = $this->bytes [$i]
+            $i++
+        }
+        return $out
+    }
+}
+
 // El compilador de referencia proporciona E/S de texto. La codificación
 // hexadecimal conserva el paquete JNB1 y la respuesta JBC1 byte a byte.
 public func main(): int {
@@ -60,7 +131,7 @@ public func main(): int {
         $request [] = ($high << 4) + $low
         $i = $i + 2
     }
-    array<int> $result = NativeBackendDriver::compileWireBytes(new NativeWireBuffer($request))
+    NativeByteStore $result = NativeBackendDriver::compileWireBytes(new NativeWireBuffer($request))
     const string $alphabet = "0123456789abcdef"
     array<string> $digits = []
     int $d = 0
@@ -69,9 +140,13 @@ public func main(): int {
         $d++
     }
     array<string> $output = []
-    foreach ($result as $value) {
+    int $ri = 0
+    int $rlen = $result->len()
+    while ($ri < $rlen) {
+        int $value = $result->get($ri)
         $output [] = $digits [__joss_bit_and($value >> 4, 15)]
         $output [] = $digits [__joss_bit_and($value, 15)]
+        $ri++
     }
     guard (file_put_contents("response.hex", implode("", $output))) : {
         throw "JOSS-SEED: error al escribir respuesta"

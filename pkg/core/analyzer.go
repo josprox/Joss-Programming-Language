@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	semanticanalyzer "github.com/jossecurity/joss/pkg/analyzer"
 	"github.com/jossecurity/joss/pkg/diagnostics"
@@ -109,6 +110,264 @@ func analyzeSourceUnits(units []semanticanalyzer.SourceUnit, migrationWarnings b
 	return analyzeTargetSourceUnits(units, migrationWarnings, rt, runtime.GOOS, runtime.GOARCH)
 }
 
+type stdlibAnalysisCacheKey struct {
+	osName             string
+	arch               string
+	migrationWarnings  bool
+	suppressComplexity string
+}
+
+type stdlibAnalysisCacheEntry struct {
+	once          sync.Once
+	stdUnits      []semanticanalyzer.SourceUnit
+	declOnlyUnits []semanticanalyzer.SourceUnit
+	prepared      *semanticanalyzer.PreparedProgram
+}
+
+var (
+	analysisBaseEnvMu    sync.Mutex
+	analysisBaseEnvCache = make(map[string]semanticanalyzer.Environment)
+	stdlibAnalysisMu     sync.Mutex
+	stdlibAnalysisCache  = make(map[stdlibAnalysisCacheKey]*stdlibAnalysisCacheEntry)
+)
+
+func hasProjectPluginsDir() bool {
+	_, err := os.Stat("plugins")
+	return !os.IsNotExist(err)
+}
+
+func cachedBaseAnalysisEnvironment(suppressComplexity string) semanticanalyzer.Environment {
+	analysisBaseEnvMu.Lock()
+	defer analysisBaseEnvMu.Unlock()
+	if cached, ok := analysisBaseEnvCache[suppressComplexity]; ok {
+		return cloneAnalysisEnvironment(cached)
+	}
+	rt := NewRuntimeWithoutPlugins()
+	defer rt.Free()
+	env := analysisEnvironmentFromRuntime(rt)
+	analysisBaseEnvCache[suppressComplexity] = cloneAnalysisEnvironment(env)
+	return env
+}
+
+func cloneAnalysisEnvironment(source semanticanalyzer.Environment) semanticanalyzer.Environment {
+	clone := semanticanalyzer.NewEnvironment()
+	clone.MigrationWarnings = source.MigrationWarnings
+	clone.SuppressedComplexityWarnings = append([]string(nil), source.SuppressedComplexityWarnings...)
+	for name, callable := range source.Builtins {
+		clone.Builtins[name] = cloneAnalysisCallable(callable)
+	}
+	for name, callable := range source.Functions {
+		clone.Functions[name] = cloneAnalysisCallable(callable)
+	}
+	for name, class := range source.Classes {
+		class.Interfaces = append([]string(nil), class.Interfaces...)
+		class.TypeParameters = append([]string(nil), class.TypeParameters...)
+		class.Methods = make(map[string]semanticanalyzer.Callable, len(source.Classes[name].Methods))
+		for mName, m := range source.Classes[name].Methods {
+			class.Methods[mName] = cloneAnalysisCallable(m)
+		}
+		class.Fields = make(map[string]semanticanalyzer.Field, len(source.Classes[name].Fields))
+		for fName, f := range source.Classes[name].Fields {
+			class.Fields[fName] = f
+		}
+		clone.Classes[name] = class
+	}
+	for name, iface := range source.Interfaces {
+		iface.Extends = append([]string(nil), iface.Extends...)
+		iface.Methods = make(map[string]semanticanalyzer.Callable, len(source.Interfaces[name].Methods))
+		for mName, m := range source.Interfaces[name].Methods {
+			iface.Methods[mName] = cloneAnalysisCallable(m)
+		}
+		clone.Interfaces[name] = iface
+	}
+	for name, enum := range source.Enums {
+		enum.Cases = make(map[string]typesystem.Type, len(source.Enums[name].Cases))
+		for caseName, caseType := range source.Enums[name].Cases {
+			enum.Cases[caseName] = caseType
+		}
+		clone.Enums[name] = enum
+	}
+	for name, valueType := range source.Globals {
+		clone.Globals[name] = valueType
+	}
+	return clone
+}
+
+func cloneAnalysisCallable(callable semanticanalyzer.Callable) semanticanalyzer.Callable {
+	callable.Parameters = append([]semanticanalyzer.Parameter(nil), callable.Parameters...)
+	callable.Effects = append([]string(nil), callable.Effects...)
+	callable.FailureModes = append([]string(nil), callable.FailureModes...)
+	callable.Capabilities = append([]string(nil), callable.Capabilities...)
+	return callable
+}
+
+func buildDeclOnlyStdlibUnits(stdUnits []semanticanalyzer.SourceUnit) []semanticanalyzer.SourceUnit {
+	declOnly := make([]semanticanalyzer.SourceUnit, len(stdUnits))
+	for i, su := range stdUnits {
+		copyUnit := su
+		if su.Program != nil {
+			stmts := make([]parser.Statement, 0, len(su.Program.Statements))
+			for _, stmt := range su.Program.Statements {
+				switch node := stmt.(type) {
+				case *parser.MethodStatement:
+					if node == nil {
+						continue
+					}
+					mc := *node
+					mc.Body = nil
+					stmts = append(stmts, &mc)
+				case *parser.ClassStatement:
+					if node == nil {
+						continue
+					}
+					cc := *node
+					if node.Body != nil {
+						bc := *node.Body
+						members := make([]parser.Statement, 0, len(node.Body.Statements))
+						for _, m := range node.Body.Statements {
+							switch member := m.(type) {
+							case *parser.MethodStatement:
+								if member == nil {
+									continue
+								}
+								mc := *member
+								mc.Body = nil
+								members = append(members, &mc)
+							case *parser.InitStatement:
+								if member == nil {
+									continue
+								}
+								ic := *member
+								ic.Body = nil
+								members = append(members, &ic)
+							default:
+								members = append(members, m)
+							}
+						}
+						bc.Statements = members
+						cc.Body = &bc
+					}
+					stmts = append(stmts, &cc)
+				case *parser.ExternLibraryStatement, *parser.InterfaceStatement, *parser.EnumStatement:
+					stmts = append(stmts, stmt)
+				}
+			}
+			copyUnit.Program = &parser.Program{Statements: stmts}
+		}
+		declOnly[i] = copyUnit
+	}
+	return declOnly
+}
+
+func getCachedStdlibAnalysis(key stdlibAnalysisCacheKey) *stdlibAnalysisCacheEntry {
+	stdlibAnalysisMu.Lock()
+	entry, ok := stdlibAnalysisCache[key]
+	if !ok {
+		entry = &stdlibAnalysisCacheEntry{}
+		stdlibAnalysisCache[key] = entry
+	}
+	stdlibAnalysisMu.Unlock()
+
+	entry.once.Do(func() {
+		stdUnits := std.GetStdlibUnitsForTarget(key.osName, key.arch)
+		env := cachedBaseAnalysisEnvironment(key.suppressComplexity)
+		env.MigrationWarnings = key.migrationWarnings
+		entry.stdUnits = stdUnits
+		entry.declOnlyUnits = buildDeclOnlyStdlibUnits(stdUnits)
+		entry.prepared = semanticanalyzer.PrepareProgram(stdUnits, env)
+	})
+	return entry
+}
+
+func mergePreparedWithCachedStdlib(units []semanticanalyzer.SourceUnit, entry *stdlibAnalysisCacheEntry, userPrepared *semanticanalyzer.PreparedProgram) *semanticanalyzer.PreparedProgram {
+	mergedUnits := make([]semanticanalyzer.SourceUnit, 0, len(units)+len(entry.stdUnits))
+	mergedUnits = append(mergedUnits, units...)
+	mergedUnits = append(mergedUnits, entry.stdUnits...)
+
+	mergedDiags := make([]diagnostics.Diagnostic, 0, len(entry.prepared.Diagnostics)+len(userPrepared.Diagnostics))
+	mergedDiags = append(mergedDiags, entry.prepared.Diagnostics...)
+	for _, d := range userPrepared.Diagnostics {
+		if !strings.HasPrefix(d.File, "<std/") || strings.HasPrefix(d.Code, "JOSS-DECL-") {
+			mergedDiags = append(mergedDiags, d)
+		}
+	}
+	sort.SliceStable(mergedDiags, func(i, j int) bool {
+		if mergedDiags[i].File != mergedDiags[j].File {
+			return mergedDiags[i].File < mergedDiags[j].File
+		}
+		if mergedDiags[i].Range.Start.Line != mergedDiags[j].Range.Start.Line {
+			return mergedDiags[i].Range.Start.Line < mergedDiags[j].Range.Start.Line
+		}
+		if mergedDiags[i].Range.Start.Column != mergedDiags[j].Range.Start.Column {
+			return mergedDiags[i].Range.Start.Column < mergedDiags[j].Range.Start.Column
+		}
+		return mergedDiags[i].Code < mergedDiags[j].Code
+	})
+
+	stdFacts := entry.prepared.Facts
+	userFacts := userPrepared.Facts
+	mergedFacts := semanticanalyzer.NewAnalysisFacts()
+	if stdFacts != nil {
+		mergedFacts.MemoryEvents = append(mergedFacts.MemoryEvents, stdFacts.MemoryEvents...)
+		for k, v := range stdFacts.OwnerDestinations {
+			mergedFacts.OwnerDestinations[k] = v
+		}
+		for k, v := range stdFacts.InferredTypes {
+			mergedFacts.InferredTypes[k] = v
+		}
+		for k, v := range stdFacts.Symbols {
+			mergedFacts.Symbols[k] = v
+		}
+		for k, v := range stdFacts.CallableTypes {
+			mergedFacts.CallableTypes[k] = v
+		}
+		for k, v := range stdFacts.Effects {
+			mergedFacts.Effects[k] = append([]string(nil), v...)
+		}
+		for k, v := range stdFacts.ResolvedCalls {
+			mergedFacts.ResolvedCalls[k] = v
+		}
+	}
+	if userFacts != nil {
+		for _, ev := range userFacts.MemoryEvents {
+			if !strings.HasPrefix(ev.File, "<std/") {
+				mergedFacts.MemoryEvents = append(mergedFacts.MemoryEvents, ev)
+			}
+		}
+		for k, v := range userFacts.OwnerDestinations {
+			mergedFacts.OwnerDestinations[k] = v
+		}
+		for k, v := range userFacts.InferredTypes {
+			mergedFacts.InferredTypes[k] = v
+		}
+		for k, v := range userFacts.Symbols {
+			if !strings.HasPrefix(v.File, "<std/") {
+				mergedFacts.Symbols[k] = v
+			}
+		}
+		for k, v := range userFacts.CallableTypes {
+			if existing, ok := mergedFacts.Symbols[k]; !ok || !strings.HasPrefix(existing.File, "<std/") {
+				mergedFacts.CallableTypes[k] = v
+			}
+		}
+		for k, v := range userFacts.Effects {
+			if existing, ok := mergedFacts.Symbols[k]; !ok || !strings.HasPrefix(existing.File, "<std/") {
+				mergedFacts.Effects[k] = append([]string(nil), v...)
+			}
+		}
+		for k, v := range userFacts.ResolvedCalls {
+			mergedFacts.ResolvedCalls[k] = v
+		}
+	}
+
+	return &semanticanalyzer.PreparedProgram{
+		Units:       mergedUnits,
+		Environment: userPrepared.Environment,
+		Diagnostics: mergedDiags,
+		Facts:       mergedFacts,
+	}
+}
+
 func analyzeTargetSourceUnits(units []semanticanalyzer.SourceUnit, migrationWarnings bool, rt *Runtime, osName, arch string) *AnalysisReport {
 	included := make(map[string]bool)
 	for _, u := range units {
@@ -116,6 +375,27 @@ func analyzeTargetSourceUnits(units []semanticanalyzer.SourceUnit, migrationWarn
 			included[u.Path] = true
 		}
 	}
+
+	if rt == nil && len(included) == 0 && !hasProjectPluginsDir() {
+		suppress := os.Getenv("JOSS_SUPPRESS_COMPLEXITY")
+		key := stdlibAnalysisCacheKey{
+			osName:             osName,
+			arch:               arch,
+			migrationWarnings:  migrationWarnings,
+			suppressComplexity: suppress,
+		}
+		entry := getCachedStdlibAnalysis(key)
+		allUnits := make([]semanticanalyzer.SourceUnit, 0, len(units)+len(entry.declOnlyUnits))
+		allUnits = append(allUnits, units...)
+		allUnits = append(allUnits, entry.declOnlyUnits...)
+
+		environment := cachedBaseAnalysisEnvironment(suppress)
+		environment.MigrationWarnings = migrationWarnings
+		userPrepared := semanticanalyzer.PrepareProgram(allUnits, environment)
+		prepared := mergePreparedWithCachedStdlib(units, entry, userPrepared)
+		return &AnalysisReport{Diagnostics: append([]diagnostics.Diagnostic(nil), prepared.Diagnostics...), Prepared: prepared}
+	}
+
 	stdUnits := std.GetStdlibUnitsForTarget(osName, arch)
 	allUnits := make([]semanticanalyzer.SourceUnit, 0, len(units)+len(stdUnits))
 	allUnits = append(allUnits, units...)

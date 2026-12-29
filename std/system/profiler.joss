@@ -1,0 +1,597 @@
+// Pure-Joss bounded profiler runtime with zero heap allocations on enter/exit.
+// Uses pre-allocated flat raw int64 slabs (no maps, zero GC scan pressure).
+//
+// Site row layout (72 bytes = 9 x int64, max 4096 sites):
+//   +0  calls
+//   +8  self_wall_ns
+//   +16 incl_wall_ns
+//   +24 self_cpu_ns
+//   +32 incl_cpu_ns
+//   +40 alloc_count (self)
+//   +48 alloc_bytes (self)
+//   +56 line
+//   +64 parent_site_id
+//
+// Per-thread shadow stack (max 64 threads, depth 1024, lazy per-thread allocation):
+//   $stackSlab holds 64 thread header pointers (512 bytes).
+//   header (40 bytes): +0 depth, +8 overflow_depth, +16 local_site_slab,
+//                      +24 local_stack_mismatch, +32 local_site_overflow
+//   local_site_slab ($siteCap x 56 bytes = 7 x int64):
+//     +0 calls, +8 self_wall_ns, +16 incl_wall_ns, +24 self_cpu_ns,
+//     +32 incl_cpu_ns, +40 alloc_count, +48 alloc_bytes
+//   frame  (72 bytes = 9 x int64):
+//     +0 site_id, +8 enter_wall_ns, +16 enter_cpu_ns,
+//     +24 enter_alloc_count, +32 enter_alloc_bytes,
+//     +40 child_wall_ns, +48 child_cpu_ns,
+//     +56 child_alloc_count, +64 child_alloc_bytes
+//
+// Request ring buffer (max 1024 entries, 80 bytes = 10 x int64):
+//   +0 wall_us, +8 cpu_us, +16 net_read_us, +24 net_write_us,
+//   +32 tls_handshake_us, +40 tls_record_us, +48 sql_us,
+//   +56 gc_runs, +64 gc_pause_ns, +72 alloc_bytes
+public class JossProfiler {
+    private static int $lock = 0
+    private static bool $initialized = false
+    private static bool $enabled = false
+    private static bool $flushed = false
+    private static int $envMode = 0
+    private static int $tlsKey = 0
+    private static int $nextThreadSlot = 0
+    private static int $siteCap = 4096
+    private static int $siteSlab = 0
+    private static int $stackSlab = 0
+    private static int $reqSlab = 0
+    private static int $reqWrite = 0
+    private static int $siteOverflow = 0
+    private static int $stackOverflow = 0
+    private static int $threadOverflow = 0
+    private static int $stackMismatch = 0
+    private static int $reqOverflow = 0
+    private static array<string> $siteFuncs = []
+    private static array<string> $siteFiles = []
+    private static array<string> $reqMethods = []
+    private static array<string> $reqRoutes = []
+
+    private static func lock(): int {
+        (JossProfiler::$lock == 0) ? {
+            JossProfiler::$lock = fn_Mutex_new()
+        }
+        return JossProfiler::$lock
+    }
+
+    public static func isEnabled() : bool {
+        (JossProfiler::$enabled) ? {
+            return true
+        }
+        (JossProfiler::$envMode == 0) ? {
+            JossProfiler::$envMode = (env("JOSS_PROFILE", "0") == "1") ? 2 : 1
+        }
+        return JossProfiler::$envMode == 2
+    }
+
+    private static func zeroWords(int $base, int $wordCount) : void {
+        int $i = 0
+        while ($i < $wordCount) {
+            __joss_mem_write_word($base + ($i * 8), 0)
+            $i++
+        }
+    }
+
+    private static func initUnlocked(int $siteCount) : void {
+        int $cap = ($siteCount > 0 && $siteCount < 4096) ? $siteCount : 4096
+        (JossProfiler::$siteSlab == 0) ? {
+            JossProfiler::$siteSlab = JossOS::allocRaw(4096 * 72)
+        }
+        (JossProfiler::$stackSlab == 0) ? {
+            JossProfiler::$stackSlab = JossOS::allocRaw(64 * 8)
+        }
+        (JossProfiler::$reqSlab == 0) ? {
+            JossProfiler::$reqSlab = JossOS::allocRaw(1024 * 80)
+        }
+        (JossProfiler::$tlsKey == 0) ? {
+            JossProfiler::$tlsKey = __joss_worker_key_new()
+        }
+        guard (JossProfiler::$siteSlab != 0 && JossProfiler::$stackSlab != 0 && JossProfiler::$reqSlab != 0 && JossProfiler::$tlsKey > 0) : {
+            JossProfiler::$enabled = false
+            JossProfiler::$initialized = false
+            cerr("[JOSS-PROF-002] Profiler buffer allocation failed")
+            return
+        }
+        bool $prevArena = joss_req_arena_pause()
+        defer joss_req_arena_resume($prevArena)
+        JossProfiler::zeroWords(JossProfiler::$siteSlab, 4096 * 9)
+        JossProfiler::zeroWords(JossProfiler::$reqSlab, 1024 * 10)
+        int $slot = 0
+        while ($slot < 64) {
+            int $existing = __joss_mem_read_word(JossProfiler::$stackSlab + ($slot * 8))
+            ($existing != 0) ? {
+                int $localSites = __joss_mem_read_word($existing + 16)
+                ($localSites != 0) ? {
+                    JossProfiler::zeroWords($localSites, 4096 * 7)
+                }
+                __joss_mem_write_word($existing, 0)
+                __joss_mem_write_word($existing + 8, 0)
+                __joss_mem_write_word($existing + 24, 0)
+                __joss_mem_write_word($existing + 32, 0)
+            }
+            $slot++
+        }
+        (count(JossProfiler::$siteFuncs) < 4096) ? {
+            array<string> $funcs = []
+            array<string> $files = []
+            int $i = 0
+            while ($i < 4096) {
+                $funcs[] = ""
+                $files[] = ""
+                $i++
+            }
+            JossProfiler::$siteFuncs = $funcs
+            JossProfiler::$siteFiles = $files
+        } : {
+            int $i = 0
+            while ($i < 4096) {
+                JossProfiler::$siteFuncs[$i] = ""
+                JossProfiler::$siteFiles[$i] = ""
+                $i++
+            }
+        }
+        (count(JossProfiler::$reqMethods) < 1024) ? {
+            array<string> $methods = []
+            array<string> $routes = []
+            int $j = 0
+            while ($j < 1024) {
+                $methods[] = ""
+                $routes[] = ""
+                $j++
+            }
+            JossProfiler::$reqMethods = $methods
+            JossProfiler::$reqRoutes = $routes
+        } : {
+            int $j = 0
+            while ($j < 1024) {
+                JossProfiler::$reqMethods[$j] = ""
+                JossProfiler::$reqRoutes[$j] = ""
+                $j++
+            }
+        }
+        JossProfiler::$siteCap = $cap
+        JossProfiler::$nextThreadSlot = 0
+        JossProfiler::$reqWrite = 0
+        JossProfiler::$siteOverflow = 0
+        JossProfiler::$stackOverflow = 0
+        JossProfiler::$threadOverflow = 0
+        JossProfiler::$stackMismatch = 0
+        JossProfiler::$reqOverflow = 0
+        JossProfiler::$flushed = false
+        JossProfiler::$initialized = true
+        JossProfiler::$enabled = true
+        JossProfiler::$envMode = 2
+    }
+
+    public static func init(int $siteCount) : void {
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossProfiler::initUnlocked($siteCount)
+    }
+
+    private static func ensureReady() : bool {
+        (JossProfiler::$initialized && JossProfiler::$enabled) ? {
+            return true
+        }
+        (JossProfiler::$envMode == 0) ? {
+            JossProfiler::$envMode = (env("JOSS_PROFILE", "0") == "1") ? 2 : 1
+        }
+        guard (JossProfiler::$envMode == 2) : {
+            return false
+        }
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        (!JossProfiler::$initialized) ? {
+            JossProfiler::initUnlocked(4096)
+        }
+        return JossProfiler::$enabled
+    }
+
+    private static func threadStack() : int {
+        int $key = JossProfiler::$tlsKey
+        guard ($key > 0) : {
+            return 0
+        }
+        int $stack = __joss_worker_context_get($key)
+        ($stack != 0) ? {
+            return $stack
+        }
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $stack = __joss_worker_context_get($key)
+        ($stack != 0) ? {
+            return $stack
+        }
+        guard (JossProfiler::$nextThreadSlot < 64 && JossProfiler::$stackSlab != 0) : {
+            JossProfiler::$threadOverflow = JossProfiler::$threadOverflow + 1
+            return 0
+        }
+        int $slot = JossProfiler::$nextThreadSlot
+        $stack = __joss_mem_read_word(JossProfiler::$stackSlab + ($slot * 8))
+        ($stack == 0) ? {
+            $stack = JossOS::allocRaw(40 + 1024 * 72)
+            int $localSites = JossOS::allocRaw(4096 * 56)
+            guard ($stack != 0 && $localSites != 0) : {
+                JossProfiler::$threadOverflow = JossProfiler::$threadOverflow + 1
+                return 0
+            }
+            JossProfiler::zeroWords($localSites, 4096 * 7)
+            __joss_mem_write_word($stack + 16, $localSites)
+            __joss_mem_write_word(JossProfiler::$stackSlab + ($slot * 8), $stack)
+        }
+        JossProfiler::$nextThreadSlot = $slot + 1
+        __joss_mem_write_word($stack, 0)
+        __joss_mem_write_word($stack + 8, 0)
+        __joss_mem_write_word($stack + 24, 0)
+        __joss_mem_write_word($stack + 32, 0)
+        (!__joss_worker_context_set($key, $stack)) ? {
+            JossProfiler::$threadOverflow = JossProfiler::$threadOverflow + 1
+            return 0
+        }
+        return $stack
+    }
+
+    public static func registerSite(int $siteID, string $funcName, string $file, int $line, int $parentSiteID) : void {
+        guard (JossProfiler::ensureReady()) : {
+            return
+        }
+        bool $prevArena = joss_req_arena_pause()
+        defer joss_req_arena_resume($prevArena)
+        string $ownedFunc = substr(" " . $funcName, 1)
+        string $ownedFile = substr(" " . $file, 1)
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        guard ($siteID >= 0 && $siteID < 4096 && $siteID < JossProfiler::$siteCap) : {
+            JossProfiler::$siteOverflow = JossProfiler::$siteOverflow + 1
+            return
+        }
+        int $base = JossProfiler::$siteSlab + ($siteID * 72)
+        __joss_mem_write_word($base + 56, $line)
+        __joss_mem_write_word($base + 64, $parentSiteID)
+        JossProfiler::$siteFuncs[$siteID] = $ownedFunc
+        JossProfiler::$siteFiles[$siteID] = $ownedFile
+    }
+
+    private static func recordStackOverflow() : void {
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossProfiler::$stackOverflow = JossProfiler::$stackOverflow + 1
+    }
+
+    public static func enter(int $siteID) : void {
+        guard (JossProfiler::$enabled && !JossProfiler::$flushed) : {
+            return
+        }
+        int $stack = JossProfiler::threadStack()
+        guard ($stack != 0) : {
+            return
+        }
+        int $depth = __joss_mem_read_word($stack)
+        ($depth >= 1024) ? {
+            __joss_mem_write_word($stack + 8, __joss_mem_read_word($stack + 8) + 1)
+            JossProfiler::recordStackOverflow()
+            return
+        }
+        int $wallNs = __joss_clock_monotonic_ns()
+        int $cpuNs = __joss_clock_thread_cpu_ns()
+        int $allocCnt = joss_memory_gc_stat_raw(2)
+        int $allocBytes = joss_memory_gc_stat_raw(6)
+        int $frame = $stack + 40 + ($depth * 72)
+        __joss_mem_write_word($frame, $siteID)
+        __joss_mem_write_word($frame + 8, $wallNs)
+        __joss_mem_write_word($frame + 16, $cpuNs)
+        __joss_mem_write_word($frame + 24, $allocCnt)
+        __joss_mem_write_word($frame + 32, $allocBytes)
+        __joss_mem_write_word($frame + 40, 0)
+        __joss_mem_write_word($frame + 48, 0)
+        __joss_mem_write_word($frame + 56, 0)
+        __joss_mem_write_word($frame + 64, 0)
+        __joss_mem_write_word($stack, $depth + 1)
+    }
+
+    public static func exit(int $siteID) : void {
+        guard (JossProfiler::$enabled && !JossProfiler::$flushed) : {
+            return
+        }
+        int $wallNs = __joss_clock_monotonic_ns()
+        int $cpuNs = __joss_clock_thread_cpu_ns()
+        int $allocCnt = joss_memory_gc_stat_raw(2)
+        int $allocBytes = joss_memory_gc_stat_raw(6)
+        int $stack = __joss_worker_context_get(JossProfiler::$tlsKey)
+        guard ($stack != 0) : {
+            return
+        }
+        int $overflow = __joss_mem_read_word($stack + 8)
+        ($overflow > 0) ? {
+            __joss_mem_write_word($stack + 8, $overflow - 1)
+            return
+        }
+        int $depth = __joss_mem_read_word($stack)
+        guard ($depth > 0) : {
+            return
+        }
+        $depth = $depth - 1
+        __joss_mem_write_word($stack, $depth)
+        int $frame = $stack + 40 + ($depth * 72)
+        int $frameSite = __joss_mem_read_word($frame)
+        int $enterWall = __joss_mem_read_word($frame + 8)
+        int $enterCpu = __joss_mem_read_word($frame + 16)
+        int $enterAllocCnt = __joss_mem_read_word($frame + 24)
+        int $enterAllocBytes = __joss_mem_read_word($frame + 32)
+        int $childWall = __joss_mem_read_word($frame + 40)
+        int $childCpu = __joss_mem_read_word($frame + 48)
+        int $childAllocCnt = __joss_mem_read_word($frame + 56)
+        int $childAllocBytes = __joss_mem_read_word($frame + 64)
+        int $inclWall = ($enterWall >= 0 && $wallNs >= $enterWall) ? ($wallNs - $enterWall) : 0
+        int $inclCpu = ($enterCpu >= 0 && $cpuNs >= $enterCpu) ? ($cpuNs - $enterCpu) : 0
+        int $inclAllocCnt = ($allocCnt >= $enterAllocCnt) ? ($allocCnt - $enterAllocCnt) : 0
+        int $inclAllocBytes = ($allocBytes >= $enterAllocBytes) ? ($allocBytes - $enterAllocBytes) : 0
+        int $selfWall = ($inclWall >= $childWall) ? ($inclWall - $childWall) : 0
+        int $selfCpu = ($inclCpu >= $childCpu) ? ($inclCpu - $childCpu) : 0
+        int $selfAllocCnt = ($inclAllocCnt >= $childAllocCnt) ? ($inclAllocCnt - $childAllocCnt) : 0
+        int $selfAllocBytes = ($inclAllocBytes >= $childAllocBytes) ? ($inclAllocBytes - $childAllocBytes) : 0
+        ($depth > 0) ? {
+            int $parent = $stack + 40 + (($depth - 1) * 72)
+            __joss_mem_write_word($parent + 40, __joss_mem_read_word($parent + 40) + $inclWall)
+            __joss_mem_write_word($parent + 48, __joss_mem_read_word($parent + 48) + $inclCpu)
+            __joss_mem_write_word($parent + 56, __joss_mem_read_word($parent + 56) + $inclAllocCnt)
+            __joss_mem_write_word($parent + 64, __joss_mem_read_word($parent + 64) + $inclAllocBytes)
+        }
+        ($frameSite != $siteID) ? {
+            __joss_mem_write_word($stack + 24, __joss_mem_read_word($stack + 24) + 1)
+        }
+        int $localSites = __joss_mem_read_word($stack + 16)
+        ($localSites != 0 && $frameSite >= 0 && $frameSite < 4096 && $frameSite < JossProfiler::$siteCap) ? {
+            int $row = $localSites + ($frameSite * 56)
+            __joss_mem_write_word($row, __joss_mem_read_word($row) + 1)
+            __joss_mem_write_word($row + 8, __joss_mem_read_word($row + 8) + $selfWall)
+            __joss_mem_write_word($row + 16, __joss_mem_read_word($row + 16) + $inclWall)
+            __joss_mem_write_word($row + 24, __joss_mem_read_word($row + 24) + $selfCpu)
+            __joss_mem_write_word($row + 32, __joss_mem_read_word($row + 32) + $inclCpu)
+            __joss_mem_write_word($row + 40, __joss_mem_read_word($row + 40) + $selfAllocCnt)
+            __joss_mem_write_word($row + 48, __joss_mem_read_word($row + 48) + $selfAllocBytes)
+        } : {
+            __joss_mem_write_word($stack + 32, __joss_mem_read_word($stack + 32) + 1)
+        }
+    }
+
+    private static func stripRouteQuery(string $route) : string {
+        string $clean = $route
+        mixed $q = strpos($clean, "?")
+        ($q !== false && intval($q) >= 0) ? {
+            $clean = substr($clean, 0, intval($q))
+        }
+        mixed $h = strpos($clean, "#")
+        ($h !== false && intval($h) >= 0) ? {
+            $clean = substr($clean, 0, intval($h))
+        }
+        (strlen($clean) == 0) ? {
+            return "/"
+        }
+        return $clean
+    }
+
+    private static func jsonEscape(string $value) : string {
+        string $out = str_replace("\\", "\\\\", $value)
+        $out = str_replace("\"", "\\\"", $out)
+        $out = str_replace("\n", "\\n", $out)
+        $out = str_replace("\r", "\\r", $out)
+        $out = str_replace("\t", "\\t", $out)
+        return $out
+    }
+
+    public static func recordRequest(string $method, string $route, int $wallUs, int $cpuUs, int $netReadUs, int $netWriteUs, int $tlsHandshakeUs, int $tlsRecordUs, int $sqlUs, int $gcRuns, int $gcPauseNs, int $allocBytes) : void {
+        guard (JossProfiler::ensureReady()) : {
+            return
+        }
+        string $cleanRoute = JossProfiler::stripRouteQuery($route)
+        bool $prevArena = joss_req_arena_pause()
+        defer joss_req_arena_resume($prevArena)
+        string $ownedMethod = substr(" " . $method, 1)
+        string $ownedRoute = substr(" " . $cleanRoute, 1)
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        guard (!JossProfiler::$flushed) : {
+            return
+        }
+        int $seq = JossProfiler::$reqWrite
+        int $idx = $seq % 1024
+        JossProfiler::$reqWrite = $seq + 1
+        ($seq >= 1024) ? {
+            JossProfiler::$reqOverflow = JossProfiler::$reqOverflow + 1
+        }
+        int $row = JossProfiler::$reqSlab + ($idx * 80)
+        __joss_mem_write_word($row, $wallUs)
+        __joss_mem_write_word($row + 8, $cpuUs)
+        __joss_mem_write_word($row + 16, $netReadUs)
+        __joss_mem_write_word($row + 24, $netWriteUs)
+        __joss_mem_write_word($row + 32, $tlsHandshakeUs)
+        __joss_mem_write_word($row + 40, $tlsRecordUs)
+        __joss_mem_write_word($row + 48, $sqlUs)
+        __joss_mem_write_word($row + 56, $gcRuns)
+        __joss_mem_write_word($row + 64, $gcPauseNs)
+        __joss_mem_write_word($row + 72, $allocBytes)
+        JossProfiler::$reqMethods[$idx] = $ownedMethod
+        JossProfiler::$reqRoutes[$idx] = $ownedRoute
+    }
+
+    private static func siteScore(int $siteID) : int {
+        int $row = JossProfiler::$siteSlab + ($siteID * 72)
+        return __joss_mem_read_word($row + 8) + __joss_mem_read_word($row + 24)
+    }
+
+    private static func sortActiveSites(array<int> $ids): void {
+        int $n = count($ids)
+        int $gap = intval($n / 2)
+        while ($gap > 0) {
+            int $i = $gap
+            while ($i < $n) {
+                int $key = $ids[$i]
+                int $keyScore = JossProfiler::siteScore($key)
+                int $j = $i
+                while ($j >= $gap) {
+                    int $prev = $ids[$j - $gap]
+                    int $prevScore = JossProfiler::siteScore($prev)
+                    bool $before = ($keyScore > $prevScore) || ($keyScore == $prevScore && $key < $prev)
+                    (!$before) ? {
+                        break
+                    }
+                    $ids[$j] = $prev
+                    $j = $j - $gap
+                }
+                $ids[$j] = $key
+                $i++
+            }
+            $gap = intval($gap / 2)
+        }
+    }
+
+    private static func emitLine(int $stream, string $line) : bool {
+        ($stream == 0) ? {
+            cerr($line)
+            return true
+        }
+        string $full = $line . "\n"
+        int $size = __joss_view_size($full)
+        return JossOS::fwriteRaw(__joss_view_base($full), 1, $size, $stream) == $size
+    }
+
+    public static func flush() : void {
+        bool $prevArena = joss_req_arena_pause()
+        defer joss_req_arena_resume($prevArena)
+        int $lock = JossProfiler::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        guard (JossProfiler::$initialized && !JossProfiler::$flushed) : {
+            return
+        }
+        JossProfiler::$flushed = true
+        int $slot = 0
+        while ($slot < JossProfiler::$nextThreadSlot) {
+            int $tStack = __joss_mem_read_word(JossProfiler::$stackSlab + ($slot * 8))
+            ($tStack != 0) ? {
+                JossProfiler::$stackMismatch = JossProfiler::$stackMismatch + __joss_mem_read_word($tStack + 24)
+                JossProfiler::$siteOverflow = JossProfiler::$siteOverflow + __joss_mem_read_word($tStack + 32)
+                int $localSites = __joss_mem_read_word($tStack + 16)
+                ($localSites != 0) ? {
+                    int $sidIdx = 0
+                    while ($sidIdx < JossProfiler::$siteCap) {
+                        int $src = $localSites + ($sidIdx * 56)
+                        int $c = __joss_mem_read_word($src)
+                        ($c > 0) ? {
+                            int $dst = JossProfiler::$siteSlab + ($sidIdx * 72)
+                            __joss_mem_write_word($dst, __joss_mem_read_word($dst) + $c)
+                            __joss_mem_write_word($dst + 8, __joss_mem_read_word($dst + 8) + __joss_mem_read_word($src + 8))
+                            __joss_mem_write_word($dst + 16, __joss_mem_read_word($dst + 16) + __joss_mem_read_word($src + 16))
+                            __joss_mem_write_word($dst + 24, __joss_mem_read_word($dst + 24) + __joss_mem_read_word($src + 24))
+                            __joss_mem_write_word($dst + 32, __joss_mem_read_word($dst + 32) + __joss_mem_read_word($src + 32))
+                            __joss_mem_write_word($dst + 40, __joss_mem_read_word($dst + 40) + __joss_mem_read_word($src + 40))
+                            __joss_mem_write_word($dst + 48, __joss_mem_read_word($dst + 48) + __joss_mem_read_word($src + 48))
+                        }
+                        $sidIdx++
+                    }
+                }
+            }
+            $slot++
+        }
+        array<int> $active = []
+        int $i = 0
+        while ($i < JossProfiler::$siteCap) {
+            int $row = JossProfiler::$siteSlab + ($i * 72)
+            (__joss_mem_read_word($row) > 0) ? {
+                $active[] = $i
+            }
+            $i++
+        }
+        JossProfiler::sortActiveSites($active)
+        int $reqTotal = (JossProfiler::$reqWrite < 1024) ? JossProfiler::$reqWrite : 1024
+        int $reqStart = (JossProfiler::$reqWrite > 1024) ? (JossProfiler::$reqWrite % 1024) : 0
+        string $outPath = env("JOSS_PROFILE_OUT", "")
+        int $stream = 0
+        ($outPath != "") ? {
+            $stream = JossOS::fopenRaw($outPath, "wb")
+            guard ($stream != 0) : {
+                cerr("[JOSS-PROF-001] Failed to open profile output: " . $outPath)
+                return
+            }
+        }
+        bool $ok = true
+        string $summary = "{\"type\":\"summary\",\"max_sites\":4096,\"stack_depth\":1024,\"max_requests\":1024,\"site_overflow\":" . strval(JossProfiler::$siteOverflow) . ",\"stack_overflow\":" . strval(JossProfiler::$stackOverflow) . ",\"thread_overflow\":" . strval(JossProfiler::$threadOverflow) . ",\"stack_mismatch\":" . strval(JossProfiler::$stackMismatch) . ",\"request_overflow\":" . strval(JossProfiler::$reqOverflow) . ",\"active_sites\":" . strval(count($active)) . ",\"recorded_requests\":" . strval($reqTotal) . "}"
+        $ok = JossProfiler::emitLine($stream, $summary)
+        int $k = 0
+        while ($ok && $k < count($active)) {
+            int $sid = $active[$k]
+            int $row = JossProfiler::$siteSlab + ($sid * 72)
+            int $calls = __joss_mem_read_word($row)
+            int $selfWall = __joss_mem_read_word($row + 8)
+            int $inclWall = __joss_mem_read_word($row + 16)
+            int $selfCpu = __joss_mem_read_word($row + 24)
+            int $inclCpu = __joss_mem_read_word($row + 32)
+            int $waitNs = ($selfWall > $selfCpu) ? ($selfWall - $selfCpu) : 0
+            int $allocCnt = __joss_mem_read_word($row + 40)
+            int $allocBytes = __joss_mem_read_word($row + 48)
+            int $lineNo = __joss_mem_read_word($row + 56)
+            int $parentId = __joss_mem_read_word($row + 64)
+            string $funcName = JossProfiler::jsonEscape(JossProfiler::$siteFuncs[$sid])
+            string $fileName = JossProfiler::jsonEscape(JossProfiler::$siteFiles[$sid])
+            string $entry = "{\"type\":\"site\",\"site_id\":" . strval($sid) . ",\"func\":\"" . $funcName . "\",\"file\":\"" . $fileName . "\",\"line\":" . strval($lineNo) . ",\"parent_site_id\":" . strval($parentId) . ",\"calls\":" . strval($calls) . ",\"self_wall_ns\":" . strval($selfWall) . ",\"incl_wall_ns\":" . strval($inclWall) . ",\"self_cpu_ns\":" . strval($selfCpu) . ",\"incl_cpu_ns\":" . strval($inclCpu) . ",\"wait_ns\":" . strval($waitNs) . ",\"alloc_count\":" . strval($allocCnt) . ",\"alloc_bytes\":" . strval($allocBytes) . "}"
+            $ok = JossProfiler::emitLine($stream, $entry)
+            $k++
+        }
+        int $r = 0
+        while ($ok && $r < $reqTotal) {
+            int $idx = ($reqStart + $r) % 1024
+            int $row = JossProfiler::$reqSlab + ($idx * 80)
+            string $m = JossProfiler::jsonEscape(JossProfiler::$reqMethods[$idx])
+            string $rt = JossProfiler::jsonEscape(JossProfiler::$reqRoutes[$idx])
+            string $rec = "{\"type\":\"request\",\"method\":\"" . $m . "\",\"route\":\"" . $rt . "\",\"wall_us\":" . strval(__joss_mem_read_word($row)) . ",\"cpu_us\":" . strval(__joss_mem_read_word($row + 8)) . ",\"net_read_us\":" . strval(__joss_mem_read_word($row + 16)) . ",\"net_write_us\":" . strval(__joss_mem_read_word($row + 24)) . ",\"tls_handshake_us\":" . strval(__joss_mem_read_word($row + 32)) . ",\"tls_record_us\":" . strval(__joss_mem_read_word($row + 40)) . ",\"sql_us\":" . strval(__joss_mem_read_word($row + 48)) . ",\"gc_runs\":" . strval(__joss_mem_read_word($row + 56)) . ",\"gc_pause_ns\":" . strval(__joss_mem_read_word($row + 64)) . ",\"alloc_bytes\":" . strval(__joss_mem_read_word($row + 72)) . "}"
+            $ok = JossProfiler::emitLine($stream, $rec)
+            $r++
+        }
+        ($stream != 0) ? {
+            int $closed = JossOS::fcloseRaw($stream)
+            (!$ok || $closed != 0) ? {
+                cerr("[JOSS-PROF-001] Failed to write profile output: " . $outPath)
+            }
+        }
+    }
+}
+
+public func __joss_prof_is_enabled() : bool {
+    return JossProfiler::isEnabled()
+}
+
+public func __joss_prof_init(int $siteCount) : void {
+    JossProfiler::init($siteCount)
+}
+
+public func __joss_prof_register_site(int $siteID, string $funcName, string $file, int $line, int $parentSiteID) : void {
+    JossProfiler::registerSite($siteID, $funcName, $file, $line, $parentSiteID)
+}
+
+public func __joss_prof_enter(int $siteID) : void {
+    JossProfiler::enter($siteID)
+}
+
+public func __joss_prof_exit(int $siteID) : void {
+    JossProfiler::exit($siteID)
+}
+
+public func __joss_prof_flush() : void {
+    JossProfiler::flush()
+}
+
+public func __joss_prof_record_request(string $method, string $route, int $wallUs, int $cpuUs, int $netReadUs, int $netWriteUs, int $tlsHandshakeUs, int $tlsRecordUs, int $sqlUs, int $gcRuns, int $gcPauseNs, int $allocBytes): void {
+    JossProfiler::recordRequest($method, $route, $wallUs, $cpuUs, $netReadUs, $netWriteUs, $tlsHandshakeUs, $tlsRecordUs, $sqlUs, $gcRuns, $gcPauseNs, $allocBytes)
+}

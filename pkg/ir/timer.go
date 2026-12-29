@@ -89,7 +89,7 @@ func EmitTimers(prog *Program, seconds, micros bool, label func(string), emit fu
 		}
 		graph.LiveFunctions[entry.name] = true
 	}
-	lib, err := LowerAndVerify(prepared, "timer", graph)
+	lib, err := lowerCachedRuntimeTemplate(prepared, "timer", graph)
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,8 @@ func prepareByteLibrary(name string, sources ...string) (*analyzer.PreparedProgr
 	env.Builtins["__joss_binary_length"] = analyzer.Callable{Name: "__joss_binary_length", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 	if paths[managedHeapSource] {
 		env.Builtins["__joss_bit_and"] = analyzer.Callable{Name: "__joss_bit_and", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
+		env.Builtins["__joss_bit_or"] = analyzer.Callable{Name: "__joss_bit_or", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
+		env.Builtins["__joss_bit_xor"] = analyzer.Callable{Name: "__joss_bit_xor", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 	}
 	return prepareEmbeddedLibrary(name, paths, env)
 }

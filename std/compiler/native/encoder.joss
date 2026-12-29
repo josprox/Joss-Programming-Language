@@ -131,13 +131,7 @@ private func emitForm(string $formName, int $arity, int $a, int $b, int $c, int 
         int $part = __joss_bit_and($value >> $field->sourceBit, (1 << $field->bits) - 1)
         $word = $word + ($part << $field->destinationBit)
     }
-    int $remaining = $form->size
-    array<int> $bytes = $this->text->bytes
-    while ($remaining > 0) {
-        $bytes [] = __joss_bit_and($word, 255)
-        $word = $word >> 8
-        $remaining = $remaining - 1
-    }
+    $this->text->store->writeWord($word, $form->size)
 }
 
 private func encodeInstruction(string $fnName, NativeMachineInstruction $inst) : void {
@@ -214,24 +208,7 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         return
     }
     ($op == "mach.mov_imm") ? {
-        int $dst = $inst->operands [0]->reg
-        int $imm = $inst->operands [1]->imm
-        ($imm == 0 && $dst < 8) ? {
-            $this->emit2("amd64.Xor32Low", $dst, $dst)
-            return
-        }
-        ($imm == 0) ? {
-            $this->emit2("amd64.Xor32Ext", $dst, $dst)
-            return
-        }
-        ($imm > 0 && $imm <= 4294967295) ? {
-            $this->emit2($dst < 8 ? "amd64.MoveInt" : "amd64.MoveIntExt", $dst, $imm)
-            return
-        }
-        int $lo = __joss_bit_and($imm, 4294967295)
-        int $hi = __joss_bit_and($imm >> 32, 4294967295)
-        $this->emit1("amd64.MoveWide", $dst)
-        $this->emit2("amd64.Word64", $lo, $hi)
+        $this->emitX86MovImm($inst->operands [0]->reg, $inst->operands [1]->imm)
         return
     }
     ($op == "mach.load_slot") ? {
@@ -420,6 +397,137 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         $this->emit2($form, $dst, $right)
         return
     }
+    ($op == "mach.add_imm" || $op == "mach.sub_imm" || $op == "mach.and_imm" || $op == "mach.or_imm" || $op == "mach.xor_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($op == "mach.and_imm" && $imm == 0) ? {
+            $this->emit2($dst < 8 ? "amd64.Xor32Low" : "amd64.Xor32Ext", $dst, $dst)
+            return
+        }
+        ($imm == 0 && ($op == "mach.add_imm" || $op == "mach.sub_imm" || $op == "mach.or_imm" || $op == "mach.xor_imm")) ? {
+            ($dst != $src) ? {
+                $this->emit2("amd64.Mov", $dst, $src)
+            }
+            return
+        }
+        ($imm >= - 2147483648 && $imm <= 2147483647) ? {
+            ($dst != $src) ? {
+                $this->emit2("amd64.Mov", $dst, $src)
+            }
+            string $form8 = "amd64.Add64Imm8"
+            string $form32 = "amd64.Add64Imm32"
+            ($op == "mach.sub_imm") ? {
+                $form8 = "amd64.Subtract64Imm8"
+                $form32 = "amd64.Subtract64Imm32"
+            }
+            ($op == "mach.and_imm") ? {
+                $form8 = "amd64.And64Imm8"
+                $form32 = "amd64.And64Imm32"
+            }
+            ($op == "mach.or_imm") ? {
+                $form8 = "amd64.Or64Imm8"
+                $form32 = "amd64.Or64Imm32"
+            }
+            ($op == "mach.xor_imm") ? {
+                $form8 = "amd64.Xor64Imm8"
+                $form32 = "amd64.Xor64Imm32"
+            }
+            ($imm >= - 128 && $imm <= 127) ? {
+                $this->emit2($form8, $dst, __joss_bit_and($imm, 255))
+            } : {
+                $this->emit2($form32, $dst, __joss_bit_and($imm, 4294967295))
+            }
+            return
+        }
+        string $regForm = "amd64.Add"
+        ($op == "mach.sub_imm") ? {
+            $regForm = "amd64.Subtract"
+        }
+        ($op == "mach.and_imm") ? {
+            $regForm = "amd64.And"
+        }
+        ($op == "mach.or_imm") ? {
+            $regForm = "amd64.Or"
+        }
+        ($op == "mach.xor_imm") ? {
+            $regForm = "amd64.Xor"
+        }
+        int $tmp = 11
+        ($tmp == $dst || $tmp == $src) ? {
+            $tmp = 10
+        }
+        ($tmp == $dst || $tmp == $src) ? {
+            $tmp = 0
+        }
+        $this->emitX86MovImm($tmp, $imm)
+        ($dst != $src) ? {
+            $this->emit2("amd64.Mov", $dst, $src)
+        }
+        $this->emit2($regForm, $dst, $tmp)
+        return
+    }
+    ($op == "mach.mul_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($imm == 0) ? {
+            $this->emit2($dst < 8 ? "amd64.Xor32Low" : "amd64.Xor32Ext", $dst, $dst)
+            return
+        }
+        ($imm == 1) ? {
+            ($dst != $src) ? {
+                $this->emit2("amd64.Mov", $dst, $src)
+            }
+            return
+        }
+        ($imm >= - 128 && $imm <= 127) ? {
+            $this->emit3("amd64.MultiplySmall", $dst, $src, __joss_bit_and($imm, 255))
+            return
+        }
+        ($imm >= - 2147483648 && $imm <= 2147483647) ? {
+            $this->emit3("amd64.MultiplyImm32", $dst, $src, __joss_bit_and($imm, 4294967295))
+            return
+        }
+        ($dst != $src) ? {
+            $this->emitX86MovImm($dst, $imm)
+            $this->emit2("amd64.Multiply", $dst, $src)
+            return
+        }
+        int $tmp = ($dst == 11) ? 10 : 11
+        $this->emitX86MovImm($tmp, $imm)
+        $this->emit2("amd64.Multiply", $dst, $tmp)
+        return
+    }
+    ($op == "mach.smulh") ? {
+        int $dst = $inst->operands [0]->reg
+        int $left = $inst->operands [1]->reg
+        int $right = $inst->operands [2]->reg
+        ($right == 0 && $left == 11) ? {
+            $this->emit2("amd64.Mov", 1, 0)
+            $this->emit2("amd64.Mov", 0, 11)
+            $this->emit2("amd64.Mov", 11, 1)
+        } : {
+            ($right == 0) ? {
+                $this->emit2("amd64.Mov", 11, 0)
+                ($left != 0) ? {
+                    $this->emit2("amd64.Mov", 0, $left)
+                }
+            } : {
+                ($left != 0) ? {
+                    $this->emit2("amd64.Mov", 0, $left)
+                }
+                ($right != 11) ? {
+                    $this->emit2("amd64.Mov", 11, $right)
+                }
+            }
+        }
+        $this->emit1("amd64.MultiplySigned", 11)
+        ($dst != 2) ? {
+            $this->emit2("amd64.Mov", $dst, 2)
+        }
+        return
+    }
     ($op == "mach.div" || $op == "mach.mod") ? {
         int $dst = $inst->operands [0]->reg
         int $left = $inst->operands [1]->reg
@@ -484,6 +592,26 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         ($dst != 11) ? {
             $this->emit2("amd64.Mov", $dst, 11)
         }
+        return
+    }
+    ($op == "mach.shl_imm" || $op == "mach.shr_imm" || $op == "mach.ushr_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $sh = __joss_bit_and($inst->operands [2]->imm, 63)
+        ($dst != $src) ? {
+            $this->emit2("amd64.Mov", $dst, $src)
+        }
+        ($sh == 0) ? {
+            return
+        }
+        string $shForm = "amd64.ShiftLeft"
+        ($op == "mach.shr_imm") ? {
+            $shForm = "amd64.ShiftArithmeticRight"
+        }
+        ($op == "mach.ushr_imm") ? {
+            $shForm = "amd64.ShiftRight"
+        }
+        $this->emit2($shForm, $dst, $sh)
         return
     }
     ($op == "mach.neg") ? {
@@ -619,6 +747,18 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         $this->relocs [] = new NativeMachineReloc($relOff, 1, $target, 0)
         return
     }
+    ($op == "mach.cmp_jcc") ? {
+        int $left = $inst->operands [0]->reg
+        int $right = $inst->operands [1]->reg
+        string $target = $this->resolveBlockLabel($inst->operands [2]->symbol)
+        $this->emit2("amd64.Compare", $left, $right)
+        string $jForm = nativeX86ConditionJumpForm($inst->cond)
+        $this->emit0($jForm)
+        int $relOff = $this->text->len()
+        $this->emit0("amd64.rel32")
+        $this->relocs [] = new NativeMachineReloc($relOff, 1, $target, 0)
+        return
+    }
     ($op == "mach.cmp_imm_jcc") ? {
         int $valReg = $inst->operands [0]->reg
         int $cmpImm = $inst->operands [1]->imm
@@ -626,7 +766,13 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         ($cmpImm >= - 128 && $cmpImm <= 127) ? {
             $this->emit2("amd64.Compare64Imm8", $valReg, __joss_bit_and($cmpImm, 255))
         } : {
-            $this->emit2("amd64.Compare64Imm32", $valReg, __joss_bit_and($cmpImm, 4294967295))
+            ($cmpImm >= - 2147483648 && $cmpImm <= 2147483647) ? {
+                $this->emit2("amd64.Compare64Imm32", $valReg, __joss_bit_and($cmpImm, 4294967295))
+            } : {
+                int $tmp = ($valReg == 11) ? 10 : 11
+                $this->emitX86MovImm($tmp, $cmpImm)
+                $this->emit2("amd64.Compare", $valReg, $tmp)
+            }
         }
         string $jForm = nativeX86ConditionJumpForm($inst->cond)
         $this->emit0($jForm)
@@ -704,7 +850,67 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         $this->emit2("amd64.Store", $val, $addr)
         return
     }
+    ($op == "mach.pause") ? {
+        $this->emit0("amd64.Pause")
+        return
+    }
+    ($op == "mach.rep_zero") ? {
+        $this->emit0("amd64.ClearDir")
+        $this->emit2("amd64.Mov", 10, 1)
+        $this->emit2("amd64.ShiftRight", 1, 3)
+        $this->emit0("amd64.FillWords")
+        $this->emit2("amd64.Mov", 1, 10)
+        $this->emit2("amd64.And64Imm8", 1, 7)
+        $this->emit0("amd64.FillBytes")
+        return
+    }
+    ($op == "mach.rep_copy_fwd") ? {
+        $this->emit0("amd64.ClearDir")
+        $this->emit2("amd64.Mov", 10, 1)
+        $this->emit2("amd64.ShiftRight", 1, 3)
+        $this->emit0("amd64.CopyWords")
+        $this->emit2("amd64.Mov", 1, 10)
+        $this->emit2("amd64.And64Imm8", 1, 7)
+        $this->emit0("amd64.CopyBytes")
+        return
+    }
+    ($op == "mach.rep_copy_bwd") ? {
+        $this->emit2("amd64.Mov", 10, 1)
+        $this->emit2("amd64.Add", 7, 1)
+        $this->emit2("amd64.Add", 6, 1)
+        $this->emit2("amd64.Subtract64Imm8", 7, 1)
+        $this->emit2("amd64.Subtract64Imm8", 6, 1)
+        $this->emit2("amd64.And64Imm8", 1, 7)
+        $this->emit0("amd64.SetDir")
+        $this->emit0("amd64.CopyBytes")
+        $this->emit2("amd64.Subtract64Imm8", 7, 7)
+        $this->emit2("amd64.Subtract64Imm8", 6, 7)
+        $this->emit2("amd64.Mov", 1, 10)
+        $this->emit2("amd64.ShiftRight", 1, 3)
+        $this->emit0("amd64.CopyWords")
+        $this->emit0("amd64.ClearDir")
+        return
+    }
     throw "JOSS-ENC-006: opcode x86-64 no soportado: " . $op
+}
+
+private func emitX86MovImm(int $dst, int $imm) : void {
+    ($imm == 0 && $dst < 8) ? {
+        $this->emit2("amd64.Xor32Low", $dst, $dst)
+        return
+    }
+    ($imm == 0) ? {
+        $this->emit2("amd64.Xor32Ext", $dst, $dst)
+        return
+    }
+    ($imm > 0 && $imm <= 4294967295) ? {
+        $this->emit2($dst < 8 ? "amd64.MoveInt" : "amd64.MoveIntExt", $dst, $imm)
+        return
+    }
+    int $lo = __joss_bit_and($imm, 4294967295)
+    int $hi = __joss_bit_and($imm >> 32, 4294967295)
+    $this->emit1("amd64.MoveWide", $dst)
+    $this->emit2("amd64.Word64", $lo, $hi)
 }
 
 private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void {
@@ -904,6 +1110,154 @@ private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void 
         $this->emit3("arm64.Asrv", $inst->operands [0]->reg, $inst->operands [1]->reg, $inst->operands [2]->reg)
         return
     }
+    ($op == "mach.add_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($imm == 0) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        ($imm > 0 && $imm <= 4095) ? {
+            $this->emit3("arm64.AddImm", $dst, $src, $imm)
+            return
+        }
+        ($imm < 0 && $imm >= - 4095) ? {
+            $this->emit3("arm64.SubImm", $dst, $src, 0 - $imm)
+            return
+        }
+        $this->emitArm64MovImm(16, $imm)
+        $this->emit3("arm64.Add", $dst, $src, 16)
+        return
+    }
+    ($op == "mach.sub_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($imm == 0) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        ($imm > 0 && $imm <= 4095) ? {
+            $this->emit3("arm64.SubImm", $dst, $src, $imm)
+            return
+        }
+        ($imm < 0 && $imm >= - 4095) ? {
+            $this->emit3("arm64.AddImm", $dst, $src, 0 - $imm)
+            return
+        }
+        $this->emitArm64MovImm(16, $imm)
+        $this->emit3("arm64.Sub", $dst, $src, 16)
+        return
+    }
+    ($op == "mach.and_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($imm == 0) ? {
+            $this->emitArm64MovImm($dst, 0)
+            return
+        }
+        ($imm == - 1) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        ($imm > 0 && __joss_bit_and($imm, $imm + 1) == 0) ? {
+            int $imms = - 1
+            int $v = $imm
+            while ($v > 0) {
+                $imms++
+                $v = $v >> 1
+            }
+            ($imms >= 0 && $imms <= 62) ? {
+                $this->emit3("arm64.AndMaskImm", $dst, $src, $imms)
+                return
+            }
+        }
+        $this->emitArm64MovImm(16, $imm)
+        $this->emit3("arm64.And", $dst, $src, 16)
+        return
+    }
+    ($op == "mach.or_imm" || $op == "mach.xor_imm" || $op == "mach.mul_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $imm = $inst->operands [2]->imm
+        ($imm == 0 && ($op == "mach.or_imm" || $op == "mach.xor_imm")) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        ($imm == 0 && $op == "mach.mul_imm") ? {
+            $this->emitArm64MovImm($dst, 0)
+            return
+        }
+        ($imm == 1 && $op == "mach.mul_imm") ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        $this->emitArm64MovImm(16, $imm)
+        string $armOp = "arm64.Orr"
+        ($op == "mach.xor_imm") ? {
+            $armOp = "arm64.Eor"
+        }
+        ($op == "mach.mul_imm") ? {
+            $armOp = "arm64.Mul"
+        }
+        $this->emit3($armOp, $dst, $src, 16)
+        return
+    }
+    ($op == "mach.smulh") ? {
+        $this->emit3("arm64.Smulh", $inst->operands [0]->reg, $inst->operands [1]->reg, $inst->operands [2]->reg)
+        return
+    }
+    ($op == "mach.shl_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $sh = __joss_bit_and($inst->operands [2]->imm, 63)
+        ($sh == 0) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        $this->emit4("arm64.LslImm", $dst, $src, 64 - $sh, 63 - $sh)
+        return
+    }
+    ($op == "mach.shr_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $sh = __joss_bit_and($inst->operands [2]->imm, 63)
+        ($sh == 0) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        $this->emit3("arm64.AsrImm", $dst, $src, $sh)
+        return
+    }
+    ($op == "mach.ushr_imm") ? {
+        int $dst = $inst->operands [0]->reg
+        int $src = $inst->operands [1]->reg
+        int $sh = __joss_bit_and($inst->operands [2]->imm, 63)
+        ($sh == 0) ? {
+            ($dst != $src) ? {
+                $this->emit2("arm64.MovReg", $dst, $src)
+            }
+            return
+        }
+        $this->emit3("arm64.LsrImm", $dst, $src, $sh)
+        return
+    }
     ($op == "mach.neg") ? {
         int $dst = $inst->operands [0]->reg
         int $src = $inst->operands [1]->reg
@@ -986,6 +1340,17 @@ private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void 
     ($op == "mach.jcc") ? {
         int $off = $this->text->len()
         string $target = $this->resolveBlockLabel($inst->operands [0]->symbol)
+        int $condCode = nativeARM64ConditionCode($inst->cond)
+        $this->emit1("arm64.bcond", $condCode)
+        $this->relocs [] = new NativeMachineReloc($off, 6, $target, 0)
+        return
+    }
+    ($op == "mach.cmp_jcc") ? {
+        int $left = $inst->operands [0]->reg
+        int $right = $inst->operands [1]->reg
+        string $target = $this->resolveBlockLabel($inst->operands [2]->symbol)
+        $this->emit2("arm64.Cmp", $left, $right)
+        int $off = $this->text->len()
         int $condCode = nativeARM64ConditionCode($inst->cond)
         $this->emit1("arm64.bcond", $condCode)
         $this->relocs [] = new NativeMachineReloc($off, 6, $target, 0)
@@ -1077,6 +1442,10 @@ private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void 
         int $addr = $inst->operands [0]->reg
         int $val = $inst->operands [1]->reg
         $this->emit2("arm64.Stlr", $val, $addr)
+        return
+    }
+    ($op == "mach.pause") ? {
+        $this->emit0("arm64.Yield")
         return
     }
     throw "JOSS-ENC-007: opcode AArch64 no soportado: " . $op

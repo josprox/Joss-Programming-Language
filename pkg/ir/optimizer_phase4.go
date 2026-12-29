@@ -53,8 +53,11 @@ func EliminateOverwrittenStores(fn *Function) {
 	if fn == nil {
 		return
 	}
-	localOnly := LocalOnlySlots(fn)
-	if len(localOnly) == 0 {
+	eliminateOverwrittenStoresWithCache(fn, LocalOnlySlots(fn))
+}
+
+func eliminateOverwrittenStoresWithCache(fn *Function, localOnly map[int]bool) {
+	if fn == nil || len(localOnly) == 0 {
 		return
 	}
 	for _, blk := range fn.Blocks {
@@ -127,6 +130,8 @@ func isDeadPureInstruction(inst Instruction, localOnly map[int]bool) bool {
 	switch i := inst.(type) {
 	case *MoveInst:
 		return i.Dest != nil
+	case *PhiInst:
+		return i.Dest != nil
 	case *BinaryInst:
 		if i.Dest == nil || i.Op == OpDiv || i.Op == OpMod || nilIR(i.Left) || nilIR(i.Right) {
 			return false
@@ -164,8 +169,14 @@ func EliminateDeadInstructions(fn *Function) {
 	if fn == nil {
 		return
 	}
+	eliminateDeadInstructionsWithCache(fn, LocalOnlySlots(fn))
+}
+
+func eliminateDeadInstructionsWithCache(fn *Function, localOnly map[int]bool) {
+	if fn == nil {
+		return
+	}
 	for {
-		localOnly := LocalOnlySlots(fn)
 		used := make(map[int]int)
 		markUsedTempsInBlocks(fn.Blocks, used)
 
@@ -311,6 +322,9 @@ func reduceStrengthInBlocks(blocks []*BasicBlock) {
 					blk.Instructions[idx] = &MoveInst{Dest: b.Dest, Src: b.Left}
 				}
 			}
+			if blk.Instructions[idx] != inst {
+				blk.CopyOrigin(inst, blk.Instructions[idx])
+			}
 		}
 	}
 }
@@ -333,21 +347,62 @@ func EliminateRedundantBoundsChecks(fn *Function) {
 		return
 	}
 	proofs := ComputeBoundsProofs(fn)
+	lookupRange := func(rm map[Value]intRange, v Value) (intRange, bool) {
+		if v == nil {
+			return intRange{}, false
+		}
+		if c, ok := v.(*ConstInt); ok && c.Type().Kind == TypeKindI64 {
+			return intRange{hasMin: true, min: c.Val, hasMax: true, max: c.Val}, true
+		}
+		r, ok := rm[v]
+		return r, ok
+	}
 	for _, blk := range fn.Blocks {
-		if blk == nil || len(proofs.blockProofs[blk]) == 0 {
+		if blk == nil {
 			continue
 		}
-		lengths := maps.Clone(proofs.lengths[blk])
+		hasBounds := len(proofs.blockProofs[blk]) > 0
+		ranges := maps.Clone(proofs.blockRanges[blk])
+		if ranges == nil {
+			ranges = make(map[Value]intRange)
+		}
+		if !hasBounds && len(ranges) == 0 && len(blk.Instructions) == 0 {
+			continue
+		}
+		var lengths map[int]Value
+		if hasBounds {
+			lengths = maps.Clone(proofs.lengths[blk])
+		}
+		boundsValid := hasBounds
 		for idx, inst := range blk.Instructions {
 			if invalidatesBounds(inst) {
-				break
+				boundsValid = false
+				clear(lengths)
+			} else if boundsValid {
+				proofs.recordLength(inst, lengths)
 			}
-			proofs.recordLength(inst, lengths)
 			if cmp, ok := inst.(*CompareInst); ok && cmp.Dest != nil {
-				if folded, matched := foldProvenBoundsCompare(cmp, blk, proofs, lengths, proofs.defCounts); matched {
-					blk.Instructions[idx] = &MoveInst{Dest: cmp.Dest, Src: NewConstBool(folded)}
+				if boundsValid {
+					if folded, matched := foldProvenBoundsCompare(cmp, blk, proofs, lengths, proofs.defCounts); matched {
+						mv := &MoveInst{Dest: cmp.Dest, Src: NewConstBool(folded)}
+						blk.CopyOrigin(inst, mv)
+						blk.Instructions[idx] = mv
+						continue
+					}
+				}
+				if cmp.Left != nil && cmp.Right != nil && cmp.Left.Type().Kind == TypeKindI64 && cmp.Right.Type().Kind == TypeKindI64 &&
+					singleDefTemp(cmp.Left, proofs.defCounts) && singleDefTemp(cmp.Right, proofs.defCounts) {
+					lr, lOK := lookupRange(ranges, cmp.Left)
+					rr, rOK := lookupRange(ranges, cmp.Right)
+					if folded, matched := evalRangeCompare(cmp.Op, lr, rr, lOK, rOK); matched {
+						mv := &MoveInst{Dest: cmp.Dest, Src: NewConstBool(folded)}
+						blk.CopyOrigin(inst, mv)
+						blk.Instructions[idx] = mv
+						continue
+					}
 				}
 			}
+			recordInstRange(inst, ranges, lookupRange, proofs.defCounts)
 		}
 	}
 }

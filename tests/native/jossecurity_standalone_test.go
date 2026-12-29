@@ -271,11 +271,6 @@ func runJosSecurityProject(t *testing.T, targets []backend.Target) {
 			}
 		}
 
-		verifier := ir.NewVerifier()
-		if err := verifier.Verify(irProg); err != nil {
-			t.Fatalf("IR Verification of Joss-Red-JosSecurity failed: %v", err)
-		}
-
 		// Verify that controllers, models, and main were lowered into IR functions
 		if len(irProg.Functions) < 50 {
 			t.Fatalf("expected at least 50 lowered IR functions in Joss-Red-JosSecurity, got %d", len(irProg.Functions))

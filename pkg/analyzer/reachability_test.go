@@ -402,3 +402,180 @@ func TestReachabilityFileReaderCapability(t *testing.T) {
 		}
 	}
 }
+
+func TestReachabilityTightenedMethodDispatchAndRoots(t *testing.T) {
+	t.Run("resolved instance call skips unrelated live class", func(t *testing.T) {
+		main := parseReachUnit("main.joss", `
+Alpha $a = new Alpha()
+Beta $b = new Beta()
+$a->run()
+`)
+		defs := parseReachUnit("models.joss", `
+public class Alpha {
+    public func run(): void { print("a") }
+}
+public class Beta {
+    public func run(): void { print("b") }
+}
+`)
+		prep := PrepareProgram([]SourceUnit{main, defs}, NewEnvironment())
+		if prep.HasErrors() {
+			t.Fatal(prep.Diagnostics)
+		}
+		g := BuildReachabilityGraph(prep, ReachabilityOptions{Entrypoint: "main.joss"})
+		if !g.IsMethodReachable("Alpha", "run") {
+			t.Errorf("Alpha::run must be reachable")
+		}
+		if g.IsMethodReachable("Beta", "run") {
+			t.Errorf("Beta::run must NOT be reachable from typed Alpha->run()")
+		}
+	})
+
+	t.Run("resolved base class call keeps live subclass override", func(t *testing.T) {
+		main := parseReachUnit("main.joss", `
+Base $x = new Sub()
+$x->speak()
+`)
+		defs := parseReachUnit("hierarchy.joss", `
+public class Base {
+    public func speak(): void { print("base") }
+}
+public class Sub extends Base {
+    public func speak(): void { print("sub") }
+}
+public class Unrelated {
+    public func speak(): void { print("no") }
+}
+`)
+		prep := PrepareProgram([]SourceUnit{main, defs}, NewEnvironment())
+		if prep.HasErrors() {
+			t.Fatal(prep.Diagnostics)
+		}
+		g := BuildReachabilityGraph(prep, ReachabilityOptions{Entrypoint: "main.joss"})
+		if !g.IsMethodReachable("Base", "speak") || !g.IsMethodReachable("Sub", "speak") {
+			t.Errorf("Base::speak and live Sub::speak must both be reachable")
+		}
+		if g.IsMethodReachable("Unrelated", "speak") {
+			t.Errorf("Unrelated::speak must NOT be reachable")
+		}
+	})
+
+	t.Run("dynamic receiver falls back to matching live classes", func(t *testing.T) {
+		main := parseReachUnit("main.joss", `
+Alpha $a = new Alpha()
+Beta $b = new Beta()
+mixed $dyn = $a
+$dyn->run()
+`)
+		defs := parseReachUnit("models.joss", `
+public class Alpha {
+    public func run(): void { print("a") }
+}
+public class Beta {
+    public func run(): void { print("b") }
+}
+`)
+		prep := PrepareProgram([]SourceUnit{main, defs}, NewEnvironment())
+		g := BuildReachabilityGraph(prep, ReachabilityOptions{Entrypoint: "main.joss"})
+		if !g.IsMethodReachable("Alpha", "run") || !g.IsMethodReachable("Beta", "run") {
+			t.Errorf("dynamic receiver must conservatively keep Alpha::run and Beta::run")
+		}
+	})
+
+	t.Run("channel foreach helpers require channel usage", func(t *testing.T) {
+		env := NewEnvironment()
+		env.Builtins["make_chan"] = Callable{Name: "make_chan", ReturnType: typesystem.Type{Kind: typesystem.Mixed}, Variadic: true}
+		chanLib := parseReachUnit("std/system/channel.joss", `
+public func __joss_channel_iterable(mixed $ch): bool { return false }
+public func __joss_channel_next(mixed $ch): mixed { return null }
+`)
+		noChan := parseReachUnit("main.joss", `
+public func walk(mixed $items): void {
+    foreach ($items as $v) { print($v) }
+}
+walk([1, 2])
+`)
+		prepNo := PrepareProgram([]SourceUnit{noChan, chanLib}, env)
+		gNo := BuildReachabilityGraph(prepNo, ReachabilityOptions{Entrypoint: "main.joss"})
+		if gNo.IsFunctionReachable("__joss_channel_iterable") || gNo.IsFunctionReachable("__joss_channel_next") {
+			t.Errorf("mixed foreach without channels must not retain channel helpers")
+		}
+
+		withChan := parseReachUnit("main.joss", `
+public func walk(mixed $items): void {
+    foreach ($items as $v) { print($v) }
+}
+public func mk(): mixed { return make_chan(1) }
+walk(mk())
+`)
+		prepYes := PrepareProgram([]SourceUnit{withChan, chanLib}, env)
+		gYes := BuildReachabilityGraph(prepYes, ReachabilityOptions{Entrypoint: "main.joss"})
+		if !gYes.IsFunctionReachable("__joss_channel_iterable") || !gYes.IsFunctionReachable("__joss_channel_next") {
+			t.Errorf("mixed foreach with reachable make_chan must retain channel helpers")
+		}
+	})
+
+	t.Run("json strict_equal ws seo watchdog roots gated on usage", func(t *testing.T) {
+		owners := parseReachUnit("owners.joss", `
+public func __joss_builtin_json(mixed $v): string { return "" }
+public func __joss_builtin_strict_equal(mixed $a, mixed $b): bool { return false }
+public func __joss_ws_route_request(): string { return "" }
+public func __joss_host_SEO_render(): string { return "" }
+public func __joss_builtin_csrf_field(): string { return "" }
+public func __joss_builtin_html_escape(string $s): string { return $s }
+public func __joss_memory_watchdog_tick(): void {}
+`)
+		plain := parseReachUnit("main.joss", `print(1)`)
+		gPlain := BuildReachabilityGraph(PrepareProgram([]SourceUnit{plain, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		for _, fn := range []string{"__joss_builtin_json", "__joss_builtin_strict_equal", "__joss_ws_route_request", "__joss_host_SEO_render", "__joss_builtin_csrf_field", "__joss_builtin_html_escape", "__joss_memory_watchdog_tick"} {
+			if gPlain.IsFunctionReachable(fn) {
+				t.Errorf("plain script must not mark %s live", fn)
+			}
+		}
+
+		routerOnly := parseReachUnit("main.joss", `Router::get("/ping", "Ping@ok")`)
+		gRouter := BuildReachabilityGraph(PrepareProgram([]SourceUnit{routerOnly, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		for _, fn := range []string{"__joss_ws_route_request", "__joss_host_SEO_render", "__joss_builtin_csrf_field", "__joss_builtin_html_escape", "__joss_memory_watchdog_tick"} {
+			if gRouter.IsFunctionReachable(fn) {
+				t.Errorf("Router::get without WS/views must not mark %s live", fn)
+			}
+		}
+
+		apiOnly := parseReachUnit("main.joss", `Server::start()`)
+		gAPI := BuildReachabilityGraph(PrepareProgram([]SourceUnit{apiOnly, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		for _, fn := range []string{"__joss_host_SEO_render", "__joss_builtin_csrf_field", "__joss_builtin_html_escape", "__joss_memory_watchdog_tick"} {
+			if gAPI.IsFunctionReachable(fn) {
+				t.Errorf("API-only server must not mark %s live", fn)
+			}
+		}
+		if !gAPI.IsFunctionReachable("__joss_ws_route_request") {
+			t.Errorf("Server::start must currently retain __joss_ws_route_request to match pkg/ir/lower_views.go:1343")
+		}
+
+		wsApp := parseReachUnit("main.joss", `Router::ws("/chat", "Chat@open")`)
+		gWS := BuildReachabilityGraph(PrepareProgram([]SourceUnit{wsApp, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		if !gWS.IsFunctionReachable("__joss_ws_route_request") {
+			t.Errorf("Router::ws must mark __joss_ws_route_request live")
+		}
+
+		strictApp := parseReachUnit("main.joss", `bool $ok = (1 === 1)`)
+		gStrict := BuildReachabilityGraph(PrepareProgram([]SourceUnit{strictApp, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		if !gStrict.IsFunctionReachable("__joss_builtin_strict_equal") {
+			t.Errorf("=== must mark __joss_builtin_strict_equal live")
+		}
+
+		matchApp := parseReachUnit("main.joss", `int $v = match (1) { 1 => 2, default => 3 }`)
+		gMatch := BuildReachabilityGraph(PrepareProgram([]SourceUnit{matchApp, owners}, NewEnvironment()), ReachabilityOptions{Entrypoint: "main.joss"})
+		if !gMatch.IsFunctionReachable("__joss_builtin_strict_equal") {
+			t.Errorf("match must mark __joss_builtin_strict_equal live")
+		}
+
+		envJSON := NewEnvironment()
+		envJSON.Builtins["json"] = Callable{Name: "json", ReturnType: typesystem.Type{Kind: typesystem.String}, Variadic: true}
+		jsonApp := parseReachUnit("main.joss", `json({"ok": true})`)
+		gJSON := BuildReachabilityGraph(PrepareProgram([]SourceUnit{jsonApp, owners}, envJSON), ReachabilityOptions{Entrypoint: "main.joss"})
+		if !gJSON.IsFunctionReachable("__joss_builtin_json") {
+			t.Errorf("json(...) must mark __joss_builtin_json live")
+		}
+	})
+}

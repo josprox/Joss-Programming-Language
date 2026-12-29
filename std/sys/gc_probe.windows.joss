@@ -1,6 +1,6 @@
 extern "win64" library "KERNEL32.dll" {
-private func QueryPerformanceCounter(int $ticks): int
-private func QueryPerformanceFrequency(int $frequency): int
+public func QueryPerformanceCounter(int $ticks): int
+public func QueryPerformanceFrequency(int $frequency): int
 private func GlobalMemoryStatusEx(int $status): int
 }
 

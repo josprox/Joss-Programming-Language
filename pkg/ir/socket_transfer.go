@@ -177,7 +177,7 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 		graph.LiveFiles[o.source] = true
 		graph.LiveFunctions[o.name] = true
 	}
-	library, err := LowerAndVerify(prepared, "socket_transfer", graph)
+	library, err := lowerCachedRuntimeTemplate(prepared, "socket_transfer", graph)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,10 @@ func OptimizeProgram(prog *Program) error {
 }
 
 func optimizeProgram(prog *Program, optimizeComplexity bool) error {
+	return optimizeProgramWithOptions(prog, optimizeComplexity, nil, true, false)
+}
+
+func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoots []string, verifyFinal bool, slowArrayGCPoll bool) error {
 	if prog == nil {
 		return nil
 	}
@@ -30,6 +34,9 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 		return nil
 	}
 	finalCheckpoint := func(pass string) error {
+		if !verifyFinal {
+			return nil
+		}
 		if err := NewVerifier().Verify(prog); err != nil {
 			return fmt.Errorf("verificación posterior a %s: %w", pass, err)
 		}
@@ -48,18 +55,29 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 		return err
 	}
 
-	// Pase 1: Inlining de funciones hoja simples (ej. swap, getters/setters elementales)
+	// Pase 1: Inlining de funciones hoja simples y multi-bloque acotadas
 	InlineLeafFunctions(prog)
 	if err := checkpoint("inline"); err != nil {
 		return err
 	}
 
+	localCache := make(map[*Function]map[int]bool, len(prog.Functions))
+	getLocal := func(fn *Function) map[int]bool {
+		if m, ok := localCache[fn]; ok {
+			return m
+		}
+		m := LocalOnlySlots(fn)
+		localCache[fn] = m
+		return m
+	}
+
 	// Pase 2: Forwarding de cargas locales y limpieza de escrituras sobrescritas
 	for _, fn := range prog.Functions {
-		ForwardLocalLoads(fn)
+		local := getLocal(fn)
+		forwardBlocksLocalLoads(fn.Blocks, local)
 		EliminateRedundantBoxing(fn)
-		EliminateOverwrittenStores(fn)
-		EliminateDeadAllocasAndStores(fn)
+		eliminateOverwrittenStoresWithCache(fn, local)
+		eliminateDeadAllocasAndStoresWithCache(fn, local)
 	}
 	if err := checkpoint("memoria local"); err != nil {
 		return err
@@ -68,18 +86,30 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 	// Pase 2b: Reemplazo escalar de structs sin escape (SROA) y propagación de sus slots
 	for _, fn := range prog.Functions {
 		if sroaSlots := ScalarReplaceNonEscapingStructs(prog, fn); len(sroaSlots) > 0 {
-			forwardBlocksLocalLoads(fn.Blocks, sroaSlots)
-			EliminateOverwrittenStores(fn)
-			EliminateDeadAllocasAndStores(fn)
+			local := getLocal(fn)
+			for id := range sroaSlots {
+				local[id] = true
+			}
+			forwardBlocksLocalLoads(fn.Blocks, local)
+			eliminateOverwrittenStoresWithCache(fn, local)
+			eliminateDeadAllocasAndStoresWithCache(fn, local)
 		}
 	}
 	if err := checkpoint("reemplazo escalar"); err != nil {
 		return err
 	}
 
-	// Pase 3: Elevación de cargas de memoria invariantes en bucles (LICM)
+	// Pase 2c: Promoción escalar SSA entre bloques (mem2reg con PhiInst)
 	for _, fn := range prog.Functions {
-		HoistLoopInvariantLoads(fn)
+		mem2regWithCache(fn, getLocal(fn))
+	}
+	if err := checkpoint("mem2reg"); err != nil {
+		return err
+	}
+
+	// Pase 3: Elevación de cargas y expresiones puras invariantes en bucles (LICM con árbol de dominadores)
+	for _, fn := range prog.Functions {
+		hoistLoopInvariantLoadsWithCache(fn, getLocal(fn))
 	}
 	if err := checkpoint("LICM"); err != nil {
 		return err
@@ -87,15 +117,17 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 
 	// Pase 4: Eliminación de lecturas redundantes de arrays y memoria local muerta
 	for _, fn := range prog.Functions {
-		EliminateRedundantArrayGets(fn)
-		EliminateDeadAllocasAndStores(fn)
+		local := getLocal(fn)
+		eliminateRedundantArrayGetsWithCache(fn, local)
+		eliminateDeadAllocasAndStoresWithCache(fn, local)
 	}
 	if err := checkpoint("eliminación de memoria muerta"); err != nil {
 		return err
 	}
 
-	// Pase 5: Plegado, reducción de fuerza, límites dominados y propagación de constantes
+	// Pase 5: Plegado, reducción de fuerza, límites/rangos dominados y propagación de constantes
 	for _, fn := range prog.Functions {
+		local := getLocal(fn)
 		FoldConstants(fn)
 		ReduceArithmeticStrength(fn)
 		EliminateRedundantBoundsChecks(fn)
@@ -103,21 +135,45 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 			reuseScalarComparisons(fn)
 		}
 		PropagateCopies(fn)
+		simplifyTrivialPhis(fn)
 		FoldConstants(fn)
 		ReduceArithmeticStrength(fn)
 		if optimizeComplexity {
 			simplifyConstantBranches(fn)
 		}
-		EliminateDeadInstructions(fn)
-		EliminateOverwrittenStores(fn)
-		EliminateDeadAllocasAndStores(fn)
+		eliminateDeadInstructionsWithCache(fn, local)
+		eliminateOverwrittenStoresWithCache(fn, local)
+		eliminateDeadAllocasAndStoresWithCache(fn, local)
 	}
 	if err := checkpoint("plegado y control"); err != nil {
 		return err
 	}
 
+	// Pase 5b: Salida de SSA (copias paralelas en bordes + división de bordes críticos)
+	if err := LowerPhisOutOfSSA(prog); err != nil {
+		return err
+	}
+	if err := checkpoint("salida de SSA"); err != nil {
+		return err
+	}
+
+	// Pase 5c: Expansión en línea del camino rápido para array<i64> (comprobación de cabecera/límites + acceso contiguo)
+	prevBlocks := make(map[*Function]int, len(prog.Functions))
+	for _, fn := range prog.Functions {
+		prevBlocks[fn] = len(fn.Blocks)
+	}
+	ExpandManagedIntArrayAccesses(prog, slowArrayGCPoll)
+	for _, fn := range prog.Functions {
+		if len(fn.Blocks) > prevBlocks[fn] {
+			hoistLoopInvariantLoadsWithCache(fn, getLocal(fn))
+		}
+	}
+	if err := checkpoint("fast path de array<i64>"); err != nil {
+		return err
+	}
+
 	// Pase 6: Eliminación de funciones y variables globales inalcanzables (Dead Function Elimination)
-	EliminateDeadFunctions(prog)
+	eliminateDeadFunctions(prog, extraRoots)
 	return finalCheckpoint("poda de funciones")
 }
 
@@ -141,49 +197,167 @@ func VerifyDropCandidateAnnotations(prog *Program) int {
 }
 
 type inlineCandidate struct {
-	fn     *Function
-	bb     *BasicBlock
-	retVal Value
+	fn        *Function
+	bb        *BasicBlock
+	retVal    Value
+	rpo       []*BasicBlock
+	instCount int
+	multiBlk  bool
+	retCount  int
 }
 
-// InlineLeafFunctions identifica funciones que tienen un solo bloque básico, terminan en Return,
-// no son recursivas y tienen <= 40 instrucciones, e inyecta su cuerpo directamente en las llamadas @fn.
+const (
+	inlineSingleBlockMaxInsts = 40
+	inlineMultiBlockMaxBlocks = 6
+	inlineMultiBlockMaxInsts  = 35
+	inlineCallerMaxInsts      = 2000
+	inlineMultiGrowthCap      = 200
+	inlineSingleGrowthCap     = 600
+)
+
+func isInlineAllowedInst(inst Instruction) bool {
+	switch inst.(type) {
+	case *AllocaInst, *StoreInst, *LoadInst, *MoveInst, *BinaryInst, *CompareInst, *UnaryInst, *CastInst,
+		*ArrayGetInst, *ArraySetInst, *LoadFieldInst, *StoreFieldInst, *BoxValueInst, *UnboxValueInst:
+		return true
+	default:
+		return false
+	}
+}
+
+func countFunctionInsts(fn *Function) int {
+	if fn == nil {
+		return 0
+	}
+	total := 0
+	for _, b := range fn.Blocks {
+		if b != nil {
+			total += len(b.Instructions)
+		}
+	}
+	return total
+}
+
+// InlineLeafFunctions identifies small non-recursive leaf functions (single-block
+// <= 40 insts, or multi-block <= 6 blocks and <= 35 insts) and splices their
+// body into callers under a strict caller-growth cap while preserving SourceOrigin.
 func InlineLeafFunctions(prog *Program) {
 	candidates := make(map[string]*inlineCandidate)
 
 	for name, fn := range prog.Functions {
-		if name == "main" {
+		// Backend-intercepted plugin dispatch stubs (e.g. __joss_host_Plugin_call)
+		// return null as a placeholder in stdlib and are rewritten at their call
+		// site by selector.joss; inlining them replaces the dispatch with null.
+		if name == "main" || isPluginDispatchCallee(name) || fn == nil || fn.EntryBlock == nil || len(fn.Blocks) == 0 {
 			continue
 		}
-		if len(fn.Blocks) != 1 {
-			continue
-		}
-		bb := fn.Blocks[0]
-		retTerm, ok := bb.Terminator.(*ReturnTerminator)
-		if !ok {
+		if len(fn.Blocks) > inlineMultiBlockMaxBlocks {
 			continue
 		}
 
-		// Solo inlinear funciones con instrucciones computacionales/memoria puras
-		hasDisallowedInst := false
-		for _, inst := range bb.Instructions {
-			switch inst.(type) {
-			case *AllocaInst, *StoreInst, *LoadInst, *MoveInst, *BinaryInst, *CompareInst, *UnaryInst, *ArrayGetInst, *ArraySetInst, *LoadFieldInst, *StoreFieldInst, *BoxValueInst, *UnboxValueInst:
-				// Permitidas para inlining ultrarrápido
-			default:
-				hasDisallowedInst = true
+		// Fast path for single-block functions.
+		if len(fn.Blocks) == 1 {
+			bb := fn.Blocks[0]
+			retTerm, ok := bb.Terminator.(*ReturnTerminator)
+			if !ok || len(bb.Instructions) > inlineSingleBlockMaxInsts {
+				continue
 			}
-		}
-		if hasDisallowedInst {
-			continue
-		}
-
-		if len(bb.Instructions) <= 40 {
+			allowed := true
+			for _, inst := range bb.Instructions {
+				if !isInlineAllowedInst(inst) {
+					allowed = false
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
 			candidates[name] = &inlineCandidate{
-				fn:     fn,
-				bb:     bb,
-				retVal: retTerm.Val,
+				fn:        fn,
+				bb:        bb,
+				retVal:    retTerm.Val,
+				rpo:       fn.Blocks,
+				instCount: len(bb.Instructions),
+				multiBlk:  false,
+				retCount:  1,
 			}
+			continue
+		}
+
+		dom := computeCFGDom(fn)
+		if len(dom.rpo) == 0 || len(dom.rpo) > inlineMultiBlockMaxBlocks {
+			continue
+		}
+		// Reject back-edges (loops inside candidate) conservatively if desired?
+		// Actually bounded multi-block leaves with clean internal loops work fine
+		// as long as all instructions/terminators are pure and non-recursive;
+		// verify every instruction & terminator across reachable blocks.
+		allowed := true
+		totalInsts := 0
+		retCount := 0
+		var soleRetVal Value
+		for _, bb := range dom.rpo {
+			if bb == nil || bb.Terminator == nil {
+				allowed = false
+				break
+			}
+			totalInsts += len(bb.Instructions)
+			if totalInsts > inlineMultiBlockMaxInsts {
+				allowed = false
+				break
+			}
+			for _, inst := range bb.Instructions {
+				if !isInlineAllowedInst(inst) {
+					allowed = false
+					break
+				}
+			}
+			if !allowed {
+				break
+			}
+			switch t := bb.Terminator.(type) {
+			case *ReturnTerminator:
+				retCount++
+				soleRetVal = t.Val
+			case *JumpTerminator:
+				if t.Target == nil || dom.rpoIndex[t.Target] == 0 {
+					allowed = false
+				}
+			case *BranchTerminator:
+				if t.TrueBlock == nil || t.FalseBlock == nil || dom.rpoIndex[t.TrueBlock] == 0 || dom.rpoIndex[t.FalseBlock] == 0 {
+					allowed = false
+				}
+			case *UnreachableTerminator:
+			default:
+				allowed = false
+			}
+			if !allowed {
+				break
+			}
+		}
+		if !allowed || retCount == 0 {
+			continue
+		}
+		// If unreachable blocks reduced the candidate to a single reachable block
+		// ending in Return, treat it as a single-block inline directly.
+		if len(dom.rpo) == 1 && retCount == 1 {
+			candidates[name] = &inlineCandidate{
+				fn:        fn,
+				bb:        dom.rpo[0],
+				retVal:    soleRetVal,
+				rpo:       dom.rpo,
+				instCount: totalInsts,
+				multiBlk:  false,
+				retCount:  1,
+			}
+			continue
+		}
+		candidates[name] = &inlineCandidate{
+			fn:        fn,
+			rpo:       dom.rpo,
+			instCount: totalInsts,
+			multiBlk:  true,
+			retCount:  retCount,
 		}
 	}
 
@@ -198,55 +372,239 @@ func InlineLeafFunctions(prog *Program) {
 }
 
 func inlineInFunction(caller *Function, candidates map[string]*inlineCandidate) {
-	for _, blk := range caller.Blocks {
-		newInsts := make([]Instruction, 0, len(blk.Instructions))
+	if caller == nil || caller.EntryBlock == nil {
+		return
+	}
+	origInsts := countFunctionInsts(caller)
+	curInsts := origInsts
+	singleAdded := 0
+	multiAdded := 0
+	multiCap := min(inlineMultiGrowthCap, max(origInsts*2, 120))
+	singleCap := min(inlineSingleGrowthCap, max(origInsts*3, 400))
+
+	var entryAllocas []Instruction
+	addEntryAlloca := func(al *AllocaInst, blk *BasicBlock, orig SourceOrigin) {
+		if blk != nil {
+			caller.EntryBlock.SetOrigin(al, orig)
+		}
+		entryAllocas = append(entryAllocas, al)
+	}
+
+	// Snapshot original blocks so multi-block splicing never re-scans newly
+	// inserted callee blocks (which contain zero calls anyway).
+	workBlocks := append([]*BasicBlock(nil), caller.Blocks...)
+	insertAfter := make(map[*BasicBlock][]*BasicBlock)
+	splicedAny := false
+
+	for _, origBlk := range workBlocks {
+		curBlk := origBlk
+		insts := curBlk.Instructions
+		origTerm := curBlk.Terminator
+		newInsts := make([]Instruction, 0, len(insts))
 		changed := false
 
-		for _, inst := range blk.Instructions {
+		for idx := 0; idx < len(insts); idx++ {
+			inst := insts[idx]
 			call, ok := inst.(*CallInst)
 			if !ok {
+				if curBlk != origBlk {
+					if orig := origBlk.OriginOf(inst); orig != nil {
+						curBlk.SetOrigin(inst, *orig)
+					}
+				}
 				newInsts = append(newInsts, inst)
 				continue
 			}
 
 			cand, isCand := candidates[call.Callee]
-			if !isCand || len(call.Args) != len(cand.fn.Params) {
+			if !isCand || cand.fn == caller || len(call.Args) != len(cand.fn.Params) {
 				newInsts = append(newInsts, inst)
 				continue
 			}
 
-			// Inlinear el cuerpo de cand
-			changed = true
-			valMap := make(map[Value]Value)
-
-			// Mapear parámetros a argumentos de la llamada
-			for idx, p := range cand.fn.Params {
-				if idx < len(call.Args) {
-					valMap[p] = call.Args[idx]
+			if cand.multiBlk {
+				if curInsts > inlineCallerMaxInsts || multiAdded+cand.instCount > multiCap {
+					newInsts = append(newInsts, inst)
+					continue
+				}
+			} else {
+				if singleAdded+cand.instCount > singleCap {
+					newInsts = append(newInsts, inst)
+					continue
 				}
 			}
 
-			// Clonar instrucciones sustituyendo valores
-			for _, cInst := range cand.bb.Instructions {
-				cloned := cloneInstructionWithRemap(caller, cInst, valMap)
-				if cloned != nil {
+			candOrigin := cand.fn.Origin()
+			callerOrigin := caller.Origin()
+			baseOrigin := SourceOrigin{
+				FuncName:    candOrigin.FuncName,
+				File:        candOrigin.File,
+				Line:        candOrigin.Line,
+				InlinedFrom: callerOrigin.FuncName,
+			}
+
+			valMap := make(map[Value]Value, len(cand.fn.Params)+cand.instCount)
+			for pIdx, p := range cand.fn.Params {
+				valMap[p] = call.Args[pIdx]
+			}
+
+			if !cand.multiBlk {
+				changed = true
+				singleAdded += cand.instCount
+				curInsts += cand.instCount
+				for _, cInst := range cand.bb.Instructions {
+					cloned := cloneInstructionWithRemap(caller, cInst, valMap)
+					if cloned == nil {
+						continue
+					}
+					instOrigin := baseOrigin
+					if existing := cand.bb.OriginOf(cInst); existing != nil {
+						instOrigin = SourceOrigin{
+							FuncName:    existing.FuncName,
+							File:        existing.File,
+							Line:        existing.Line,
+							InlinedFrom: callerOrigin.FuncName,
+						}
+					}
+					if al, isAl := cloned.(*AllocaInst); isAl {
+						addEntryAlloca(al, curBlk, instOrigin)
+						continue
+					}
+					curBlk.SetOrigin(cloned, instOrigin)
 					newInsts = append(newInsts, cloned)
 				}
+				if call.Dest != nil && cand.retVal != nil {
+					retV := remapVal(cand.retVal, valMap)
+					retMove := &MoveInst{
+						Dest: call.Dest,
+						Src:  retV,
+					}
+					curBlk.SetOrigin(retMove, baseOrigin)
+					newInsts = append(newInsts, retMove)
+				}
+				continue
 			}
 
-			// Si la llamada esperaba un resultado, asignarlo del retorno del callee
-			if call.Dest != nil && cand.retVal != nil {
-				retV := remapVal(cand.retVal, valMap)
-				newInsts = append(newInsts, &MoveInst{
-					Dest: call.Dest,
-					Src:  retV,
-				})
+			// Multi-block leaf inlining: split curBlk around the call site and
+			// splice cloned callee blocks in RPO order followed by contBlk.
+			changed = true
+			splicedAny = true
+			multiAdded += cand.instCount
+			curInsts += cand.instCount
+
+			curBlk.Instructions = newInsts
+			contID := caller.NextBlockID
+			caller.NextBlockID++
+			contBlk := NewBasicBlock(contID, fmt.Sprintf("inline_cont%d", contID))
+			contBlk.SetTerminator(origTerm)
+
+			blkMap := make(map[*BasicBlock]*BasicBlock, len(cand.rpo))
+			inlBlocks := make([]*BasicBlock, 0, len(cand.rpo)+1)
+			for _, cb := range cand.rpo {
+				nbID := caller.NextBlockID
+				caller.NextBlockID++
+				nb := NewBasicBlock(nbID, fmt.Sprintf("inl_%s_%d", cb.Label, nbID))
+				blkMap[cb] = nb
+				inlBlocks = append(inlBlocks, nb)
 			}
+
+			var retSlot *TempValue
+			if call.Dest != nil && cand.retCount > 1 {
+				retSlot = caller.NewTemp(PtrType(call.Dest.Type()), "inl_ret")
+				addEntryAlloca(&AllocaInst{Dest: retSlot, AllocType: call.Dest.Type()}, curBlk, baseOrigin)
+			}
+
+			// Clone instructions in RPO so definitions enter valMap before uses.
+			for _, cb := range cand.rpo {
+				nb := blkMap[cb]
+				for _, cInst := range cb.Instructions {
+					cloned := cloneInstructionWithRemap(caller, cInst, valMap)
+					if cloned == nil {
+						continue
+					}
+					instOrigin := baseOrigin
+					if existing := cb.OriginOf(cInst); existing != nil {
+						instOrigin = SourceOrigin{
+							FuncName:    existing.FuncName,
+							File:        existing.File,
+							Line:        existing.Line,
+							InlinedFrom: callerOrigin.FuncName,
+						}
+					}
+					if al, isAl := cloned.(*AllocaInst); isAl {
+						addEntryAlloca(al, nb, instOrigin)
+						continue
+					}
+					nb.SetOrigin(cloned, instOrigin)
+					nb.AddInstruction(cloned)
+				}
+			}
+
+			// Remap terminators after all instructions have populated valMap.
+			for _, cb := range cand.rpo {
+				nb := blkMap[cb]
+				switch t := cb.Terminator.(type) {
+				case *ReturnTerminator:
+					if call.Dest != nil && t.Val != nil {
+						rv := remapVal(t.Val, valMap)
+						if retSlot != nil {
+							st := &StoreInst{Val: rv, Ptr: retSlot}
+							nb.SetOrigin(st, baseOrigin)
+							nb.AddInstruction(st)
+						} else {
+							mv := &MoveInst{Dest: call.Dest, Src: rv}
+							nb.SetOrigin(mv, baseOrigin)
+							nb.AddInstruction(mv)
+						}
+					}
+					nb.SetTerminator(&JumpTerminator{Target: contBlk})
+				case *JumpTerminator:
+					nb.SetTerminator(&JumpTerminator{Target: blkMap[t.Target]})
+				case *BranchTerminator:
+					nb.SetTerminator(&BranchTerminator{
+						Cond:       remapVal(t.Cond, valMap),
+						TrueBlock:  blkMap[t.TrueBlock],
+						FalseBlock: blkMap[t.FalseBlock],
+					})
+				case *UnreachableTerminator:
+					nb.SetTerminator(&UnreachableTerminator{})
+				}
+			}
+
+			if retSlot != nil && call.Dest != nil {
+				ld := &LoadInst{Dest: call.Dest, Ptr: retSlot}
+				contBlk.SetOrigin(ld, baseOrigin)
+				contBlk.AddInstruction(ld)
+			}
+
+			curBlk.SetTerminator(&JumpTerminator{Target: blkMap[cand.fn.EntryBlock]})
+			inlBlocks = append(inlBlocks, contBlk)
+			insertAfter[origBlk] = append(insertAfter[origBlk], inlBlocks...)
+
+			curBlk = contBlk
+			newInsts = append([]Instruction(nil), contBlk.Instructions...)
+			changed = false
 		}
 
 		if changed {
-			blk.Instructions = newInsts
+			curBlk.Instructions = newInsts
+		} else if curBlk != origBlk {
+			curBlk.Instructions = newInsts
 		}
+	}
+
+	if splicedAny {
+		reordered := make([]*BasicBlock, 0, len(caller.Blocks)+8)
+		for _, b := range caller.Blocks {
+			reordered = append(reordered, b)
+			if extra := insertAfter[b]; len(extra) > 0 {
+				reordered = append(reordered, extra...)
+			}
+		}
+		caller.Blocks = reordered
+	}
+	if len(entryAllocas) > 0 {
+		caller.EntryBlock.Instructions = append(entryAllocas, caller.EntryBlock.Instructions...)
 	}
 }
 
@@ -323,6 +681,15 @@ func cloneInstructionWithRemap(caller *Function, inst Instruction, valMap map[Va
 			Dest: newDest,
 			Op:   i.Op,
 			Val:  remap(i.Val),
+		}
+
+	case *CastInst:
+		newDest := caller.NewTemp(i.Dest.Type(), i.Dest.Hint)
+		valMap[i.Dest] = newDest
+		return &CastInst{
+			Dest:       newDest,
+			Val:        remap(i.Val),
+			TargetType: i.TargetType,
 		}
 
 	case *BoxValueInst:
@@ -531,10 +898,12 @@ func forwardBlocksLocalLoads(blocks []*BasicBlock, allocaIDs map[int]bool) {
 				if ptrTemp, ok := i.Ptr.(*TempValue); ok && allocaIDs[ptrTemp.ID] {
 					if existingVal, exists := availMap[ptrTemp.ID]; exists && i.Dest != nil && existingVal != nil && i.Dest.Type().Equal(existingVal.Type()) {
 						// Transformar en MoveInst directo: %dest = move %existingVal
-						newInsts = append(newInsts, &MoveInst{
+						mv := &MoveInst{
 							Dest: i.Dest,
 							Src:  existingVal,
-						})
+						}
+						blk.CopyOrigin(inst, mv)
+						newInsts = append(newInsts, mv)
 						continue
 					}
 					// Registrar este valor como disponible para cargas posteriores del mismo puntero
@@ -569,70 +938,284 @@ func ForwardLocalLoads(fn *Function) {
 	forwardBlocksLocalLoads(fn.Blocks, LocalOnlySlots(fn))
 }
 
-// reachableWithout computes all external paths in a single traversal.
-func reachableWithout(entry, excluded *BasicBlock) map[*BasicBlock]bool {
-	seen := map[*BasicBlock]bool{entry: true}
-	work := []*BasicBlock{entry}
-	for len(work) > 0 {
-		b := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, next := range b.Successors() {
-			if next != nil && next != excluded && !seen[next] {
-				seen[next] = true
-				work = append(work, next)
+// HoistLoopInvariantLoads uses dominator-tree back-edge detection to hoist:
+//  1. Local-only non-escaping loads never stored in the loop.
+//  2. Pure scalar invariant expressions guaranteed non-trapping on zero-iteration loops.
+//  3. Array header/len/data loads when the loop has no heap mutations and the array
+//     base is proven valid on entry to the preheader.
+func HoistLoopInvariantLoads(fn *Function) {
+	if fn == nil {
+		return
+	}
+	hoistLoopInvariantLoadsWithCache(fn, LocalOnlySlots(fn))
+}
+
+func isHoistablePureBinary(b *BinaryInst) bool {
+	if b == nil || b.Dest == nil || nilIR(b.Left) || nilIR(b.Right) {
+		return false
+	}
+	dt, lt, rt := b.Dest.Type(), b.Left.Type(), b.Right.Type()
+	if dt.IsInteger() && lt.IsInteger() && rt.IsInteger() {
+		if b.Op == OpDiv || b.Op == OpMod {
+			c, ok := b.Right.(*ConstInt)
+			return ok && c.Val != 0 && c.Val != -1
+		}
+		return true
+	}
+	if b.Op == OpDiv || b.Op == OpMod {
+		return false
+	}
+	if dt.Kind == TypeKindPtr && (b.Op == OpAdd || b.Op == OpSub || b.Op == OpAnd || b.Op == OpOr || b.Op == OpXor) {
+		return (lt.Kind == TypeKindPtr || lt.IsInteger()) && (rt.Kind == TypeKindPtr || rt.IsInteger())
+	}
+	return isPureScalarIRType(dt) && isPureScalarIRType(lt) && isPureScalarIRType(rt) &&
+		dt.Kind != TypeKindDecimal && lt.Kind != TypeKindDecimal && rt.Kind != TypeKindDecimal
+}
+
+func isHoistablePureCast(c *CastInst) bool {
+	if c == nil || c.Dest == nil || nilIR(c.Val) {
+		return false
+	}
+	st, dt := c.Val.Type(), c.Dest.Type()
+	okType := func(t Type) bool {
+		return t.IsInteger() || t.Kind == TypeKindBool || t.Kind == TypeKindF32 || t.Kind == TypeKindF64 || t.Kind == TypeKindPtr || t.Kind == TypeKindArray
+	}
+	return okType(st) && okType(dt)
+}
+
+func isHoistablePureInst(inst Instruction) bool {
+	switch i := inst.(type) {
+	case *BinaryInst:
+		return isHoistablePureBinary(i)
+	case *UnaryInst:
+		if i.Dest == nil || nilIR(i.Val) {
+			return false
+		}
+		if i.Op == OpNot {
+			return i.Dest.Type().Kind == TypeKindBool && i.Val.Type().Kind == TypeKindBool
+		}
+		return (i.Dest.Type().IsInteger() || i.Dest.Type().Kind == TypeKindF32 || i.Dest.Type().Kind == TypeKindF64) &&
+			(i.Val.Type().IsInteger() || i.Val.Type().Kind == TypeKindF32 || i.Val.Type().Kind == TypeKindF64)
+	case *CompareInst:
+		if i.Dest == nil || nilIR(i.Left) || nilIR(i.Right) {
+			return false
+		}
+		okType := func(t Type) bool {
+			return t.IsInteger() || t.Kind == TypeKindBool || t.Kind == TypeKindF32 || t.Kind == TypeKindF64 || t.Kind == TypeKindPtr
+		}
+		return okType(i.Left.Type()) && okType(i.Right.Type())
+	case *CastInst:
+		return isHoistablePureCast(i)
+	default:
+		return false
+	}
+}
+
+func blocksHaveHeapMutation(blocks []*BasicBlock, localOnly map[int]bool) bool {
+	var scan func([]*BasicBlock) bool
+	scan = func(list []*BasicBlock) bool {
+		for _, blk := range list {
+			if blk == nil {
+				continue
+			}
+			for _, inst := range blk.Instructions {
+				switch i := inst.(type) {
+				case *StoreInst:
+					if pt, ok := i.Ptr.(*TempValue); !ok || !localOnly[pt.ID] {
+						return true
+					}
+				case *TryCatchInst:
+					return true
+				case *CallInst:
+					if !isPureBoundsReadCall(i.Callee) {
+						return true
+					}
+				case *CallBuiltinInst:
+					if i.BuiltinID != "count" && i.BuiltinID != "strlen" && i.BuiltinID != "byte_at" {
+						return true
+					}
+				case *CallRuntimeInst:
+					if !isPureBoundsReadCall(i.Func) {
+						return true
+					}
+				case *ArraySetInst, *MapSetInst, *MapDeleteInst, *StoreFieldInst, *GlobalStoreInst,
+					*CallIndirectInst, *ExternCallInst, *CallPrimitiveMethodInst, *CallHostServiceInst:
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return scan(blocks)
+}
+
+// resolveArrayHeaderBase traces a pointer produced by cast(arr) or
+// cast(arrI64 + {0, 8, 24}) back to the underlying array SSA Value.
+func resolveArrayHeaderBase(ptr Value, defInst map[int]Instruction, defCounts map[int]int) (Value, int64, bool) {
+	t, ok := ptr.(*TempValue)
+	if !ok || defCounts[t.ID] != 1 {
+		return nil, 0, false
+	}
+	cast, ok := defInst[t.ID].(*CastInst)
+	if !ok || cast.Val == nil {
+		return nil, 0, false
+	}
+	addrVal := cast.Val
+	offset := int64(0)
+	if at, ok := addrVal.(*TempValue); ok && defCounts[at.ID] == 1 {
+		if add, ok := defInst[at.ID].(*BinaryInst); ok && add.Op == OpAdd {
+			if c, ok := add.Right.(*ConstInt); ok && (c.Val == 0 || c.Val == 8 || c.Val == 24) {
+				offset = c.Val
+				addrVal = add.Left
 			}
 		}
 	}
-	return seen
+	if at, ok := addrVal.(*TempValue); ok && defCounts[at.ID] == 1 {
+		if c2, ok := defInst[at.ID].(*CastInst); ok && c2.Val != nil {
+			addrVal = c2.Val
+		}
+	}
+	if addrVal == nil {
+		return nil, 0, false
+	}
+	return addrVal, offset, true
 }
 
-// HoistLoopInvariantLoads identifica cargas de memoria (*ir.LoadInst) dentro de bucles
-// que leen punteros locales que NUNCA son modificados dentro del bucle, y las eleva
-// al bloque preheader para ejecutarlas una sola vez antes de entrar al bucle.
-func HoistLoopInvariantLoads(fn *Function) {
-	local := LocalOnlySlots(fn)
-	eligible := make(map[int]bool)
-	for _, inst := range fn.EntryBlock.Instructions {
-		if slot, ok := inst.(*AllocaInst); ok && local[slot.Dest.ID] {
-			eligible[slot.Dest.ID] = true
+func hasCFGBackEdge(entry *BasicBlock) bool {
+	const (
+		stateUnvisited = 0
+		stateActive    = 1
+		stateDone      = 2
+	)
+	state := make(map[*BasicBlock]uint8)
+	var dfs func(*BasicBlock) bool
+	dfs = func(b *BasicBlock) bool {
+		state[b] = stateActive
+		for _, succ := range b.Successors() {
+			if succ == nil {
+				continue
+			}
+			switch state[succ] {
+			case stateActive:
+				return true
+			case stateUnvisited:
+				if dfs(succ) {
+					return true
+				}
+			}
 		}
+		state[b] = stateDone
+		return false
 	}
-	if len(eligible) == 0 {
+	return dfs(entry)
+}
+
+func hoistLoopInvariantLoadsWithCache(fn *Function, local map[int]bool) {
+	if fn == nil || fn.EntryBlock == nil || len(fn.Blocks) < 2 {
 		return
 	}
-	live := reachableWithout(fn.EntryBlock, nil)
-	preds := make(map[*BasicBlock][]*BasicBlock)
-	for _, b := range fn.Blocks {
-		if !live[b] {
-			continue
-		}
+	if !hasCFGBackEdge(fn.EntryBlock) {
+		return
+	}
+	dom := computeCFGDom(fn)
+	if len(dom.rpo) < 2 {
+		return
+	}
+
+	// Group back-edges (u -> hdr where hdr dominates u) by loop header.
+	latchesByHeader := make(map[*BasicBlock][]*BasicBlock)
+	var headers []*BasicBlock
+	for _, b := range dom.rpo {
 		for _, succ := range b.Successors() {
-			preds[succ] = append(preds[succ], b)
+			if succ == nil || succ == fn.EntryBlock || dom.rpoIndex[succ] == 0 {
+				continue
+			}
+			if dom.dominates(succ, b) {
+				if _, seen := latchesByHeader[succ]; !seen {
+					headers = append(headers, succ)
+				}
+				latchesByHeader[succ] = append(latchesByHeader[succ], b)
+			}
 		}
 	}
-	for _, hdr := range fn.Blocks {
-		if hdr == fn.EntryBlock || len(preds[hdr]) < 2 {
-			continue
+	if len(headers) == 0 {
+		return
+	}
+
+	eligibleLocal := make(map[int]bool)
+	for _, inst := range fn.EntryBlock.Instructions {
+		if slot, ok := inst.(*AllocaInst); ok && slot.Dest != nil && local[slot.Dest.ID] {
+			eligibleLocal[slot.Dest.ID] = true
 		}
-		outside := reachableWithout(fn.EntryBlock, hdr)
+	}
+
+	defCounts := make(map[int]int)
+	countTempDefsInBlocks(fn.Blocks, defCounts)
+	defBlock := make(map[int]*BasicBlock)
+	defInst := make(map[int]Instruction)
+	provenValidArr := make(map[Value]*BasicBlock)
+	for _, blk := range dom.rpo {
+		for _, inst := range blk.Instructions {
+			if d := inst.Result(); d != nil && defCounts[d.ID] == 1 {
+				defBlock[d.ID] = blk
+				defInst[d.ID] = inst
+				if na, ok := inst.(*NewArrayInst); ok && na.Dest != nil {
+					provenValidArr[na.Dest] = blk
+				}
+			}
+			if ld, ok := inst.(*LoadInst); ok && ld.Dest != nil {
+				if base, _, ok := resolveArrayHeaderBase(ld.Ptr, defInst, defCounts); ok {
+					if _, exists := provenValidArr[base]; !exists {
+						provenValidArr[base] = blk
+					}
+				}
+			}
+		}
+	}
+
+	isInvariantVal := func(v Value, loopBlocks map[*BasicBlock]bool, preheader *BasicBlock) bool {
+		if v == nil {
+			return false
+		}
+		switch x := v.(type) {
+		case *TempValue:
+			if defCounts[x.ID] != 1 {
+				return false
+			}
+			db := defBlock[x.ID]
+			return db != nil && !loopBlocks[db] && dom.dominates(db, preheader)
+		case *ParamValue, *ConstInt, *ConstFloat, *ConstBool, *ConstString, *ConstNull, *ConstFnPtr:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Process headers innermost-first (reverse RPO) so inner invariants bubble out.
+	for i := len(headers) - 1; i >= 0; i-- {
+		hdr := headers[i]
 		var preheader *BasicBlock
-		var pending []*BasicBlock
-		for _, pred := range preds[hdr] {
-			if !outside[pred] {
-				pending = append(pending, pred)
-			} else if preheader == nil {
+		loopPredCount := 0
+		validPreheader := true
+		for _, pred := range dom.preds[hdr] {
+			if dom.dominates(hdr, pred) {
+				loopPredCount++
+				continue
+			}
+			if preheader == nil {
 				preheader = pred
 			} else if preheader != pred {
-				// No single incoming edge dominates this header.
-				preheader = nil
+				validPreheader = false
 				break
 			}
 		}
-		if preheader == nil || len(pending) == 0 || len(preheader.Successors()) != 1 {
+		if !validPreheader || preheader == nil || loopPredCount == 0 || len(preheader.Successors()) != 1 {
 			continue
 		}
-		// Walk back from all latches, stopping at the dominating header.
+
+		// Natural loop discovery from latches via dom.preds stopping at hdr.
 		loopBlocksMap := map[*BasicBlock]bool{hdr: true}
+		pending := append([]*BasicBlock(nil), latchesByHeader[hdr]...)
 		for len(pending) > 0 {
 			b := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
@@ -640,10 +1223,9 @@ func HoistLoopInvariantLoads(fn *Function) {
 				continue
 			}
 			loopBlocksMap[b] = true
-			pending = append(pending, preds[b]...)
+			pending = append(pending, dom.preds[b]...)
 		}
 
-		// Identificar todos los punteros destino modificados por StoreInst en el bucle (incluyendo try/catch)
 		storedPtrs := make(map[int]bool)
 		var collectStoredPtrs func(blocks []*BasicBlock)
 		collectStoredPtrs = func(blocks []*BasicBlock) {
@@ -661,40 +1243,89 @@ func HoistLoopInvariantLoads(fn *Function) {
 				}
 			}
 		}
+		loopSlice := make([]*BasicBlock, 0, len(loopBlocksMap))
 		for blk := range loopBlocksMap {
-			collectStoredPtrs([]*BasicBlock{blk})
+			loopSlice = append(loopSlice, blk)
 		}
+		collectStoredPtrs(loopSlice)
+		hasHeapMut := blocksHaveHeapMutation(loopSlice, local)
 
-		// Elevar cargas invariantes al preheader
-		hoistedMap := make(map[int]*TempValue) // ptrTempID -> hoisted Dest TempValue
-		// Preserve source order when selecting the canonical SSA definition.
-		for _, blk := range fn.Blocks {
-			if !loopBlocksMap[blk] {
-				continue
-			}
-			remainingInsts := make([]Instruction, 0, len(blk.Instructions))
-			for _, inst := range blk.Instructions {
-				if load, ok := inst.(*LoadInst); ok {
-					if ptrTemp, isTemp := load.Ptr.(*TempValue); isTemp {
-						if eligible[ptrTemp.ID] && !storedPtrs[ptrTemp.ID] {
-							if alreadyHoistedVal, exists := hoistedMap[ptrTemp.ID]; exists && load.Dest != nil && alreadyHoistedVal != nil && load.Dest.Type().Kind == alreadyHoistedVal.Type().Kind {
-								// Ya fue elevado para este mismo puntero: reemplazar por un Move directo
-								remainingInsts = append(remainingInsts, &MoveInst{
-									Dest: load.Dest,
-									Src:  alreadyHoistedVal,
-								})
+		hoistedLocalMap := make(map[int]*TempValue)
+		for pass := 0; pass < 4; pass++ {
+			hoistedAny := false
+			for _, blk := range fn.Blocks {
+				if !loopBlocksMap[blk] {
+					continue
+				}
+				remainingInsts := make([]Instruction, 0, len(blk.Instructions))
+				for _, inst := range blk.Instructions {
+					if load, ok := inst.(*LoadInst); ok {
+						if ptrTemp, isTemp := load.Ptr.(*TempValue); isTemp && eligibleLocal[ptrTemp.ID] && !storedPtrs[ptrTemp.ID] {
+							if alreadyHoistedVal, exists := hoistedLocalMap[ptrTemp.ID]; exists && load.Dest != nil && alreadyHoistedVal != nil && load.Dest.Type().Kind == alreadyHoistedVal.Type().Kind {
+								mv := &MoveInst{Dest: load.Dest, Src: alreadyHoistedVal}
+								blk.CopyOrigin(load, mv)
+								remainingInsts = append(remainingInsts, mv)
+								hoistedAny = true
 								continue
 							}
-							// Elevar carga al preheader
-							hoistedMap[ptrTemp.ID] = load.Dest
+							hoistedLocalMap[ptrTemp.ID] = load.Dest
+							if origin := blk.OriginOf(load); origin != nil {
+								preheader.SetOrigin(load, *origin)
+							}
 							preheader.AddInstruction(load)
+							if load.Dest != nil && defCounts[load.Dest.ID] == 1 {
+								defBlock[load.Dest.ID] = preheader
+							}
+							hoistedAny = true
 							continue
 						}
+						// Safe array header/len/data load hoisting (zero-iteration safe only
+						// when base is already proven valid in a dominator of preheader and
+						// no heap mutation occurs in the loop).
+						if !hasHeapMut && load.Dest != nil && defCounts[load.Dest.ID] == 1 && isInvariantVal(load.Ptr, loopBlocksMap, preheader) {
+							if base, _, ok := resolveArrayHeaderBase(load.Ptr, defInst, defCounts); ok {
+								if validBlk := provenValidArr[base]; validBlk != nil && dom.dominates(validBlk, preheader) {
+									if origin := blk.OriginOf(load); origin != nil {
+										preheader.SetOrigin(load, *origin)
+									}
+									preheader.AddInstruction(load)
+									defBlock[load.Dest.ID] = preheader
+									hoistedAny = true
+									continue
+								}
+							}
+						}
 					}
+					// Pure invariant scalar expression hoisting (guaranteed non-trapping
+					// on zero-iteration loops).
+					if isHoistablePureInst(inst) {
+						dest := inst.Result()
+						if dest != nil && defCounts[dest.ID] == 1 {
+							allInv := true
+							for _, op := range inst.Operands() {
+								if !isInvariantVal(op, loopBlocksMap, preheader) {
+									allInv = false
+									break
+								}
+							}
+							if allInv {
+								if origin := blk.OriginOf(inst); origin != nil {
+									preheader.SetOrigin(inst, *origin)
+								}
+								preheader.AddInstruction(inst)
+								defBlock[dest.ID] = preheader
+								hoistedAny = true
+								continue
+							}
+						}
+					}
+					remainingInsts = append(remainingInsts, inst)
 				}
-				remainingInsts = append(remainingInsts, inst)
+				blk.Instructions = remainingInsts
 			}
-			blk.Instructions = remainingInsts
+			if !hoistedAny {
+				break
+			}
 		}
 	}
 }
@@ -711,7 +1342,31 @@ func EliminateRedundantArrayGets(fn *Function) {
 	if fn == nil {
 		return
 	}
-	localOnly := LocalOnlySlots(fn)
+	eliminateRedundantArrayGetsWithCache(fn, LocalOnlySlots(fn))
+}
+
+func eliminateRedundantArrayGetsWithCache(fn *Function, localOnly map[int]bool) {
+	if fn == nil {
+		return
+	}
+	hasGet := false
+	for _, blk := range fn.Blocks {
+		if blk == nil {
+			continue
+		}
+		for _, inst := range blk.Instructions {
+			if _, ok := inst.(*ArrayGetInst); ok {
+				hasGet = true
+				break
+			}
+		}
+		if hasGet {
+			break
+		}
+	}
+	if !hasGet {
+		return
+	}
 	predsMap := make(map[*BasicBlock][]*BasicBlock, len(fn.Blocks))
 	for _, blk := range fn.Blocks {
 		for _, succ := range blk.Successors() {
@@ -813,7 +1468,16 @@ func EliminateRedundantArrayGets(fn *Function) {
 // EliminateDeadAllocasAndStores elimina variables locales (alloca) y sus escrituras (store)
 // cuando el puntero asignado nunca es leído por ninguna instrucción LoadInst de la función.
 func EliminateDeadAllocasAndStores(fn *Function) {
-	allocaIDs := LocalOnlySlots(fn)
+	if fn == nil {
+		return
+	}
+	eliminateDeadAllocasAndStoresWithCache(fn, LocalOnlySlots(fn))
+}
+
+func eliminateDeadAllocasAndStoresWithCache(fn *Function, allocaIDs map[int]bool) {
+	if fn == nil || len(allocaIDs) == 0 {
+		return
+	}
 	loadCount := make(map[int]int)
 	var scanLoads func(blocks []*BasicBlock)
 	scanLoads = func(blocks []*BasicBlock) {
@@ -836,6 +1500,7 @@ func EliminateDeadAllocasAndStores(fn *Function) {
 	}
 	scanLoads(fn.Blocks)
 
+	var deleted []int
 	var pruneBlocks func(blocks []*BasicBlock)
 	pruneBlocks = func(blocks []*BasicBlock) {
 		for _, blk := range blocks {
@@ -844,6 +1509,7 @@ func EliminateDeadAllocasAndStores(fn *Function) {
 				switch i := inst.(type) {
 				case *AllocaInst:
 					if i.Dest != nil && allocaIDs[i.Dest.ID] && loadCount[i.Dest.ID] == 0 {
+						deleted = append(deleted, i.Dest.ID)
 						continue
 					}
 				case *StoreInst:
@@ -860,6 +1526,9 @@ func EliminateDeadAllocasAndStores(fn *Function) {
 		}
 	}
 	pruneBlocks(fn.Blocks)
+	for _, id := range deleted {
+		delete(allocaIDs, id)
+	}
 }
 
 // PropagateCopies rastrea MoveInsts redundantes (%dest = move %src) en la función
@@ -1005,6 +1674,10 @@ func remapInstructionValues(inst Instruction, valMap map[Value]Value) {
 		i.Val = remap(i.Val)
 	case *LoadInst:
 		i.Ptr = remap(i.Ptr)
+	case *PhiInst:
+		for idx := range i.Incoming {
+			i.Incoming[idx].Val = remap(i.Incoming[idx].Val)
+		}
 	case *MoveInst:
 		i.Src = remap(i.Src)
 	case *BinaryInst:
@@ -1174,10 +1847,12 @@ func FoldConstants(fn *Function) {
 						if valid {
 							folded := NewConstInt(res, i.Dest.Type())
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1206,10 +1881,12 @@ func FoldConstants(fn *Function) {
 						}
 						folded := NewConstBool(res)
 						constMap[i.Dest] = folded
-						newInsts = append(newInsts, &MoveInst{
+						mv := &MoveInst{
 							Dest: i.Dest,
 							Src:  folded,
-						})
+						}
+						blk.CopyOrigin(inst, mv)
+						newInsts = append(newInsts, mv)
 						continue
 					}
 
@@ -1218,20 +1895,24 @@ func FoldConstants(fn *Function) {
 						if cVal, ok := i.Val.(*ConstInt); ok && i.Dest != nil {
 							folded := NewConstInt(-cVal.Val, i.Dest.Type())
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					} else if i.Op == OpNot {
 						if cVal, ok := i.Val.(*ConstBool); ok && i.Dest != nil {
 							folded := NewConstBool(!cVal.Val)
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1242,26 +1923,32 @@ func FoldConstants(fn *Function) {
 						if okLeft && okRight {
 							folded := NewConstString(sLeft.Val + sRight.Val)
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 						if okLeft && sLeft.Val == "" && i.Args[1].Type().Kind == TypeKindString {
 							constMap[i.Dest] = i.Args[1]
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  i.Args[1],
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 						if okRight && sRight.Val == "" && i.Args[0].Type().Kind == TypeKindString {
 							constMap[i.Dest] = i.Args[0]
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  i.Args[0],
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1282,6 +1969,10 @@ func FoldConstants(fn *Function) {
 // no utilizados de la stdlib y funciones hoja completamente inlineadas).
 // Si el programa no define main ni Main (p. ej. módulos sintéticos de tests unitarios), no poda nada.
 func EliminateDeadFunctions(prog *Program) {
+	eliminateDeadFunctions(prog, nil)
+}
+
+func eliminateDeadFunctions(prog *Program, extraRoots []string) {
 	if prog == nil || len(prog.Functions) == 0 {
 		return
 	}
@@ -1306,6 +1997,9 @@ func EliminateDeadFunctions(prog *Program) {
 	enqueue("__joss_init")
 	enqueue("__joss_init_static_globals")
 	enqueue("__joss_http_dispatch")
+	for _, name := range extraRoots {
+		enqueue(name)
+	}
 	for _, name := range analyzer.SchedulerRuntimeRoots() {
 		enqueue(name)
 	}
@@ -1492,7 +2186,9 @@ func EliminateRedundantBoxing(fn *Function) {
 				}
 				if tv, ok := i.Val.(*TempValue); ok {
 					if orig, found := boxedFrom[tv.ID]; found && orig.Type().Kind == i.Dest.Type().Kind {
-						bb.Instructions[idx] = &MoveInst{Dest: i.Dest, Src: orig}
+						mv := &MoveInst{Dest: i.Dest, Src: orig}
+						bb.CopyOrigin(inst, mv)
+						bb.Instructions[idx] = mv
 					}
 				}
 			}

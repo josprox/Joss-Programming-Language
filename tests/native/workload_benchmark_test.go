@@ -44,6 +44,7 @@ while ($i <= 5) {
     task($i)
     $i++
 }
+JossSQLiteRollbackJournal::resetWriteStats()
 int $rss = Memory::rss()
 int $before = Memory::gcStats()["total_pause_ns"]
 float $start = microtime(true)
@@ -61,6 +62,7 @@ while ($i < 2000) {
 float $end = microtime(true)
 int $after = Memory::rss()
 int $paused = Memory::gcStats()["total_pause_ns"] - $before
+map $io = JossSQLiteRollbackJournal::writeStats()
 Memory::gcCollect()
 guard (Memory::gcStats()["thread_handles"] == 0 && __joss_memory_check_integrity()) : { throw "cleanup" }
 print(strval($mid - $start))
@@ -69,6 +71,10 @@ print($rss)
 print($after)
 print($paused)
 print(Memory::rss())
+print(intval($io["bytes_written"]))
+print(intval($io["journal_bytes_written"]))
+print(intval($io["pages_modified"]))
+print(intval($io["sync_calls"]))
 `
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(src), 0600); err != nil {
@@ -87,7 +93,7 @@ print(Memory::rss())
 		out, err := cmd.CombinedOutput()
 		cancel()
 		fields := strings.Fields(string(out))
-		if err != nil || len(fields) != 6 {
+		if err != nil || len(fields) != 10 {
 			t.Fatalf("%v: %s", err, out)
 		}
 		for i, v := range fields {
@@ -111,6 +117,7 @@ print(Memory::rss())
 		if err != nil || count != 45 {
 			t.Fatalf("reopen: %v rows=%d", err, count)
 		}
-		t.Logf("workload round=%d db_bytes=%d sqlite40_s=%s task2000_s=%s rss_before=%s rss_after=%s pause_ns=%s rss_gc=%s", round, file.Size(), fields[0], fields[1], fields[2], fields[3], fields[4], fields[5])
+		t.Logf("workload round=%d db_bytes=%d bytes_written=%s journal_bytes_written=%s pages_modified=%s sync_calls=%s sqlite40_s=%s task2000_s=%s rss_before=%s rss_after=%s pause_ns=%s rss_gc=%s",
+			round, file.Size(), fields[6], fields[7], fields[8], fields[9], fields[0], fields[1], fields[2], fields[3], fields[4], fields[5])
 	}
 }

@@ -249,7 +249,7 @@ func LinkScalarMath(prog *Program, needs func(...string) bool) (*Program, error)
 		if err != nil {
 			return nil, err
 		}
-		lib, err := LowerAndVerify(prepared, "scalar_math", graph)
+		lib, err := lowerCachedRuntimeTemplate(prepared, "scalar_math", graph)
 		if err != nil {
 			return nil, err
 		}

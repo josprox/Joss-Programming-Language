@@ -12,25 +12,40 @@ type comparison struct {
 func compare(samples []sample) []comparison {
 	var results []comparison
 	for _, metric := range []struct {
-		name string
-		get  func(sample) float64
+		name     string
+		optional bool
+		get      func(sample) float64
 	}{
-		{"ScalarMS", func(s sample) float64 { return s.ScalarMS }},
-		{"IndexedMS", func(s sample) float64 { return s.IndexedMS }},
-		{"ProcessMS", func(s sample) float64 { return s.ProcessMS }},
-		{"RSSAfterBytes", func(s sample) float64 { return float64(s.RSSAfterBytes) }},
+		{"ScalarMS", false, func(s sample) float64 { return s.ScalarMS }},
+		{"IndexedMS", false, func(s sample) float64 { return s.IndexedMS }},
+		{"ProcessMS", false, func(s sample) float64 { return s.ProcessMS }},
+		{"RSSAfterBytes", false, func(s sample) float64 { return float64(s.RSSAfterBytes) }},
+		{"PeakRSSBytes", true, func(s sample) float64 { return float64(s.PeakRSSBytes) }},
 	} {
 		var before, after []float64
+		missing := false
 		for _, s := range samples {
 			if s.Round < 1 {
 				continue
 			}
+			v := metric.get(s)
 			switch s.Language {
 			case "Reference":
-				before = append(before, metric.get(s))
+				if metric.optional && v <= 0 {
+					missing = true
+					continue
+				}
+				before = append(before, v)
 			case "Joss":
-				after = append(after, metric.get(s))
+				if metric.optional && v <= 0 {
+					missing = true
+					continue
+				}
+				after = append(after, v)
 			}
+		}
+		if metric.optional && (missing || len(before) == 0 || len(after) == 0) {
+			continue
 		}
 		c := comparison{Metric: metric.name, Decision: "within tolerance"}
 		c.ReferenceMedian, c.ReferenceMAD = distribution(before)

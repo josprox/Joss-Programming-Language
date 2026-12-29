@@ -36,28 +36,24 @@ struct NativeMachineFunction {
 }
 
 public class NativeByteBuffer {
-    public array<int> $bytes = []
+    public NativeByteStore $store = new NativeByteStore()
 
     public func len(): int {
-        return count($this->bytes)
+        return $this->store->len()
     }
 
     public func u8(int $value): NativeByteBuffer {
-        $this->bytes [] = __joss_bit_and($value, 255)
+        $this->store->push($value)
         return $this
     }
 
     public func u16(int $value): NativeByteBuffer {
-        $this->u8($value)
-        $this->u8($value >> 8)
+        $this->store->writeWord($value, 2)
         return $this
     }
 
     public func u32(int $value): NativeByteBuffer {
-        $this->u8($value)
-        $this->u8($value >> 8)
-        $this->u8($value >> 16)
-        $this->u8($value >> 24)
+        $this->store->writeWord($value, 4)
         return $this
     }
 
@@ -70,8 +66,7 @@ public class NativeByteBuffer {
     }
 
     public func u64(int $value): NativeByteBuffer {
-        $this->u32($value)
-        $this->u32($value >> 32)
+        $this->store->writeWord($value, 8)
         return $this
     }
 
@@ -82,13 +77,13 @@ public class NativeByteBuffer {
     }
 
     public func patchU32(int $offset, int $value): NativeByteBuffer {
-        guard ($offset >= 0 && $offset + 4 <= count($this->bytes)) : {
+        guard ($offset >= 0 && $offset + 4 <= $this->store->len()) : {
             throw "JOSS-MACH-BUF-001: patchU32 out of bounds"
         }
-        $this->bytes [$offset] = __joss_bit_and($value, 255)
-        $this->bytes [$offset + 1] = __joss_bit_and($value >> 8, 255)
-        $this->bytes [$offset + 2] = __joss_bit_and($value >> 16, 255)
-        $this->bytes [$offset + 3] = __joss_bit_and($value >> 24, 255)
+        $this->store->set($offset, $value)
+        $this->store->set($offset + 1, $value >> 8)
+        $this->store->set($offset + 2, $value >> 16)
+        $this->store->set($offset + 3, $value >> 24)
         return $this
     }
 
@@ -99,28 +94,35 @@ public class NativeByteBuffer {
     }
 
     public func readU32(int $offset): int {
-        guard ($offset >= 0 && $offset + 4 <= count($this->bytes)) : {
+        guard ($offset >= 0 && $offset + 4 <= $this->store->len()) : {
             throw "JOSS-MACH-BUF-002: readU32 out of bounds"
         }
-        int $b0 = __joss_bit_and($this->bytes [$offset], 255)
-        int $b1 = __joss_bit_and($this->bytes [$offset + 1], 255)
-        int $b2 = __joss_bit_and($this->bytes [$offset + 2], 255)
-        int $b3 = __joss_bit_and($this->bytes [$offset + 3], 255)
+        int $b0 = $this->store->get($offset)
+        int $b1 = $this->store->get($offset + 1)
+        int $b2 = $this->store->get($offset + 2)
+        int $b3 = $this->store->get($offset + 3)
         return __joss_bit_or(__joss_bit_or($b0, $b1 << 8), __joss_bit_or($b2 << 16, $b3 << 24))
     }
 
     public func pad(int $count, int $value = 0): NativeByteBuffer {
-        int $i = 0
+        ($count <= 0) ? {
+            return $this
+        }
         int $masked = __joss_bit_and($value, 255)
+        ($masked == 0) ? {
+            $this->store->padZero($count)
+            return $this
+        }
+        int $i = 0
         while ($i < $count) {
-            $this->bytes [] = $masked
+            $this->store->push($masked)
             $i++
         }
         return $this
     }
 
     public func padTo(int $targetLen, int $value = 0): NativeByteBuffer {
-        int $cur = count($this->bytes)
+        int $cur = $this->store->len()
         ($targetLen > $cur) ? {
             $this->pad($targetLen - $cur, $value)
         }
@@ -128,9 +130,12 @@ public class NativeByteBuffer {
     }
 
     public func appendBytes(array<int> $items) : NativeByteBuffer {
-        foreach ($items as $b) {
-            $this->bytes [] = __joss_bit_and($b, 255)
-        }
+        $this->store->appendArray($items)
+        return $this
+    }
+
+    public func appendStore(NativeByteStore $items) : NativeByteBuffer {
+        $this->store->appendStore($items)
         return $this
     }
 
@@ -144,9 +149,9 @@ public class NativeByteBuffer {
     public func writeASCII(string $text, bool $nulTerminate = false): NativeByteBuffer {
         // Medir una vez, incluso para literales de varios MiB sin NUL.
         NativeWireBuffer $view = NativeWireBuffer::fromString($text)
-        $this->writePrefix($view, $view->len())
+        $this->store->appendViewPrefix($view, $view->len())
         $nulTerminate ? {
-            $this->bytes [] = 0
+            $this->store->push(0)
         }
         return $this
     }
@@ -155,19 +160,11 @@ public class NativeByteBuffer {
         NativeWireBuffer $view = NativeWireBuffer::fromString($text)
         int $n = $view->len()
         int $limit = ($n < $width) ? $n : $width
-        $this->writePrefix($view, $limit)
+        $this->store->appendViewPrefix($view, $limit)
         ($limit < $width) ? {
             $this->pad($width - $limit, 0)
         }
         return $this
-    }
-
-    private func writePrefix(NativeWireBuffer $view, int $limit) : void {
-        int $i = 0
-        while ($i < $limit) {
-            $this->bytes [] = $view->get($i)
-            $i++
-        }
     }
 }
 

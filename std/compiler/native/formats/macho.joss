@@ -1,7 +1,7 @@
 // Generador de ejecutables Mach-O 64 en Joss puro con firma ad-hoc SHA-256 para macOS amd64 y arm64.
 
 public class NativeMachOGenerator {
-    public static func emit(NativeSectionLayout $layout, array<int> $textBytes, array<int> $rodataBytes, int $dataSize, array<NativeImportEntry> $imports, map<string, int> $iatOffsets, string $arch): array<int> {
+    public static func emit(NativeSectionLayout $layout, NativeByteStore $textBytes, NativeByteStore $rodataBytes, int $dataSize, array<NativeImportEntry> $imports, map<string, int> $iatOffsets, string $arch): NativeByteStore {
         bool $isARM64 = ($arch == "arm64")
         int $cpuType = $isARM64 ? 16777228 : 16777223
         int $cpuSubType = $isARM64 ? 0 : 3
@@ -67,7 +67,7 @@ $out->u64(0)->u64($baseAddr)->u64(0)->u64(0)->u32(0)->u32(0)->u32(0)->u32(0)
 $out->u32(25)->u32(152)->writeFixedASCII("__TEXT", 16)
 $out->u64($baseAddr)->u64($textSegSize)->u64(0)->u64($textSegSize)->u32(5)->u32(5)->u32(1)->u32(0)
 $out->writeFixedASCII("__text", 16)->writeFixedASCII("__TEXT", 16)
-$out->u64($baseAddr + $layout->textRVA)->u64(count($textBytes))->u32($layout->textRVA)->u32(4)
+$out->u64($baseAddr + $layout->textRVA)->u64($textBytes->len())->u32($layout->textRVA)->u32(4)
 $out->u32(0)->u32(0)->u32(2147484672)->u32(0)->u32(0)->u32(0)
 
 // 4. LC_SEGMENT_64 __DATA + __data section
@@ -110,19 +110,19 @@ $out->u32(29)->u32(16)->u32($signatureOff)->u32($signatureSize)
 $out->u32(2147483688)->u32(24)->u64($layout->textRVA)->u64(0)
 
 // Payloads
-$out->padTo($layout->textRVA, 0)->appendBytes($textBytes)
-$out->padTo($layout->rodataRVA, 0)->appendBytes($rodataBytes)
+$out->padTo($layout->textRVA, 0)->appendStore($textBytes)
+$out->padTo($layout->rodataRVA, 0)->appendStore($rodataBytes)
 $out->padTo($textSegSize, 0)->pad($dataSegSize, 0)
 ($bindInfo->len() > 0) ? {
-    $out->appendBytes($bindInfo->bytes)
+    $out->appendStore($bindInfo->store)
 }
 $out->padTo($signatureOff, 0)
-array<int> $sigBytes = NativeMachOGenerator::buildAdHocSignature($out->bytes, $signatureOff, $textSegSize)
-guard (count($sigBytes) == $signatureSize) : {
+NativeByteStore $sigBytes = NativeMachOGenerator::buildAdHocSignature($out->store, $signatureOff, $textSegSize)
+guard ($sigBytes->len() == $signatureSize) : {
     throw "JOSS-MACHO-002: tamaño de firma distinto de LC_CODE_SIGNATURE"
 }
-$out->appendBytes($sigBytes)
-return $out->bytes
+$out->appendStore($sigBytes)
+return $out->store
 }
 
 private static func normalizeDylib(string $library) : string {
@@ -187,7 +187,7 @@ private static func adHocSignatureSize(int $codeLimit): int {
     return 20 + 100 + (NativeMachOGenerator::codeSlots($codeLimit) * 32)
 }
 
-private static func buildAdHocSignature(array<int> $fileBytes, int $codeLimit, int $textSegSize): array<int> {
+private static func buildAdHocSignature(NativeByteStore $fileBytes, int $codeLimit, int $textSegSize): NativeByteStore {
     int $hashOffset = 100
     int $codeSlots = NativeMachOGenerator::codeSlots($codeLimit)
     int $cdSize = $hashOffset + ($codeSlots * 32)
@@ -209,16 +209,11 @@ private static func buildAdHocSignature(array<int> $fileBytes, int $codeLimit, i
         ($end > $codeLimit) ? {
             $end = $codeLimit
         }
-        array<int> $chunk = []
-        int $i = $start
-        while ($i < $end) {
-            $chunk [] = $fileBytes [$i]
-            $i++
-        }
+        array<int> $chunk = $fileBytes->sliceArray($start, $end)
         array<int> $digest = __joss_sha256_bytes($chunk)
         $sig->appendBytes($digest)
         $slot++
     }
-    return $sig->bytes
+    return $sig->store
 }
 }

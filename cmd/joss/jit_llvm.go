@@ -50,6 +50,11 @@ func computeNativeJITCacheKey(filename string, prepared *semanticanalyzer.Prepar
 	if autoDPDisabled() {
 		h.Write([]byte("autodp=off\n"))
 	}
+	if profileEnabledFromEnv() {
+		h.Write([]byte("profile=on\n"))
+	} else {
+		h.Write([]byte("profile=off\n"))
+	}
 
 	if prepared != nil {
 		units := append([]semanticanalyzer.SourceUnit(nil), prepared.Units...)
@@ -151,6 +156,10 @@ func nativeJITCacheHit(cachePath string) bool {
 // executeViaNativeLLVMJIT builds a linked native executable when a program
 // cannot execute in memory, then runs it with the same streams and exit status.
 func executeViaNativeLLVMJIT(irProg *ir.Program, prepared *semanticanalyzer.PreparedProgram, filename, cachePath string, enableGUI bool) (bool, int, error) {
+	return executeViaNativeLLVMJITWithProfiler(irProg, prepared, filename, cachePath, enableGUI, nil)
+}
+
+func executeViaNativeLLVMJITWithProfiler(irProg *ir.Program, prepared *semanticanalyzer.PreparedProgram, filename, cachePath string, enableGUI bool, profiler *ir.CompilerProfiler) (bool, int, error) {
 	target := native.HostTarget()
 	if err := native.ValidateAOTCapabilitiesForBackend(irProg, target, native.BackendNative); err != nil {
 		return false, 0, err
@@ -174,11 +183,12 @@ func executeViaNativeLLVMJIT(irProg *ir.Program, prepared *semanticanalyzer.Prep
 			tmpPath = strings.TrimSuffix(cachePath, ".exe") + fmt.Sprintf(".tmp-%d.exe", os.Getpid())
 		}
 		if _, buildErr := native.BuildProgram(irProg, native.BuildOptions{
-			Target:     target,
-			Backend:    native.BackendNative,
-			OutputPath: tmpPath,
-			FastJIT:    true,
-			GUI:        enableGUI,
+			Target:           target,
+			Backend:          native.BackendNative,
+			OutputPath:       tmpPath,
+			FastJIT:          true,
+			GUI:              enableGUI,
+			CompilerProfiler: profiler,
 		}); buildErr != nil {
 			_ = os.Remove(tmpPath)
 			return false, 0, buildErr

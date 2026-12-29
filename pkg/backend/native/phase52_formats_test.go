@@ -62,7 +62,7 @@ print($elf->layout->dataRVA)
 print($elf->slots ["c::getpid"])
 print($elf->slots ["libc::getpid"])
 array<NativeImportEntry> $win = [new NativeImportEntry("Kernel32.DLL", "ExitProcess", 0), new NativeImportEntry("USER32.DLL", "MessageBoxA", 0)]
-NativePELayoutResult $pe = NativePEGenerator::prepareLayout(16, [], $win, 4096)
+NativePELayoutResult $pe = NativePEGenerator::prepareLayout(16, new NativeByteStore(), $win, 4096)
 print($pe->iatRVAs ["Kernel32.DLL::ExitProcess"])
 print($pe->iatRVAs ["USER32.DLL::MessageBoxA"])
 print($pe->layout->rodataRVA % 8)
@@ -101,7 +101,7 @@ private func probe(int $frame, int $slot, bool $adjust, bool $reference, bool $s
     $ops [] = mInst("mach.epilogue", [])
     NativeDeclarativeEncoder $encoder = new NativeDeclarativeEncoder("arm64")
     $encoder->encodeFunction(new NativeMachineFunction("frame", $frame, $frame >> 3, [new NativeMachineBlock("entry", $ops)]))
-    return $encoder->text->bytes
+    return $encoder->text->store->sliceArray(0, $encoder->text->store->len())
 }
 private func same(int $frame, int $slot, bool $adjust, bool $scaled): bool {
     array<int> $a = probe($frame, $slot, $adjust, false, $scaled)

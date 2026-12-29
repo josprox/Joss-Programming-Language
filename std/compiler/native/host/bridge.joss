@@ -11,39 +11,6 @@ public class JossBackendMailbox {
     public static int $heldLen = 0
 }
 
-private func __joss_bridge_write_raw_bytes(int $dstPtr, array<int> $src): void {
-    int $total = count($src)
-    int $pos = 0
-    while ($pos + 8 <= $total) {
-        int $word = 0
-        int $b = 0
-        while ($b < 8) {
-            int $oct = __joss_bit_and($src [$pos + $b], 255)
-            $word = __joss_bit_or($word, $oct << ($b * 8))
-            $b++
-        }
-        __joss_mem_write_word($dstPtr + $pos, $word)
-        $pos = $pos + 8
-    }
-    ($pos < $total) ? {
-        int $rem = $total - $pos
-        int $tmp = JossOS::allocRaw(8)
-        guard ($tmp != 0) : {
-            throw "JOSS-BRIDGE-002: sin memoria para cola de respuesta"
-        }
-        int $tailWord = 0
-        int $k = 0
-        while ($k < $rem) {
-            int $oct = __joss_bit_and($src [$pos + $k], 255)
-            $tailWord = __joss_bit_or($tailWord, $oct << ($k * 8))
-            $k++
-        }
-        __joss_mem_write_word($tmp, $tailWord)
-        JossOS::copyRaw($dstPtr + $pos, $tmp, $rem)
-        JossOS::freeRaw($tmp)
-    }
-}
-
 public func __joss_backend_mailbox_run(): int {
     int $mode = JossBackendMailbox::$mode
     int $outPtr = JossBackendMailbox::$outPtr
@@ -75,7 +42,7 @@ public func __joss_backend_mailbox_run(): int {
 
     int $reqPtr = JossBackendMailbox::$reqPtr
     int $reqLen = JossBackendMailbox::$reqLen
-    // One arena owns the IR, instruction graph and transient buffers.
+    // One arena owns the IR, instruction graph and dense byte stores.
     // Only host output or an independent raw mapping survives this call.
     int $scope = joss_owned_scope_begin()
     guard ($scope != 0) : {
@@ -85,7 +52,7 @@ public func __joss_backend_mailbox_run(): int {
     defer {
         joss_owned_scope_destroy($scope)
     }
-    array<int> $resp = []
+    NativeByteStore $resp = new NativeByteStore()
     int $rc = 0
     try {
         guard ($reqPtr != 0 && $reqLen > 0) : {
@@ -98,10 +65,12 @@ public func __joss_backend_mailbox_run(): int {
         $rc = 1
     }
 
-    int $respLen = count($resp)
+    int $respLen = $resp->len()
     JossBackendMailbox::$outLen = $respLen
     ($respLen <= $outCap) ? {
-        __joss_bridge_write_raw_bytes($outPtr, $resp)
+        ($respLen > 0) ? {
+            JossOS::copyRaw($outPtr, $resp->rawPtr(), $respLen)
+        }
         return $rc
     }
 
@@ -110,16 +79,179 @@ public func __joss_backend_mailbox_run(): int {
     guard ($hold != 0) : {
         return 2
     }
-    __joss_bridge_write_raw_bytes($hold, $resp)
+    JossOS::copyRaw($hold, $resp->rawPtr(), $respLen)
     JossBackendMailbox::$heldPtr = $hold
     JossBackendMailbox::$heldLen = $respLen
     return 3
 }
 
+public class NativeByteStore {
+    private int $data = 0
+    private int $size = 0
+    private int $cap = 0
+
+    public func len(): int {
+        return $this->size
+    }
+
+    public func rawPtr(): int {
+        return $this->data
+    }
+
+    public func ensure(int $extra): void {
+        guard ($extra >= 0 && $extra <= 2147483647 - $this->size) : {
+            throw "JOSS-MACH-BUF-003: buffer overflow"
+        }
+        int $need = $this->size + $extra
+        ($need <= $this->cap) ? {
+            return
+        }
+        int $nextCap = ($this->cap > 0) ? $this->cap : 64
+        while ($nextCap < $need) {
+            ($nextCap > 1073741823) ? {
+                $nextCap = $need
+            } : {
+                $nextCap = $nextCap * 2
+            }
+        }
+        int $nextData = __joss_alloc_leaf_bytes($nextCap)
+        guard ($nextData != 0) : {
+            throw "JOSS-MACH-BUF-004: sin memoria para NativeByteStore"
+        }
+        ($this->data != 0 && $this->size > 0) ? {
+            JossOS::copyRaw($nextData, $this->data, $this->size)
+        }
+        $this->data = $nextData
+        $this->cap = $nextCap
+    }
+
+    public func get(int $index): int {
+        guard ($index >= 0 && $index < $this->size) : {
+            throw "JOSS-MACH-BUF-006: byte index out of bounds"
+        }
+        return joss_raw_byte($this->data + $index)
+    }
+
+    public func set(int $index, int $value): void {
+        guard ($index >= 0 && $index < $this->size) : {
+            throw "JOSS-MACH-BUF-007: byte index out of bounds"
+        }
+        int $addr = $this->data + $index
+        int $shift = __joss_bit_and($addr, 7)
+        int $aligned = $addr - $shift
+        int $bits = $shift * 8
+        int $mask = 255 << $bits
+        int $old = __joss_mem_read_word($aligned)
+        int $byte = __joss_bit_and($value, 255)
+        __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($old, - 1 - $mask), $byte << $bits))
+    }
+
+    public func push(int $value): void {
+        $this->ensure(1)
+        int $pos = $this->size
+        int $addr = $this->data + $pos
+        int $shift = __joss_bit_and($addr, 7)
+        int $aligned = $addr - $shift
+        int $bits = $shift * 8
+        int $mask = 255 << $bits
+        int $old = __joss_mem_read_word($aligned)
+        int $byte = __joss_bit_and($value, 255)
+        __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($old, - 1 - $mask), $byte << $bits))
+        $this->size = $pos + 1
+    }
+
+    public func writeWord(int $word, int $count): void {
+        guard ($count >= 0 && $count <= 8) : {
+            throw "JOSS-MACH-BUF-005: invalid word size"
+        }
+        ($count == 0) ? {
+            return
+        }
+        $this->ensure($count)
+        int $pos = $this->size
+        int $addr = $this->data + $pos
+        int $shift = __joss_bit_and($addr, 7)
+        int $aligned = $addr - $shift
+        int $bits = $shift * 8
+        int $avail = 8 - $shift
+        ($count <= $avail) ? {
+            int $valMask = ($count == 8) ? - 1 : ((1 << ($count * 8)) - 1)
+            int $mask = ($count == 8) ? - 1 : ($valMask << $bits)
+            int $old = __joss_mem_read_word($aligned)
+            int $val = __joss_bit_and($word, $valMask)
+            __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($old, - 1 - $mask), $val << $bits))
+        } : {
+            int $loBits = $avail * 8
+            int $loMask = - 1 << $bits
+            int $oldLo = __joss_mem_read_word($aligned)
+            __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($oldLo, - 1 - $loMask), $word << $bits))
+            int $rem = $count - $avail
+            int $hiMask = (1 << ($rem * 8)) - 1
+            int $oldHi = __joss_mem_read_word($aligned + 8)
+            __joss_mem_write_word($aligned + 8, __joss_bit_or(__joss_bit_and($oldHi, - 1 - $hiMask), __joss_bit_and($word >> $loBits, $hiMask)))
+        }
+        $this->size = $pos + $count
+    }
+
+    public func appendArray(array<int> $items): void {
+        int $n = count($items)
+        ($n == 0) ? {
+            return
+        }
+        $this->ensure($n)
+        foreach ($items as $b) {
+            $this->push($b)
+        }
+    }
+
+    public func appendStore(NativeByteStore $other): void {
+        int $n = $other->len()
+        ($n == 0) ? {
+            return
+        }
+        $this->ensure($n)
+        JossOS::copyRaw($this->data + $this->size, $other->rawPtr(), $n)
+        $this->size = $this->size + $n
+    }
+
+    public func appendViewPrefix(NativeWireBuffer $view, int $limit): void {
+        ($limit <= 0) ? {
+            return
+        }
+        $this->ensure($limit)
+        $view->copyPrefixTo($this->data + $this->size, $limit)
+        $this->size = $this->size + $limit
+    }
+
+    public func padZero(int $count): void {
+        ($count <= 0) ? {
+            return
+        }
+        $this->ensure($count)
+        JossOS::zeroRaw($this->data + $this->size, $count)
+        $this->size = $this->size + $count
+    }
+
+    public func sliceArray(int $start, int $end): array<int> {
+        guard ($start >= 0 && $end >= $start && $end <= $this->size) : {
+            throw "JOSS-MACH-BUF-008: slice out of bounds"
+        }
+        array<int> $out = []
+        int $i = $start
+        while ($i < $end) {
+            $out [] = joss_raw_byte($this->data + $i)
+            $i++
+        }
+        return $out
+    }
+}
+
 public class NativeWireBuffer {
+    private string $raw = ""
     private JossByteView $view
 
     Init(string $bytes, int $size) {
+        $this->raw = $bytes
         $this->view = new JossByteView($bytes, 0, $size)
     }
 
@@ -137,5 +269,14 @@ public class NativeWireBuffer {
 
     public func snapshot(int $start, int $size): string {
         return $this->view->snapshot($start, $size)
+    }
+
+    public func copyPrefixTo(int $dstPtr, int $limit): void {
+        guard ($limit >= 0 && $limit <= $this->view->len()) : {
+            throw "JOSS-INDEX-001: wire copy out of bounds"
+        }
+        ($limit > 0) ? {
+            JossOS::copyRaw($dstPtr, __joss_view_base($this->raw), $limit)
+        }
     }
 }

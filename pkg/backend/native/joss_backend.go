@@ -25,6 +25,7 @@ type JossNativeBackend struct {
 	target         Target
 	guiMode        bool
 	seedTables     map[string][]map[string]string
+	profiler       *ir.CompilerProfiler
 }
 
 // NewJossNativeBackend creates a declarative Joss backend emitter for the requested target.
@@ -39,6 +40,11 @@ func (b *JossNativeBackend) NeedsHostBridge() bool { return false }
 
 func (b *JossNativeBackend) SetSeedTables(tables map[string][]map[string]string) {
 	b.seedTables = tables
+}
+
+// SetCompilerProfiler enables opt-in stage timing for backend operations.
+func (b *JossNativeBackend) SetCompilerProfiler(p *ir.CompilerProfiler) {
+	b.profiler = p
 }
 
 type jossHostSeedRuntime struct {
@@ -116,6 +122,30 @@ func publishJossImage(img *JossBackendImageResult) (published *jossJITImage, err
 	return block, nil
 }
 
+const (
+	minSeedOutBufCap      = 4 << 20
+	maxInitSeedOutBufCap  = 32 << 20
+	maxRetainedOutBufCap  = 64 << 20
+	seedOutBufGrowQuantum = 4 << 20
+)
+
+func initialSeedOutBufCap(reqLen int) int {
+	want := minSeedOutBufCap
+	if reqLen > 0 && reqLen < maxInitSeedOutBufCap/3 {
+		est := reqLen * 3
+		if est > want {
+			want = est
+		}
+	} else if reqLen >= maxInitSeedOutBufCap/3 {
+		want = maxInitSeedOutBufCap
+	}
+	want = (want + seedOutBufGrowQuantum - 1) &^ (seedOutBufGrowQuantum - 1)
+	if want > maxInitSeedOutBufCap {
+		return maxInitSeedOutBufCap
+	}
+	return want
+}
+
 func newHostSeedRuntime(art *leaf.BackendSeedArtifact) (*jossHostSeedRuntime, error) {
 	if art == nil || !art.NativeJBC1 || art.OS != runtime.GOOS || art.Arch != runtime.GOARCH || len(art.JBC1Relocs) != 0 {
 		return nil, fmt.Errorf("JOSS-BACKEND-INIT-001: incompatible host seed")
@@ -140,7 +170,7 @@ func newHostSeedRuntime(art *leaf.BackendSeedArtifact) (*jossHostSeedRuntime, er
 	if err != nil {
 		return nil, err
 	}
-	return &jossHostSeedRuntime{block: block, art: art, outBuf: make([]byte, 4<<20)}, nil
+	return &jossHostSeedRuntime{block: block, art: art}, nil
 }
 
 func loadOrInitHostSeedRuntime() (*jossHostSeedRuntime, error) {
@@ -215,6 +245,9 @@ func (rt *jossHostSeedRuntime) compile(req []byte) (resp []byte, err error) {
 			}
 		}
 	}()
+	if wantCap := initialSeedOutBufCap(len(req)); len(rt.outBuf) < wantCap {
+		rt.outBuf = make([]byte, wantCap)
+	}
 	pinner.Pin(&req[0])
 	pinner.Pin(&rt.outBuf[0])
 
@@ -275,7 +308,11 @@ func (rt *jossHostSeedRuntime) compile(req []byte) (resp []byte, err error) {
 	if outLen == 0 || outLen > uint64(len(rt.outBuf)) {
 		return nil, fmt.Errorf("JOSS-BACKEND-EXEC-006: mailbox outLen %d exceeds buffer %d", outLen, len(rt.outBuf))
 	}
-	return append([]byte(nil), rt.outBuf[:outLen]...), nil
+	out := append([]byte(nil), rt.outBuf[:outLen]...)
+	if len(rt.outBuf) > maxRetainedOutBufCap {
+		rt.outBuf = make([]byte, maxRetainedOutBufCap)
+	}
+	return out, nil
 }
 
 func (b *JossNativeBackend) compileViaWire(prog *ir.Program, sinkMode string) (*JossBackendImageResult, error) {
@@ -288,21 +325,42 @@ func (b *JossNativeBackend) compileViaWire(prog *ir.Program, sinkMode string) (*
 		}
 		prog.Verified = true
 	}
+	encTok := b.profiler.Start("wire_encode")
 	req, err := EncodeJossBackendRequest(prog, b.target, sinkMode, b.guiMode)
+	encTok.Stop(int64(len(req)), "bytes")
 	if err != nil {
 		return nil, err
 	}
+	seedTok := b.profiler.Start("seed_exec")
 	rawResp, err := b.CompileWireRaw(req)
+	seedTok.Stop(int64(len(rawResp)), "bytes")
 	if err != nil {
 		return nil, err
 	}
-	return DecodeJossBackendResponse(rawResp)
+	decTok := b.profiler.Start("wire_decode")
+	img, err := DecodeJossBackendResponse(rawResp)
+	var outBytes int64
+	if img != nil {
+		if len(img.ExecutableBytes) > 0 {
+			outBytes = int64(len(img.ExecutableBytes))
+		} else {
+			outBytes = int64(len(img.Text))
+		}
+	}
+	decTok.Stop(outBytes, "bytes")
+	return img, err
 }
 
 // CompileJITWireImage compiles verified IR via the Joss wire contract in JIT mode and returns
 // the decoded section image before host memory allocation (used by backend verification tests).
 func (b *JossNativeBackend) CompileJITWireImage(prog *ir.Program) (*JossBackendImageResult, error) {
+	linkTok := b.profiler.Start("link_libs")
 	linked, err := linkImageLibraries(prog, b.target, b.seedTables)
+	var linkedCount int64
+	if linked != nil {
+		linkedCount = int64(len(linked.Functions))
+	}
+	linkTok.Stop(linkedCount, "funcs")
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +372,13 @@ func (b *JossNativeBackend) Compile(prog *ir.Program) ([]byte, string, error) {
 	if !SupportsNativeTarget(b.target) {
 		return nil, "", fmt.Errorf("ERROR: native target not available (%s/%s)", b.target.OS, b.target.Arch)
 	}
+	linkTok := b.profiler.Start("link_libs")
 	linked, err := linkImageLibraries(prog, b.target, b.seedTables)
+	var linkedCount int64
+	if linked != nil {
+		linkedCount = int64(len(linked.Functions))
+	}
+	linkTok.Stop(linkedCount, "funcs")
 	if err != nil {
 		return nil, "", err
 	}
@@ -365,7 +429,13 @@ func (b *JossNativeBackend) CompileInMemory(prog *ir.Program) (InMemoryExecutabl
 	if b.target != host {
 		return nil, fmt.Errorf("in-memory JIT requires host target %s (requested %s)", host, b.target)
 	}
+	linkTok := b.profiler.Start("link_libs")
 	linked, err := linkImageLibraries(prog, b.target, b.seedTables)
+	var linkedCount int64
+	if linked != nil {
+		linkedCount = int64(len(linked.Functions))
+	}
+	linkTok.Stop(linkedCount, "funcs")
 	if err != nil {
 		return nil, err
 	}

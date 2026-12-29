@@ -133,9 +133,14 @@ public func main(): int {
 	if prepared.HasErrors() {
 		t.Fatalf("analysis errors: %v", prepared.Diagnostics)
 	}
-	prog, err := ir.LowerAndVerify(prepared, "map_int_unbox", nil)
-	if err != nil {
+	if _, err := ir.LowerAndVerify(prepared, "map_int_unbox_opt", nil); err != nil {
 		t.Fatalf("LowerAndVerify failed: %v", err)
+	}
+	lowerer := ir.NewLowerer(prepared, nil)
+	lowerer.OptLevel = 0
+	prog, err := lowerer.LowerProgram("map_int_unbox")
+	if err != nil {
+		t.Fatalf("LowerProgram (unopt) failed: %v", err)
 	}
 	fn := prog.Functions["exercise"]
 	if fn == nil {

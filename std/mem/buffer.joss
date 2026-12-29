@@ -78,31 +78,66 @@ public class JossBuffer {
     }
 
     private func storeByte(int $index, int $value): void {
-        // Copy the low byte through the header's private scratch word.
-        // This keeps the store bounded even at the last byte of a page.
-        int $slot = $this->handle + 24
-        __joss_mem_write_word($slot, $value)
-        JossOS::copyRaw(__joss_mem_read_word($this->handle) + $index, $slot, 1)
+        // Aligned 8-byte read-modify-write stays within the same mapped page
+        // and avoids a 1-byte JossOS::copyRaw call per byte.
+        int $addr = __joss_mem_read_word($this->handle) + $index
+        int $shift = __joss_bit_and($addr, 7)
+        int $aligned = $addr - $shift
+        int $bits = $shift * 8
+        int $mask = 255 << $bits
+        int $word = __joss_mem_read_word($aligned)
+        int $byte = __joss_bit_and($value, 255)
+        __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($word, - 1 - $mask), $byte << $bits))
     }
 
     public func appendByte(int $value): void {
-        guard ($this->ensure(1)) : {
+        int $h = $this->handle
+        guard ($h != 0) : {
             throw "JOSS-MEM-007: unable to append byte"
         }
-        int $length = $this->len()
-        $this->storeByte($length, $value)
-        __joss_mem_write_word($this->handle + 8, $length + 1)
+        int $length = __joss_mem_read_word($h + 8)
+        int $cap = __joss_mem_read_word($h + 16)
+        guard ($length >= 0 && $length <= 9223372036854775790) : {
+            throw "JOSS-MEM-007: unable to append byte"
+        }
+        ($length >= $cap) ? {
+            guard (__joss_buffer_grow($h, $length + 1) == 1) : {
+                throw "JOSS-MEM-007: unable to append byte"
+            }
+        }
+        int $addr = __joss_mem_read_word($h) + $length
+        int $shift = __joss_bit_and($addr, 7)
+        int $aligned = $addr - $shift
+        int $bits = $shift * 8
+        int $mask = 255 << $bits
+        int $word = __joss_mem_read_word($aligned)
+        int $byte = __joss_bit_and($value, 255)
+        __joss_mem_write_word($aligned, __joss_bit_or(__joss_bit_and($word, - 1 - $mask), $byte << $bits))
+        __joss_mem_write_word($h + 8, $length + 1)
     }
 
     public func appendString(string $value): void {
-        int $extra = __joss_view_size($value)
-        guard ($this->ensure($extra)) : {
+        int $h = $this->handle
+        guard ($h != 0) : {
             throw "JOSS-MEM-007: unable to append string"
         }
-        int $length = $this->len()
-        int $data = __joss_mem_read_word($this->handle)
+        int $extra = __joss_view_size($value)
+        ($extra == 0) ? {
+            return
+        }
+        int $length = __joss_mem_read_word($h + 8)
+        int $cap = __joss_mem_read_word($h + 16)
+        guard ($length >= 0 && $extra > 0 && $extra <= 9223372036854775791 - $length) : {
+            throw "JOSS-MEM-007: unable to append string"
+        }
+        ($extra > $cap - $length) ? {
+            guard (__joss_buffer_grow($h, $length + $extra) == 1) : {
+                throw "JOSS-MEM-007: unable to append string"
+            }
+        }
+        int $data = __joss_mem_read_word($h)
         JossOS::copyRaw($data + $length, __joss_view_base($value), $extra)
-        __joss_mem_write_word($this->handle + 8, $length + $extra)
+        __joss_mem_write_word($h + 8, $length + $extra)
     }
 
     public func appendSlice(string $value, int $offset, int $extra): void {
@@ -113,13 +148,23 @@ public class JossBuffer {
         ($extra == 0) ? {
             return
         }
-        guard ($this->ensure($extra)) : {
+        int $h = $this->handle
+        guard ($h != 0) : {
             throw "JOSS-MEM-007: unable to append byte slice"
         }
-        int $length = $this->len()
-        int $data = __joss_mem_read_word($this->handle)
+        int $length = __joss_mem_read_word($h + 8)
+        int $cap = __joss_mem_read_word($h + 16)
+        guard ($length >= 0 && $extra <= 9223372036854775791 - $length) : {
+            throw "JOSS-MEM-007: unable to append byte slice"
+        }
+        ($extra > $cap - $length) ? {
+            guard (__joss_buffer_grow($h, $length + $extra) == 1) : {
+                throw "JOSS-MEM-007: unable to append byte slice"
+            }
+        }
+        int $data = __joss_mem_read_word($h)
         JossOS::copyRaw($data + $length, __joss_view_base($value) + $offset, $extra)
-        __joss_mem_write_word($this->handle + 8, $length + $extra)
+        __joss_mem_write_word($h + 8, $length + $extra)
     }
 
     public func append(string $value): void {

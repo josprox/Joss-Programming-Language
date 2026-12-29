@@ -2,3 +2,11 @@
 public func __joss_cpu_usage(int $usage): int {
     return __joss_syscall(98, 0, $usage)
 }
+
+// clock_gettime(clockId, timespec) -> nanoseconds, or -1 on error.
+public func __joss_clock_read_ns(int $clockId, int $buf): int {
+    guard (__joss_syscall(228, $clockId, $buf) == 0) : {
+        return - 1
+    }
+    return __joss_mem_read_word($buf) * 1000000000 + __joss_mem_read_word($buf + 8)
+}

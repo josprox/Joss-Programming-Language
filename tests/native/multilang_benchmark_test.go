@@ -78,7 +78,7 @@ print(fib(35));
 		{lang: "Joss Native (BackendAuto)", dur: jossNativeDur, size: jossNativeInfo.Size(), status: "OK"},
 	}
 
-	// 2. C (clang -O2) — fib(35)
+	// 2. C (clang -O2, fallback gcc -O2) — fib(35)
 	cFile := filepath.Join(tmpDir, "fib35.c")
 	cBin := filepath.Join(tmpDir, "c_fib35")
 	if runtime.GOOS == "windows" {
@@ -88,13 +88,21 @@ print(fib(35));
 long long fib(long long n){ if(n<=1) return n; return fib(n-1)+fib(n-2); }
 int main(void){ printf("%lld\n", fib(35)); return 0; }
 `), 0644)
-	if err := exec.Command("clang", "-O2", cFile, "-o", cBin).Run(); err == nil {
-		cInfo, _ := os.Stat(cBin)
-		t0 = time.Now()
-		cOut, cErr := exec.Command(cBin).CombinedOutput()
-		cDur := time.Since(t0)
-		if cErr == nil && strings.TrimSpace(string(cOut)) == "9227465" {
-			rows = append(rows, benchRow{lang: "C (clang -O2)", dur: cDur, size: cInfo.Size(), status: "OK"})
+	cName, cPath := "", ""
+	if path, err := exec.LookPath("clang"); err == nil {
+		cName, cPath = "clang", path
+	} else if path, err := exec.LookPath("gcc"); err == nil {
+		cName, cPath = "gcc", path
+	}
+	if cPath != "" {
+		if err := exec.Command(cPath, "-O2", cFile, "-o", cBin).Run(); err == nil {
+			cInfo, _ := os.Stat(cBin)
+			t0 = time.Now()
+			cOut, cErr := exec.Command(cBin).CombinedOutput()
+			cDur := time.Since(t0)
+			if cErr == nil && strings.TrimSpace(string(cOut)) == "9227465" {
+				rows = append(rows, benchRow{lang: fmt.Sprintf("C (%s -O2)", cName), dur: cDur, size: cInfo.Size(), status: "OK"})
+			}
 		}
 	}
 

@@ -1,11 +1,11 @@
 extern "C" library "" {
-private func __joss_active_arena(): int
+public func __joss_active_arena(): int
 public func __joss_gc_alloc(int $size): int
 }
 
 // Platform reads may still be writing while a collector scans other roots.
 // Only GC payloads have a flags word. Arena storage must never touch it.
-private func __joss_managed_leaf_bytes(int $requested): int {
+public func __joss_managed_leaf_bytes(int $requested): int {
     guard ($requested > 0 && $requested <= 281474976710656) : {
         throw "JOSS-MEM-007: invalid byte allocation size"
     }

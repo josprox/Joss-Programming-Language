@@ -14,6 +14,7 @@ const (
 	OpAlloca Opcode = "alloca"
 	OpLoad   Opcode = "load"
 	OpStore  Opcode = "store"
+	OpPhi    Opcode = "phi"
 
 	// Aritmética
 	OpAdd Opcode = "add"
@@ -166,6 +167,42 @@ func (i *StoreInst) Opcode() Opcode     { return OpStore }
 func (i *StoreInst) Result() *TempValue { return nil }
 func (i *StoreInst) Operands() []Value  { return []Value{i.Val, i.Ptr} }
 func (i *StoreInst) String() string     { return fmt.Sprintf("store %s, %s", i.Val, i.Ptr) }
+
+// PhiIncoming represents a single predecessor edge entering a PhiInst.
+type PhiIncoming struct {
+	Block *BasicBlock
+	Val   Value
+}
+
+// PhiInst: %dst = phi [Block0: %v0, Block1: %v1, ...]
+type PhiInst struct {
+	Dest     *TempValue
+	Incoming []PhiIncoming
+}
+
+func (i *PhiInst) Opcode() Opcode     { return OpPhi }
+func (i *PhiInst) Result() *TempValue { return i.Dest }
+func (i *PhiInst) Operands() []Value {
+	if len(i.Incoming) == 0 {
+		return nil
+	}
+	ops := make([]Value, len(i.Incoming))
+	for idx, inc := range i.Incoming {
+		ops[idx] = inc.Val
+	}
+	return ops
+}
+func (i *PhiInst) String() string {
+	parts := make([]string, len(i.Incoming))
+	for idx, inc := range i.Incoming {
+		label := "<nil>"
+		if inc.Block != nil {
+			label = inc.Block.Label
+		}
+		parts[idx] = fmt.Sprintf("%s: %s", label, inc.Val)
+	}
+	return fmt.Sprintf("%s = phi [%s]", i.Dest, strings.Join(parts, ", "))
+}
 
 // BinaryInst: %dst = op %left, %right
 type BinaryInst struct {

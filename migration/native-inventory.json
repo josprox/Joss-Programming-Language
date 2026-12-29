@@ -43,6 +43,7 @@
       "std/auth/crypto_host.joss:joss_csprng_bytes": 1,
       "std/date/posix_clock.joss:clock_gettime": 1,
       "std/date/posix_clock.joss:localtime_r": 1,
+      "std/date/posix_clock.joss:time": 1,
       "std/date/task_timer.joss:__joss_timer_cancel": 1,
       "std/date/task_timer.joss:__joss_timer_enqueue": 1,
       "std/date/timer.joss:joss_timer_wait": 1,
@@ -176,6 +177,7 @@
       "std/sys/channel_pipe.darwin.joss:__joss_darwin_event_poll": 1,
       "std/sys/channel_pipe.darwin.joss:__joss_darwin_event_write": 1,
       "std/sys/cpu.windows.joss:GetProcessTimes": 1,
+      "std/sys/cpu.windows.joss:GetThreadTimes": 1,
       "std/sys/desktop.windows.joss:EnumWindows": 1,
       "std/sys/desktop.windows.joss:ExitProcess": 1,
       "std/sys/desktop.windows.joss:GetProcessId": 1,
@@ -428,19 +430,15 @@
       "std/mem/managed_heap.joss:__joss_managed_request_take": 1,
       "std/mem/managed_leaf.joss:__joss_bytes_new": 1,
       "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_delete": 1,
       "std/mem/managed_map.joss:__joss_managed_map_find": 1,
       "std/mem/managed_map.joss:__joss_managed_map_get": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_hash": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_find": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_insert_slot": 1,
       "std/mem/managed_map.joss:__joss_managed_map_hash_slot_of": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_key_at": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_len": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_length": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_new": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_reserve": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_read": 1,
       "std/mem/managed_map.joss:__joss_managed_map_set": 1,
-      "std/mem/managed_map.joss:__joss_managed_map_val_at": 1,
+      "std/mem/managed_map.joss:__joss_managed_map_write": 1,
       "std/mem/managed_object.joss:__joss_managed_object_exception": 1,
       "std/mem/managed_object.joss:__joss_managed_object_find": 1,
       "std/mem/managed_object.joss:__joss_managed_object_get": 1,
@@ -451,12 +449,12 @@
       "std/mem/managed_object.joss:__joss_managed_object_slot": 1,
       "std/mem/managed_object.joss:__joss_managed_object_throw": 1,
       "std/mem/managed_object.joss:__joss_managed_object_write": 1,
-      "std/mem/managed_string.joss:__joss_managed_string_binary_length": 1,
       "std/mem/managed_string.joss:__joss_managed_string_byte": 1,
+      "std/mem/managed_string.joss:__joss_managed_string_compare": 2,
       "std/mem/managed_string.joss:__joss_managed_string_concat": 1,
       "std/mem/managed_string.joss:__joss_managed_string_copy": 1,
-      "std/mem/managed_string.joss:__joss_managed_string_data": 1,
       "std/mem/managed_string.joss:__joss_managed_string_header": 1,
+      "std/mem/managed_string.joss:__joss_managed_string_length": 1,
       "std/mem/scheduler_events.joss:__joss_sched_event_pool": 1,
       "std/mem/scheduler_queue.joss:__joss_sched_queue_pop": 1,
       "std/mem/scheduler_queue.joss:__joss_sched_queue_push": 1,
@@ -525,7 +523,7 @@
       "std/sys/channel_events.windows.joss:__joss_channel_event_new": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_signal": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_wait": 1,
-      "std/sys/cpu.windows.joss:__joss_cpu_micros": 1,
+      "std/sys/cpu.windows.joss:__joss_win_clock_query": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_find_window": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_open": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_watch": 1,
@@ -1126,7 +1124,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/cpu.windows.joss:__joss_cpu_micros"
+        "std/sys/cpu.windows.joss:__joss_win_clock_query"
       ],
       "variants": [
         {
@@ -1155,6 +1153,25 @@
           "mode": "JIT+AOT",
           "labels": [
             "GetSystemTimeAsFileTime"
+          ],
+          "abi": "win64",
+          "library": "KERNEL32.dll"
+        }
+      ]
+    },
+    "extern:GetThreadTimes": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query"
+      ],
+      "variants": [
+        {
+          "source": "std/sys/cpu.windows.joss:GetThreadTimes",
+          "platform": "windows/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "GetThreadTimes"
           ],
           "abi": "win64",
           "library": "KERNEL32.dll"
@@ -1341,6 +1358,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query",
         "std/sys/gc_probe.windows.joss:__joss_gc_measure"
       ],
       "variants": [
@@ -1360,6 +1378,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query",
         "std/sys/gc_probe.windows.joss:__joss_gc_measure"
       ],
       "variants": [
@@ -1754,6 +1773,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/mem/managed_array.joss:__joss_managed_array_new",
+        "std/mem/managed_array.joss:__joss_managed_array_reserve",
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
       ],
       "variants": [
@@ -1772,6 +1793,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/compiler/native/host/bridge.joss:NativeByteStore_ensure",
         "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_object.joss:__joss_socket_bind_address",
@@ -5279,7 +5301,9 @@
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
         "std/mem/diagnostics.joss:__joss_memory_collect_if_due",
         "std/mem/diagnostics.joss:__joss_memory_loop_poll",
-        "std/mem/diagnostics.joss:__joss_memory_watchdog_tick"
+        "std/mem/diagnostics.joss:__joss_memory_watchdog_tick",
+        "std/system/profiler.joss:JossProfiler_enter",
+        "std/system/profiler.joss:JossProfiler_exit"
       ],
       "variants": [
         {
@@ -5716,6 +5740,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/compiler/native/host/bridge.joss:NativeByteStore_get",
+        "std/compiler/native/host/bridge.joss:NativeByteStore_sliceArray",
         "std/mem/buffer.joss:JossBuffer_get",
         "std/mem/byte_view.joss:__joss_mem_read_u32_le",
         "std/mem/byte_view.joss:__joss_view_byte",
@@ -5884,7 +5910,11 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/channel.joss:JossNativeChannel_receivePermit",
         "std/system/channel.joss:JossNativeChannel_sendPermit",
-        "std/system/cron_scheduler.joss:__joss_cron_run_scoped"
+        "std/system/cron_scheduler.joss:__joss_cron_run_scoped",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_recordRequest",
+        "std/system/profiler.joss:JossProfiler_registerSite"
       ],
       "variants": [
         {
@@ -5953,7 +5983,11 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/channel.joss:JossNativeChannel_receivePermit",
         "std/system/channel.joss:JossNativeChannel_sendPermit",
-        "std/system/cron_scheduler.joss:__joss_cron_run_scoped"
+        "std/system/cron_scheduler.joss:__joss_cron_run_scoped",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_recordRequest",
+        "std/system/profiler.joss:JossProfiler_registerSite"
       ],
       "variants": [
         {
@@ -6970,6 +7004,63 @@
         }
       ]
     },
+    "extern:time": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/auth/auth.joss:Auth_challengeToken",
+        "std/auth/auth.joss:Auth_create",
+        "std/auth/auth.joss:Auth_forgotPassword",
+        "std/auth/auth.joss:Auth_issueToken",
+        "std/auth/auth.joss:Auth_refresh",
+        "std/auth/crypto_host.joss:__joss_builtin_jwt_verify",
+        "std/auth/crypto_host.joss:__joss_builtin_totp_generate",
+        "std/auth/crypto_host.joss:__joss_builtin_totp_verify",
+        "std/auth/tls12_connection.joss:JossTLS12Connection_negotiate",
+        "std/auth/tls13_connection.joss:JossTLS13Connection_negotiate",
+        "std/auth/x509_store.joss:JossX509Store_findMatching",
+        "std/database/session_storage.joss:JossDatabaseSessions_initialize",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_currentTimestampUtc",
+        "std/date/datetime.joss:__joss_builtin_date",
+        "std/date/datetime.joss:__joss_builtin_gmdate",
+        "std/date/datetime.joss:__joss_host_DateTime_now",
+        "std/date/now.joss:now",
+        "std/date/posix_clock.joss:__joss_posix_time",
+        "std/http/csrf.joss:Csrf_token",
+        "std/http/ratelimit.joss:RateLimiter_check",
+        "std/http/ratelimit.joss:RateLimiter_hit",
+        "std/http/runtime_helpers.joss:JossHttpPeer_Init",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_loadMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:__joss_http_parse_multipart",
+        "std/http/runtime_helpers.joss:__joss_http_serve_concurrent",
+        "std/http/runtime_helpers.joss:__joss_rate_limit_check",
+        "std/http/runtime_helpers.joss:__joss_session_load",
+        "std/http/runtime_helpers.joss:__joss_session_save",
+        "std/http/server.joss:HttpServer_prepareResponse",
+        "std/http/session.joss:Session_startHttp",
+        "std/strings/strings.joss:str_random",
+        "std/system/cache.joss:JossCache_get",
+        "std/system/cache.joss:JossCache_has",
+        "std/system/cache.joss:JossCache_put",
+        "std/system/cpu.joss:CPUWatch_accepted",
+        "std/system/cpu.joss:CPUWatch_begin",
+        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts"
+      ],
+      "variants": [
+        {
+          "source": "std/date/posix_clock.joss:time",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "time"
+          ],
+          "abi": "C",
+          "library": "c"
+        }
+      ]
+    },
     "extern:write": {
       "family": "extern",
       "status": "pending",
@@ -7455,7 +7546,6 @@
         "ir:Lowerer.lowerModelInstanceCall",
         "ir:Lowerer.lowerModelStaticCall",
         "ir:Lowerer.lowerStatement",
-        "ir:Lowerer.lowerStaticPropertyInitializer",
         "ir:Lowerer.lowerYield"
       ],
       "variants": [
@@ -8053,9 +8143,6 @@
           "source": "pkg/ir/lower.go:Lowerer.lowerStaticPropertyInitializer",
           "platform": "any/any",
           "mode": "JIT+AOT",
-          "calls": [
-            "ir:Lowerer.lowerExpression"
-          ],
           "labels": [
             "__joss_init_static_globals"
           ],
@@ -8278,6 +8365,25 @@
         }
       ]
     },
+    "ir:cloneFunctionTemplate": {
+      "family": "ir",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/runtime_group.go:cloneFunctionTemplate",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "dynamic": [
+            "CallBuiltinInst.BuiltinID(i.BuiltinID)",
+            "CallHostServiceInst.MethodName(i.MethodName)",
+            "CallIndirectInst.CalleeVal(remap(i.CalleeVal))",
+            "CallInst.Callee(i.Callee)",
+            "CallRuntimeInst.Func(i.Func)",
+            "ExternCallInst.Symbol(i.Symbol)"
+          ]
+        }
+      ]
+    },
     "ir:cloneInstructionWithRemap": {
       "family": "values",
       "status": "pending",
@@ -8295,6 +8401,35 @@
         }
       ]
     },
+    "ir:emitFastIntArrayGet": {
+      "family": "values",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/managed_array.go:emitFastIntArrayGet",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "joss_arr_read_int"
+          ]
+        }
+      ]
+    },
+    "ir:emitFastIntArraySet": {
+      "family": "values",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/managed_array.go:emitFastIntArraySet",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "__joss_memory_loop_poll",
+            "joss_arr_write_int"
+          ]
+        }
+      ]
+    },
     "ir:hostServiceOwnerCall": {
       "family": "ir",
       "status": "pending",
@@ -8308,6 +8443,20 @@
           "mode": "JIT+AOT",
           "dynamic": [
             "CallInst.Callee(owner.Name)"
+          ]
+        }
+      ]
+    },
+    "ir:profCall": {
+      "family": "ir",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/profiler.go:profCall",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "dynamic": [
+            "CallInst.Callee(callee)"
           ]
         }
       ]
@@ -8852,7 +9001,7 @@
         }
       ]
     },
-    "joss:buildNativeProgram": {
+    "joss:buildNativeProgramWithOptions": {
       "family": "driver",
       "status": "pending",
       "callers": [
@@ -8860,9 +9009,9 @@
       ],
       "variants": [
         {
-          "source": "cmd/joss/main.go:buildNativeProgram",
+          "source": "cmd/joss/main.go:buildNativeProgramWithOptions",
           "platform": "any/any",
-          "mode": "AOT",
+          "mode": "JIT+AOT",
           "calls": [
             "native:BuildProgram",
             "native:HostTarget",
@@ -8908,16 +9057,16 @@
         }
       ]
     },
-    "joss:executeScript": {
+    "joss:executeScriptWithProfile": {
       "family": "driver",
       "status": "pending",
       "variants": [
         {
-          "source": "cmd/joss/main.go:executeScript",
+          "source": "cmd/joss/main.go:executeScriptWithProfile",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "joss:executeViaNativeLLVMJIT",
+            "joss:executeViaNativeLLVMJITWithProfiler",
             "native:HostTarget",
             "native:SelectCodeEmitter"
           ],
@@ -8927,15 +9076,15 @@
         }
       ]
     },
-    "joss:executeViaNativeLLVMJIT": {
+    "joss:executeViaNativeLLVMJITWithProfiler": {
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:executeScript"
+        "joss:executeScriptWithProfile"
       ],
       "variants": [
         {
-          "source": "cmd/joss/jit_llvm.go:executeViaNativeLLVMJIT",
+          "source": "cmd/joss/jit_llvm.go:executeViaNativeLLVMJITWithProfiler",
           "platform": "any/any",
           "mode": "JIT",
           "calls": [
@@ -8955,7 +9104,7 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "joss:buildNativeProgram",
+            "joss:buildNativeProgramWithOptions",
             "joss:parseBuildBackend",
             "native:ParseTarget"
           ]
@@ -8997,10 +9146,10 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "tester:Runner.runTestFile"
       ],
       "variants": [
@@ -9209,11 +9358,11 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeScript",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeScriptWithProfile",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "joss:handleTargetsCommand",
         "native:JossNativeBackend.CompileInMemory",
         "native:LookupTargetCapabilities",
@@ -9309,6 +9458,17 @@
       "variants": [
         {
           "source": "pkg/backend/native/joss_backend.go:JossNativeBackend.NeedsHostBridge",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:JossNativeBackend.SetCompilerProfiler": {
+      "family": "system",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_backend.go:JossNativeBackend.SetCompilerProfiler",
           "platform": "any/any",
           "mode": "JIT+AOT"
         }
@@ -9417,7 +9577,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:handleBuildCommand",
         "joss:handleTargetsCommand"
       ],
@@ -9459,7 +9619,7 @@
       "status": "pending",
       "callers": [
         "joss:executeInlineNativePlan",
-        "joss:executeScript",
+        "joss:executeScriptWithProfile",
         "native:emitterForBuild"
       ],
       "variants": [
@@ -9631,10 +9791,10 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "native:ValidateAOTCapabilities"
       ],
       "variants": [
@@ -9647,6 +9807,69 @@
             "native:linkImageLibraries",
             "native:validateSharedBackendCapabilitiesForBackend"
           ]
+        }
+      ]
+    },
+    "native:appendWireOperand": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireOperand",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:appendWireString",
+            "native:appendWireU32",
+            "native:appendWireU64"
+          ]
+        }
+      ]
+    },
+    "native:appendWireString": {
+      "family": "values",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand",
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireString",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:appendWireU32": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand",
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireU32",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:appendWireU64": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireU64",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -9702,6 +9925,17 @@
           "calls": [
             "native:fieldEncoding"
           ]
+        }
+      ]
+    },
+    "native:callIndex.usesAny": {
+      "family": "instructions",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/backend/native/link_libraries.go:callIndex.usesAny",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -9771,6 +10005,20 @@
         }
       ]
     },
+    "native:computeMayThrowFuncs": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:computeMayThrowFuncs",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:countTempOperands": {
       "family": "instructions",
       "status": "pending",
@@ -9786,7 +10034,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -9838,29 +10086,14 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
+            "native:appendWireOperand",
+            "native:appendWireString",
+            "native:appendWireU32",
             "native:attachManagedRuntimeForWire",
-            "native:encodeWireOperand",
-            "native:flattenBlocksForWire",
-            "native:functionsHaveThrow",
+            "native:computeMayThrowFuncs",
+            "native:flattenBlocksForWireWithMode",
             "native:programUsesAny",
-            "native:writeWireString"
-          ]
-        }
-      ]
-    },
-    "native:encodeWireOperand": {
-      "family": "instructions",
-      "status": "pending",
-      "callers": [
-        "native:encodeJossBackendRequest"
-      ],
-      "variants": [
-        {
-          "source": "pkg/backend/native/joss_wire.go:encodeWireOperand",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:writeWireString"
+            "native:wireInstNeedsCheckExc"
           ]
         }
       ]
@@ -9880,21 +10113,21 @@
         }
       ]
     },
-    "native:flattenBlocksForWire": {
+    "native:flattenBlocksForWireWithMode": {
       "family": "instructions",
       "status": "pending",
       "callers": [
         "native:encodeJossBackendRequest",
-        "native:flattenBlocksForWire"
+        "native:flattenBlocksForWireWithMode"
       ],
       "variants": [
         {
-          "source": "pkg/backend/native/joss_wire.go:flattenBlocksForWire",
+          "source": "pkg/backend/native/joss_wire.go:flattenBlocksForWireWithMode",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:flattenBlocksForWire",
-            "native:lowerOneWireInst"
+            "native:flattenBlocksForWireWithMode",
+            "native:lowerOneWireInstWithMode"
           ]
         }
       ]
@@ -9903,8 +10136,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:attachManagedRuntimeForWire",
-        "native:encodeJossBackendRequest"
+        "native:attachManagedRuntimeForWire"
       ],
       "variants": [
         {
@@ -9963,7 +10195,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -9987,6 +10219,20 @@
           "calls": [
             "native:visitImageCalls"
           ]
+        }
+      ]
+    },
+    "native:initialSeedOutBufCap": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:jossHostSeedRuntime.compile"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_backend.go:initialSeedOutBufCap",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10077,6 +10323,9 @@
           "source": "pkg/backend/native/joss_backend.go:jossHostSeedRuntime.compile",
           "platform": "any/any",
           "mode": "JIT+AOT",
+          "calls": [
+            "native:initialSeedOutBufCap"
+          ],
           "dynamic": [
             "[]byte",
             "func() {\n\tfor _, off := range []int{rt.art.ReqPtrOff, rt.art.ReqLenOff, rt.art.OutPtrOff, rt.art.OutCapOff, rt.art.OutLenOff, rt.art.ModeOff} {\n\t\tif clearErr := writeMailbox(off, 0); clearErr != nil \u0026\u0026 err == nil {\n\t\t\terr = clearErr\n\t\t}\n\t}\n}"
@@ -10088,7 +10337,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -10175,7 +10424,6 @@
           "calls": [
             "native:indexImageCalls",
             "native:numericTextUses",
-            "native:programUsesAny",
             "native:usesDarwinFileAIO",
             "native:usesFileTransferOwner",
             "native:usesFutureCompletion",
@@ -10227,20 +10475,35 @@
     "native:lowerOneWireInst": {
       "family": "instructions",
       "status": "pending",
-      "callers": [
-        "native:flattenBlocksForWire",
-        "native:lowerOneWireInst"
-      ],
       "variants": [
         {
           "source": "pkg/backend/native/joss_wire.go:lowerOneWireInst",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
+            "native:lowerOneWireInstWithMode"
+          ]
+        }
+      ]
+    },
+    "native:lowerOneWireInstWithMode": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:flattenBlocksForWireWithMode",
+        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:lowerOneWireInstWithMode",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
             "native:emitCollectionCalls",
             "native:hostServiceArguments",
             "native:jossHostServiceFunctionName",
-            "native:lowerOneWireInst",
+            "native:lowerOneWireInstWithMode",
             "native:selectField",
             "native:selectObjectAllocation",
             "native:selectWordInstruction",
@@ -10371,15 +10634,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "native:encodeJossBackendRequest",
-        "native:linkImageLibraries",
-        "native:usesCancellableTasks",
-        "native:usesDarwinFileAIO",
-        "native:usesDarwinProcessCancellation",
-        "native:usesFileTransferOwner",
-        "native:usesFutureCompletion",
-        "native:usesLinuxProcessCancellation",
-        "native:usesProcessEvents"
+        "native:encodeJossBackendRequest"
       ],
       "variants": [
         {
@@ -10453,7 +10708,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -10477,7 +10732,7 @@
       "family": "memory",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -10494,7 +10749,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -10568,10 +10823,7 @@
         {
           "source": "pkg/backend/native/link_libraries.go:usesCancellableTasks",
           "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:programUsesAny"
-          ]
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10588,7 +10840,6 @@
           "platform": "darwin/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinIOCancellation"
           ]
         }
@@ -10625,7 +10876,6 @@
           "platform": "darwin/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinIOCancellation"
           ]
         }
@@ -10643,7 +10893,6 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinFileAIO",
             "native:usesWindowsIOCancellation"
           ]
@@ -10660,10 +10909,7 @@
         {
           "source": "pkg/backend/native/link_libraries.go:usesFutureCompletion",
           "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:programUsesAny"
-          ]
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10736,7 +10982,6 @@
           "platform": "linux/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesLinuxIOCancellation"
           ]
         }
@@ -10754,7 +10999,6 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesLinkedProcessCancellation",
             "native:usesWindowsIOCancellation"
           ]
@@ -11010,11 +11254,25 @@
         }
       ]
     },
+    "native:wireInstNeedsCheckExc": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:wireInstNeedsCheckExc",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:wireStringComparison": {
       "family": "memory",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -11028,16 +11286,12 @@
         }
       ]
     },
-    "native:writeWireString": {
-      "family": "values",
+    "native:wireTypeCache.name": {
+      "family": "instructions",
       "status": "pending",
-      "callers": [
-        "native:encodeJossBackendRequest",
-        "native:encodeWireOperand"
-      ],
       "variants": [
         {
-          "source": "pkg/backend/native/joss_wire.go:writeWireString",
+          "source": "pkg/backend/native/joss_wire.go:wireTypeCache.name",
           "platform": "any/any",
           "mode": "JIT+AOT"
         }
@@ -12226,6 +12480,7 @@
       "family": "values",
       "status": "partial",
       "callers": [
+        "std/compiler/native/host/bridge.joss:NativeByteStore_ensure",
         "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
         "std/net/socket_object.joss:__joss_socket_bind_address",
@@ -12306,7 +12561,9 @@
             "__joss_arr_ensure_cap"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -12452,7 +12709,8 @@
             "fn___joss_binary_length"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -13320,6 +13578,8 @@
             "__joss_format_wide_f64"
           ],
           "references": [
+            "joss_arr_read_int",
+            "joss_arr_write_int",
             "joss_i64_to_str",
             "str_concat"
           ]
@@ -14445,7 +14705,9 @@
             "__joss_managed_array_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -14519,7 +14781,9 @@
             "__joss_managed_array_reserve"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -14727,6 +14991,14 @@
     "symbol:__joss_managed_leaf_bytes": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "std/mem/managed_array.joss:__joss_managed_array_new",
+        "std/mem/managed_array.joss:__joss_managed_array_reserve",
+        "symbol:__joss_arr_ensure_cap",
+        "symbol:__joss_managed_array_new",
+        "symbol:__joss_managed_array_reserve",
+        "symbol:joss_arr_new"
+      ],
       "joss_owners": [
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
       ],
@@ -14752,11 +15024,15 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_find",
+        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_hash_find",
         "std/mem/managed_map.joss:__joss_managed_map_hash_slot_of",
+        "std/mem/managed_map.joss:__joss_managed_map_set",
         "symbol:__joss_managed_map_find",
+        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_hash_find",
-        "symbol:__joss_managed_map_hash_slot_of"
+        "symbol:__joss_managed_map_hash_slot_of",
+        "symbol:__joss_managed_map_set"
       ],
       "joss_owners": [
         "std/mem/managed_map.joss:__joss_managed_map_compare"
@@ -14795,7 +15071,8 @@
             "__joss_managed_map_find",
             "__joss_managed_map_hash_insert_slot",
             "__joss_managed_map_hash_slot_of",
-            "__joss_managed_map_len",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write",
             "joss_unbox_value"
           ]
         }
@@ -14806,13 +15083,9 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_delete",
-        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_has",
-        "std/mem/managed_map.joss:__joss_managed_map_set",
         "symbol:__joss_managed_map_delete",
-        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_has",
-        "symbol:__joss_managed_map_set",
         "symbol:array_key_exists",
         "symbol:joss_map_delete_i64"
       ],
@@ -14860,8 +15133,8 @@
             "__joss_managed_map_get"
           ],
           "references": [
-            "__joss_managed_map_find",
-            "__joss_managed_map_len",
+            "__joss_managed_map_compare",
+            "__joss_managed_map_hash_find",
             "joss_unbox_value"
           ]
         }
@@ -14914,8 +15187,6 @@
             "__joss_managed_map_hash"
           ],
           "references": [
-            "__joss_managed_string_data",
-            "__joss_managed_string_length",
             "joss_raw_byte"
           ]
         }
@@ -14926,7 +15197,11 @@
       "status": "partial",
       "callers": [
         "std/mem/managed_map.joss:__joss_managed_map_find",
-        "symbol:__joss_managed_map_find"
+        "std/mem/managed_map.joss:__joss_managed_map_get",
+        "std/mem/managed_map.joss:__joss_managed_map_set",
+        "symbol:__joss_managed_map_find",
+        "symbol:__joss_managed_map_get",
+        "symbol:__joss_managed_map_set"
       ],
       "joss_owners": [
         "std/mem/managed_map.joss:__joss_managed_map_hash_find"
@@ -15021,6 +15296,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -15030,24 +15306,17 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_delete",
-        "std/mem/managed_map.joss:__joss_managed_map_get",
         "std/mem/managed_map.joss:__joss_managed_map_has",
         "std/mem/managed_map.joss:__joss_managed_map_key_at",
         "std/mem/managed_map.joss:__joss_managed_map_length",
-        "std/mem/managed_map.joss:__joss_managed_map_set",
         "std/mem/managed_map.joss:__joss_managed_map_val_at",
-        "symbol:__joss_managed_map_delete",
-        "symbol:__joss_managed_map_get",
         "symbol:__joss_managed_map_has",
         "symbol:__joss_managed_map_key_at",
         "symbol:__joss_managed_map_length",
-        "symbol:__joss_managed_map_set",
         "symbol:__joss_managed_map_val_at",
         "symbol:array_key_exists",
         "symbol:count",
         "symbol:joss_arr_len",
-        "symbol:joss_map_delete_i64",
         "symbol:joss_map_key_at",
         "symbol:joss_map_len",
         "symbol:joss_map_val_at",
@@ -15064,6 +15333,9 @@
           "mode": "JIT+AOT",
           "labels": [
             "__joss_managed_map_len"
+          ],
+          "references": [
+            "__joss_managed_map_read"
           ]
         }
       ]
@@ -15085,6 +15357,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -15106,7 +15379,41 @@
             "__joss_managed_map_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_managed_alloc",
+            "__joss_managed_map_write"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_managed_map_read": {
+      "family": "values",
+      "status": "partial",
+      "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_delete",
+        "std/mem/managed_map.joss:__joss_managed_map_len",
+        "std/mem/managed_map.joss:__joss_managed_map_length",
+        "std/mem/managed_map.joss:__joss_managed_map_reserve",
+        "symbol:__joss_managed_map_delete",
+        "symbol:__joss_managed_map_len",
+        "symbol:__joss_managed_map_length",
+        "symbol:__joss_managed_map_reserve",
+        "symbol:count",
+        "symbol:joss_arr_len",
+        "symbol:joss_map_delete_i64",
+        "symbol:joss_map_len",
+        "symbol:len"
+      ],
+      "joss_owners": [
+        "std/mem/managed_map.joss:__joss_managed_map_read"
+      ],
+      "variants": [
+        {
+          "binding": "runtime",
+          "source": "std/mem/managed_map.joss:__joss_managed_map_read",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_managed_map_read"
           ]
         }
       ]
@@ -15132,7 +15439,9 @@
           ],
           "references": [
             "__joss_managed_alloc",
-            "__joss_managed_map_hash_insert_slot"
+            "__joss_managed_map_hash_insert_slot",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -15164,9 +15473,9 @@
             "__joss_managed_map_set"
           ],
           "references": [
-            "__joss_managed_map_find",
+            "__joss_managed_map_compare",
+            "__joss_managed_map_hash_find",
             "__joss_managed_map_hash_insert_slot",
-            "__joss_managed_map_len",
             "__joss_managed_map_reserve",
             "joss_unbox_value"
           ]
@@ -15190,7 +15499,36 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_managed_map_write": {
+      "family": "values",
+      "status": "partial",
+      "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_delete",
+        "std/mem/managed_map.joss:__joss_managed_map_new",
+        "std/mem/managed_map.joss:__joss_managed_map_reserve",
+        "symbol:__joss_managed_map_delete",
+        "symbol:__joss_managed_map_new",
+        "symbol:__joss_managed_map_reserve",
+        "symbol:joss_map_delete_i64",
+        "symbol:joss_map_new"
+      ],
+      "joss_owners": [
+        "std/mem/managed_map.joss:__joss_managed_map_write"
+      ],
+      "variants": [
+        {
+          "binding": "runtime",
+          "source": "std/mem/managed_map.joss:__joss_managed_map_write",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -15606,11 +15944,6 @@
     "symbol:__joss_managed_string_binary_length": {
       "family": "values",
       "status": "partial",
-      "callers": [
-        "std/mem/managed_string.joss:__joss_managed_string_length",
-        "symbol:__joss_managed_string_length",
-        "symbol:__joss_rt_strlen"
-      ],
       "joss_owners": [
         "std/mem/managed_string.joss:__joss_managed_string_binary_length"
       ],
@@ -15624,7 +15957,8 @@
             "__joss_managed_string_binary_length"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -15747,10 +16081,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_hash",
         "std/mem/managed_string.joss:__joss_managed_string_compare",
         "std/mem/managed_string.joss:__joss_managed_string_concat",
-        "symbol:__joss_managed_map_hash",
         "symbol:__joss_managed_string_compare",
         "symbol:__joss_managed_string_concat",
         "symbol:__joss_rt_strcmp",
@@ -15770,7 +16102,8 @@
             "__joss_managed_string_data"
           ],
           "references": [
-            "__joss_managed_string_binary"
+            "__joss_managed_string_binary",
+            "__joss_managed_string_header"
           ]
         }
       ]
@@ -15779,10 +16112,21 @@
       "family": "values",
       "status": "partial",
       "callers": [
+        "std/mem/managed_map.joss:__joss_managed_map_key_at",
+        "std/mem/managed_map.joss:__joss_managed_map_val_at",
         "std/mem/managed_string.joss:__joss_managed_string_binary",
+        "std/mem/managed_string.joss:__joss_managed_string_binary_length",
+        "std/mem/managed_string.joss:__joss_managed_string_data",
         "std/mem/managed_string.joss:__joss_managed_string_word_equal",
+        "symbol:__joss_binary_length",
+        "symbol:__joss_managed_map_key_at",
+        "symbol:__joss_managed_map_val_at",
         "symbol:__joss_managed_string_binary",
+        "symbol:__joss_managed_string_binary_length",
+        "symbol:__joss_managed_string_data",
         "symbol:__joss_managed_string_word_equal",
+        "symbol:joss_map_key_at",
+        "symbol:joss_map_val_at",
         "symbol:joss_word_equal"
       ],
       "joss_owners": [
@@ -15804,10 +16148,8 @@
       "family": "values",
       "status": "partial",
       "callers": [
-        "std/mem/managed_map.joss:__joss_managed_map_hash",
         "std/mem/managed_string.joss:__joss_managed_string_compare",
         "std/mem/managed_string.joss:__joss_managed_string_concat",
-        "symbol:__joss_managed_map_hash",
         "symbol:__joss_managed_string_compare",
         "symbol:__joss_managed_string_concat",
         "symbol:__joss_rt_strcmp",
@@ -15827,7 +16169,6 @@
             "__joss_managed_string_length"
           ],
           "references": [
-            "__joss_managed_string_binary_length",
             "joss_raw_byte"
           ]
         }
@@ -15860,7 +16201,8 @@
       "family": "memory",
       "status": "partial",
       "callers": [
-        "ir:Lowerer.insertLoopGCPolls"
+        "ir:Lowerer.insertLoopGCPolls",
+        "ir:emitFastIntArraySet"
       ],
       "joss_owners": [
         "std/mem/diagnostics.joss:__joss_memory_loop_poll"
@@ -16057,12 +16399,9 @@
       "callers": [
         "std/date/posix_clock.joss:__joss_darwin_microtime",
         "std/date/posix_clock.joss:__joss_posix_microtime",
-        "std/date/posix_clock.joss:__joss_posix_time",
         "symbol:__joss_darwin_microtime",
         "symbol:__joss_posix_microtime",
-        "symbol:__joss_posix_time",
-        "symbol:microtime",
-        "symbol:time"
+        "symbol:microtime"
       ],
       "joss_owners": [
         "std/date/posix_clock.joss:__joss_posix_instant"
@@ -16161,7 +16500,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -16173,7 +16512,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -16185,7 +16524,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         }
       ]
@@ -16443,7 +16782,6 @@
             "__joss_rt_strlen"
           ],
           "references": [
-            "__joss_managed_string_binary_length",
             "joss_raw_byte"
           ]
         }
@@ -18099,6 +18437,7 @@
         "std/sys/os.joss:JossOS_installFileNew",
         "std/sys/os.joss:JossOS_systemRaw",
         "std/system/io_streams.joss:__joss_stream_byte_length",
+        "std/system/profiler.joss:JossProfiler_emitLine",
         "std/system/redis_host.joss:__joss_redis_header",
         "std/system/redis_host.joss:__joss_redis_unsigned",
         "std/websocket/websocket.joss:__joss_ws_nonce",
@@ -18977,18 +19316,11 @@
         "std/compiler/native/encoder.joss:NativeDeclarativeEncoder_encodeARM64",
         "std/compiler/native/encoder.joss:NativeDeclarativeEncoder_encodeX86",
         "std/compiler/native/formats/elf.joss:NativeELFGenerator_emitDynamic",
-        "std/compiler/native/formats/elf.joss:NativeELFGenerator_emitStatic",
         "std/compiler/native/formats/elf.joss:NativeELFGenerator_prepareDynamic",
         "std/compiler/native/formats/macho.joss:NativeMachOGenerator_buildBindInfo",
         "std/compiler/native/formats/macho.joss:NativeMachOGenerator_emit",
-        "std/compiler/native/formats/pe.joss:NativePEGenerator_emit",
         "std/compiler/native/formats/pe.joss:NativePEGenerator_prepareLayout",
-        "std/compiler/native/host/bridge.joss:__joss_backend_mailbox_run",
-        "std/compiler/native/host/bridge.joss:__joss_bridge_write_raw_bytes",
-        "std/compiler/native/instruction.joss:NativeByteBuffer_len",
-        "std/compiler/native/instruction.joss:NativeByteBuffer_padTo",
-        "std/compiler/native/instruction.joss:NativeByteBuffer_patchU32",
-        "std/compiler/native/instruction.joss:NativeByteBuffer_readU32",
+        "std/compiler/native/host/bridge.joss:NativeByteStore_appendArray",
         "std/compiler/native/linker.joss:NativeImageLinker_computeMachOSlots",
         "std/compiler/native/linker.joss:NativeImageLinker_link",
         "std/compiler/native/regalloc.joss:NativeLinearScanAllocator_allocSlot",
@@ -18996,11 +19328,13 @@
         "std/compiler/native/regalloc.joss:NativeLinearScanAllocator_getLocation",
         "std/compiler/native/selector.joss:NativeIRSelector_buildStartFunction",
         "std/compiler/native/selector.joss:NativeIRSelector_emitImportedCall",
+        "std/compiler/native/selector.joss:NativeIRSelector_emitParamMoves",
         "std/compiler/native/selector.joss:NativeIRSelector_emitWireInst",
         "std/compiler/native/selector.joss:NativeIRSelector_emitWireTerminator",
         "std/compiler/native/selector.joss:NativeIRSelector_initializeScannedFrame",
+        "std/compiler/native/selector.joss:NativeIRSelector_intervalCrossesCall",
         "std/compiler/native/selector.joss:NativeIRSelector_readOperandReg",
-        "std/compiler/native/selector.joss:NativeIRSelector_recordRange",
+        "std/compiler/native/selector.joss:NativeIRSelector_registerTempVReg",
         "std/compiler/native/selector.joss:NativeIRSelector_selectFunction",
         "std/compiler/native/selector.joss:NativeIRSelector_selectProgram",
         "std/compiler/native/verifier.joss:NativeMachineVerifier_verifyFunction",
@@ -19242,6 +19576,7 @@
         "std/http/runtime_helpers.joss:__joss_jwt_parse_verified",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_prepareResponse",
+        "std/http/server.joss:HttpServer_readHttpRequest",
         "std/http/server.joss:HttpServer_staticCacheHeader",
         "std/http/server.joss:HttpServer_writeLog",
         "std/http/session.joss:Session_saveHttp",
@@ -19295,6 +19630,9 @@
         "std/system/cron_scheduler.joss:JossCronScheduler_count",
         "std/system/cron_scheduler.joss:JossCronScheduler_register",
         "std/system/cron_scheduler.joss:JossCronScheduler_tick",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_sortActiveSites",
         "std/system/redis_host.joss:__joss_redis_header",
         "std/system/zip_host.joss:JossZipArchive_checksum",
         "std/system/zip_host.joss:JossZipArchive_readArchive",
@@ -19321,6 +19659,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -19686,6 +20025,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -19710,7 +20050,9 @@
             "joss_arr_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_active_arena",
+            "__joss_managed_alloc",
+            "__joss_managed_leaf_bytes"
           ]
         }
       ]
@@ -19763,6 +20105,10 @@
     "symbol:joss_arr_read_int": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "ir:emitFastIntArrayGet",
+        "symbol:__joss_format_wide_f64"
+      ],
       "joss_owners": [
         "std/mem/managed_array.joss:__joss_managed_array_read_int"
       ],
@@ -19807,6 +20153,10 @@
     "symbol:joss_arr_write_int": {
       "family": "values",
       "status": "partial",
+      "callers": [
+        "ir:emitFastIntArraySet",
+        "symbol:__joss_format_wide_f64"
+      ],
       "joss_owners": [
         "std/mem/managed_array.joss:__joss_managed_array_write_int"
       ],
@@ -20240,7 +20590,8 @@
             "__joss_managed_map_find",
             "__joss_managed_map_hash_insert_slot",
             "__joss_managed_map_hash_slot_of",
-            "__joss_managed_map_len",
+            "__joss_managed_map_read",
+            "__joss_managed_map_write",
             "joss_unbox_value"
           ]
         }
@@ -20312,6 +20663,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -20339,6 +20691,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -20363,7 +20716,8 @@
             "joss_map_new"
           ],
           "references": [
-            "__joss_managed_alloc"
+            "__joss_managed_alloc",
+            "__joss_managed_map_write"
           ]
         }
       ]
@@ -20437,6 +20791,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_string_header",
             "joss_unbox_value"
           ]
         }
@@ -20944,6 +21299,7 @@
           ],
           "references": [
             "__joss_managed_map_len",
+            "__joss_managed_map_read",
             "joss_unbox_value"
           ]
         }
@@ -20970,8 +21326,6 @@
       "family": "system",
       "status": "partial",
       "callers": [
-        "std/database/db_native.joss:__joss_db_execute",
-        "std/database/db_native.joss:__joss_db_query",
         "std/http/client_host.joss:__joss_host_Http_request",
         "std/http/server.joss:HttpServer_readHttpRequest",
         "std/system/cpu.joss:CPUWatch_requestMetrics",
@@ -21503,6 +21857,7 @@
         "std/system/io_streams.joss:__joss_host_StreamReader_readLine",
         "std/system/io_streams.joss:__joss_host_StreamReader_readToEnd",
         "std/system/io_streams.joss:__joss_open_stream_adapter",
+        "std/system/profiler.joss:JossProfiler_flush",
         "std/system/redis_host.joss:__joss_host_Redis_set",
         "std/system/redis_host.joss:__joss_host_Redis_ttl",
         "std/system/redis_host.joss:__joss_redis_header",
@@ -21557,6 +21912,7 @@
         "std/date/datetime.joss:__joss_builtin_gmdate",
         "std/date/datetime.joss:__joss_host_DateTime_now",
         "std/date/now.joss:now",
+        "std/date/posix_clock.joss:__joss_posix_time",
         "std/http/csrf.joss:Csrf_token",
         "std/http/ratelimit.joss:RateLimiter_check",
         "std/http/ratelimit.joss:RateLimiter_hit",
@@ -21576,7 +21932,9 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/cpu.joss:CPUWatch_accepted",
         "std/system/cpu.joss:CPUWatch_begin",
-        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts"
+        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts",
+        "symbol:__joss_posix_time",
+        "symbol:time"
       ],
       "joss_owners": [
         "std/date/posix_clock.joss:__joss_posix_time",
@@ -21592,7 +21950,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -21604,7 +21962,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -21616,7 +21974,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {

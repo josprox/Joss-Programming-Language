@@ -48,6 +48,12 @@ public func nativeARM64ConditionCode(int $cond): int {
     ($cond == 5) ? {
         return 10
     }
+    ($cond == 6) ? {
+        return 3
+    }
+    ($cond == 7) ? {
+        return 2
+    }
     throw "JOSS-ISA-ARM64-001: condición AArch64 inválida: " . strval($cond)
 }
 

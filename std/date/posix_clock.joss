@@ -3,6 +3,7 @@
 extern "C" library "c" {
 private func clock_gettime(int $clock, int $sample): int
 private func localtime_r(int $seconds, int $local): int
+private func time(int $out): int
 }
 
 public func __joss_posix_monotonic(int $clock, int $sample): int {
@@ -40,7 +41,11 @@ private func __joss_posix_local_offset() : int {
 }
 
 private func __joss_posix_time(): int {
-    return intval(__joss_posix_instant(0.0))
+    int $now = time(0)
+    guard ($now >= 0) : {
+        throw "System clock unavailable"
+    }
+    return $now
 }
 
 private func __joss_posix_instant(float $units): float {

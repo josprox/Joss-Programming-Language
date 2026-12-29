@@ -59,7 +59,7 @@ func compileSeedProgramForTarget(osName, archName string) (*ir.Program, error) {
 			continue
 		case "<std/mem/byte_view.joss>", "<std/mem/buffer.joss>", "<std/mem/views.joss>", "<std/mem/managed_string.joss>",
 			"<std/auth/crypto_host.joss>", "<std/strings/strings.joss>", "<std/strings/web_builtins.joss>", "<std/strings/utf8.joss>",
-			"<std/mem/raw.joss>", "<std/mem/managed_array.joss>", "<std/mem/managed_map.joss>", "<std/sys/os.joss>", "<std/sys/win32.joss>", "<std/sys/directory.posix.joss>":
+			"<std/mem/raw.joss>", "<std/mem/managed_array.joss>", "<std/mem/managed_leaf.joss>", "<std/mem/managed_map.joss>", "<std/sys/os.joss>", "<std/sys/win32.joss>", "<std/sys/directory.posix.joss>":
 		default:
 			if !strings.HasPrefix(unit.Path, "<std/compiler/native/") && !strings.HasPrefix(unit.Path, "<std/sys/environment.") && !strings.HasPrefix(unit.Path, "<std/sys/file_") {
 				continue

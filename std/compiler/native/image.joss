@@ -11,13 +11,13 @@ struct NativeBackendImage {
     string arch,
     string format,
     NativeSectionLayout layout,
-    array<int> text,
-    array<int> rodata,
+    NativeByteStore text,
+    NativeByteStore rodata,
     int dataSize,
     array<NativeMachineReloc> relocs,
     array<NativeImportEntry> imports,
     map<string, int> textSymbols,
     map<string, int> rodataOffsets,
     map<string, int> dataOffsets,
-    array<int> executableBytes
+    NativeByteStore executableBytes
 }

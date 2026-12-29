@@ -172,6 +172,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		profOpts, args := parseProfileFlags(args)
+		applyProcessProfileEnv(profOpts)
 		noWatch := false
 		forceWatch := false
 		filtered := make([]string, 0, len(args))
@@ -202,15 +204,15 @@ func main() {
 		filename := args[0]
 		if !noWatch && (forceWatch || isInteractiveTerminal()) {
 			if projectUsesHTTPServer(filename) {
-				if code := runServerSupervisor(filename, "", false, nil, false, "127.0.0.1"); code != 0 {
+				if code := runServerSupervisorWithProfile(filename, "", false, nil, false, "127.0.0.1", profOpts); code != 0 {
 					os.Exit(code)
 				}
 				return
 			}
-			runScriptWithWatch(filename)
+			runScriptWithWatchWithProfile(filename, profOpts)
 			return
 		}
-		executeScript(filename)
+		executeScriptWithProfile(filename, profOpts)
 	case "watch":
 		args, err := sanitizeNativeExecutionArgs(os.Args[2:])
 		if err != nil {
@@ -498,6 +500,8 @@ func handleBuildCommand(args []string) {
 		fmt.Println("  --debug              Compilación con información de depuración")
 		fmt.Println("  --gui                Habilita subsistema de interfaz gráfica de escritorio (GUI)")
 		fmt.Println("  --trace              Muestra las etapas y conserva el IR (.ir) y el listado de instrucciones (.asm)")
+		fmt.Println("  --profile[=<ruta>]   Instrumenta el binario con profiling opt-in (requiere JOSS_PROFILE=1 al ejecutar)")
+		fmt.Println("  --profile-compiler   Muestra tiempos y asignaciones por etapa del compilador en stderr")
 		fmt.Println("\nSubcomandos de distribución:")
 		fmt.Println("  package <ruta>       Empaquetar librería o plugin en formato .jp")
 		fmt.Println("  web                  Preparar bundle de archivos y assets para despliegue web")
@@ -537,6 +541,8 @@ func handleBuildCommand(args []string) {
 	}
 
 	remaining := args[shift:]
+	profOpts, remaining := parseProfileFlags(remaining)
+	applyProcessProfileEnv(profOpts)
 	filename := ""
 	outExe := ""
 	targetStr := ""
@@ -600,7 +606,7 @@ func handleBuildCommand(args []string) {
 		}
 	}
 
-	if _, err := buildNativeProgram(filename, outExe, targetStr, release, debug, trace, enableGUI, backend); err != nil {
+	if _, err := buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, enableGUI, backend, profOpts); err != nil {
 		os.Exit(1)
 	}
 }
@@ -653,10 +659,7 @@ func projectReachabilityOptions(filename string) semanticanalyzer.ReachabilityOp
 	}
 }
 
-// lowerPreparedProject is the single CLI entry to the canonical native IR
-// pipeline. It gives run, build, and emit-ir identical reachability inputs and
-// the same lowering/verifier behavior.
-func lowerPreparedProject(prepared *semanticanalyzer.PreparedProgram, filename string) (*ir.Program, error) {
+func readPackagedEnvironment(filename string) ([]byte, error) {
 	// A deployed web package contains env.enc alongside its sources.
 	// Resolve only packaged input here. A plain development file stays
 	// a runtime input for an unpackaged JIT invocation.
@@ -672,22 +675,48 @@ func lowerPreparedProject(prepared *semanticanalyzer.PreparedProgram, filename s
 		if len(encoded) < 44 {
 			return nil, fmt.Errorf("%s: invalid env.enc", name)
 		}
-		return lowerPreparedProjectWithEnvironment(prepared, filename, encoded)
+		return encoded, nil
 	}
-	return lowerPreparedProjectWithEnvironment(prepared, filename, nil)
+	return nil, nil
+}
+
+// lowerPreparedProject is the single CLI entry to the canonical native IR
+// pipeline. It gives run, build, and emit-ir identical reachability inputs and
+// the same lowering/verifier behavior.
+func lowerPreparedProject(prepared *semanticanalyzer.PreparedProgram, filename string) (*ir.Program, error) {
+	encoded, err := readPackagedEnvironment(filename)
+	if err != nil {
+		return nil, err
+	}
+	return lowerPreparedProjectWithEnvironment(prepared, filename, encoded)
 }
 
 func lowerPreparedProjectWithEnvironment(prepared *semanticanalyzer.PreparedProgram, filename string, environment []byte) (*ir.Program, error) {
-	opts := projectReachabilityOptions(filename)
+	return lowerPreparedProjectWithOptions(prepared, filename, environment, profileEnabledFromEnv(), nil)
+}
+
+func lowerPreparedProjectWithOptions(prepared *semanticanalyzer.PreparedProgram, filename string, environment []byte, enableProfile bool, profiler *ir.CompilerProfiler) (*ir.Program, error) {
+	return lowerPreparedProjectWithReachabilityOpts(prepared, filename, environment, projectReachabilityOptions(filename), enableProfile, profiler)
+}
+
+func lowerPreparedProjectWithReachabilityOpts(prepared *semanticanalyzer.PreparedProgram, filename string, environment []byte, opts semanticanalyzer.ReachabilityOptions, enableProfile bool, profiler *ir.CompilerProfiler) (*ir.Program, error) {
 	if len(environment) > 0 {
-		opts.KeepSymbols = append(opts.KeepSymbols, "__joss_environment_boot")
+		opts.KeepSymbols = append(append([]string(nil), opts.KeepSymbols...), "__joss_environment_boot")
 	}
+	reachTok := profiler.Start("reachability")
 	reachability := semanticanalyzer.BuildReachabilityGraph(prepared, opts)
+	var liveFuncs int64
+	if reachability != nil {
+		liveFuncs = int64(len(reachability.LiveFunctions))
+	}
+	reachTok.Stop(liveFuncs, "funcs")
 	name := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
-	return ir.LowerAndVerify(prepared, name, reachability, ir.PipelineOptions{
+	return ir.LowerAndVerifyWithOptions(prepared, name, reachability, ir.PipelineOptions{
 		EncryptedEnvironment:           environment,
 		DisableComplexityOptimizations: complexityOptimizationsDisabled(),
 		DisableAutoDP:                  autoDPDisabled(),
+		EnableProfile:                  enableProfile,
+		CompilerProfiler:               profiler,
 	})
 }
 
@@ -709,10 +738,18 @@ func parseBuildBackend(value string) (native.BackendKind, bool) {
 }
 
 func buildNativeProgram(filename, outExe, targetStr string, release, debug, trace, enableGUI bool, bKind native.BackendKind) (string, error) {
+	return buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, enableGUI, bKind, cliProfileOptions{})
+}
+
+func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, debug, trace, enableGUI bool, bKind native.BackendKind, profOpts cliProfileOptions) (string, error) {
 	if _, err := os.Stat(filename); os.IsNotExist(err) {
 		fmt.Printf("Error: archivo '%s' no encontrado.\n", filename)
 		return "", fmt.Errorf("archivo '%s' no encontrado", filename)
 	}
+
+	compilerProf := newCLIProfiler(compilerProfileEnabled(profOpts.compiler))
+	defer compilerProf.WriteSummary(os.Stderr)
+	enableProfile := profOpts.enabled || profileEnabledFromEnv()
 
 	target, err := native.ParseTarget(targetStr)
 	if err != nil {
@@ -744,21 +781,32 @@ func buildNativeProgram(filename, outExe, targetStr string, release, debug, trac
 	if trace {
 		fmt.Println("  [trace] 1. Analizando código fuente con frontend...")
 	}
+	loadTok := compilerProf.Start("load")
 	units, parseDiagnostics := semanticanalyzer.LoadProject(filename, "app")
+	if len(parseDiagnostics) == 0 {
+		units = appendProjectPluginUnits(units, filename)
+	}
+	loadTok.Stop(int64(len(units)), "units")
 	if len(parseDiagnostics) > 0 {
 		report := core.AnalysisReportFromDiagnostics(parseDiagnostics)
 		report.PrintReport()
 		return "", fmt.Errorf("falló análisis sintáctico")
 	}
-	units = appendProjectPluginUnits(units, filename)
 
+	analyzeTok := compilerProf.Start("analyze")
 	report := core.AnalyzeSourceUnitsForTarget(units, target.OS, target.Arch)
+	var analyzedUnits int64
+	if report.Prepared != nil {
+		analyzedUnits = int64(len(report.Prepared.Units))
+	}
+	analyzeTok.Stop(analyzedUnits, "units")
 	if report.HasErrors() {
 		report.PrintReport()
 		return "", fmt.Errorf("falló análisis semántico")
 	}
 	report.PrintBuildWarnings(os.Stderr)
-	for _, warning := range semanticanalyzer.UnusedDeclarations(report.Prepared, projectReachabilityOptions(filename)) {
+	reachOpts := projectReachabilityOptions(filename)
+	for _, warning := range semanticanalyzer.UnusedDeclarations(report.Prepared, reachOpts) {
 		fmt.Fprintln(os.Stderr, warning.String())
 	}
 
@@ -769,7 +817,7 @@ func buildNativeProgram(filename, outExe, targetStr string, release, debug, trac
 	if trace {
 		fmt.Println("  [trace] 2. Generando Joss Native IR (Lowering)...")
 	}
-	irProg, err := lowerPreparedProjectWithEnvironment(report.Prepared, filename, environment)
+	irProg, err := lowerPreparedProjectWithReachabilityOpts(report.Prepared, filename, environment, reachOpts, enableProfile, compilerProf)
 	if err != nil {
 		fmt.Printf("Error de compilación nativa AOT: %v\n", err)
 		return "", fmt.Errorf("error preparando IR: %w", err)
@@ -787,13 +835,14 @@ func buildNativeProgram(filename, outExe, targetStr string, release, debug, trac
 	}
 
 	res, err := native.BuildProgram(irProg, native.BuildOptions{
-		Target:     target,
-		Backend:    bKind,
-		OutputPath: outExe,
-		Trace:      trace,
-		Debug:      debug,
-		Release:    release,
-		GUI:        enableGUI,
+		Target:           target,
+		Backend:          bKind,
+		OutputPath:       outExe,
+		Trace:            trace,
+		Debug:            debug,
+		Release:          release,
+		GUI:              enableGUI,
+		CompilerProfiler: compilerProf,
 	})
 	if err != nil {
 		fmt.Printf("Error generando ejecutable nativo: %v\n", err)
@@ -821,15 +870,35 @@ func buildNativeProgram(filename, outExe, targetStr string, release, debug, trac
 }
 
 func executeScript(filename string) {
+	executeScriptWithProfile(filename, cliProfileOptions{})
+}
+
+func executeScriptWithProfile(filename string, profOpts cliProfileOptions) {
+	applyProcessProfileEnv(profOpts)
+	enableProfile := profOpts.enabled || profileEnabledFromEnv()
+	compilerProf := newCLIProfiler(compilerProfileEnabled(profOpts.compiler))
+	defer compilerProf.WriteSummary(os.Stderr)
+
 	// Analyze the same project surface that the runtime will preload. Semantic
 	// errors are blocking; warnings remain visible but do not prevent execution.
+	loadTok := compilerProf.Start("load")
 	units, parseDiagnostics := semanticanalyzer.LoadProject(filename, "app")
+	if len(parseDiagnostics) == 0 {
+		units = appendProjectPluginUnits(units, filename)
+	}
+	loadTok.Stop(int64(len(units)), "units")
 	if len(parseDiagnostics) > 0 {
 		core.AnalysisReportFromDiagnostics(parseDiagnostics).PrintReport()
 		os.Exit(1)
 	}
-	units = appendProjectPluginUnits(units, filename)
+
+	analyzeTok := compilerProf.Start("analyze")
 	report := core.AnalyzeSourceUnits(units)
+	var analyzedUnits int64
+	if report.Prepared != nil {
+		analyzedUnits = int64(len(report.Prepared.Units))
+	}
+	analyzeTok.Stop(analyzedUnits, "units")
 	if report.HasIssues() {
 		report.PrintReportTo(os.Stderr)
 	}
@@ -866,16 +935,42 @@ func executeScript(filename string) {
 			}
 		}
 	}
-	irProg, irErr := lowerPreparedProject(report.Prepared, filename)
+	packagedEnv, envErr := readPackagedEnvironment(filename)
+	if envErr != nil {
+		fmt.Fprintf(os.Stderr, "[Execution] shared IR pipeline failed: %v\n", envErr)
+		os.Exit(1)
+	}
+	irProg, irErr := lowerPreparedProjectWithOptions(report.Prepared, filename, packagedEnv, enableProfile, compilerProf)
 	if irErr != nil {
 		fmt.Fprintf(os.Stderr, "[Execution] shared IR pipeline failed: %v\n", irErr)
 		os.Exit(1)
 	}
 
+	if enableProfile {
+		// Profiled runs execute in a child process so OS envp always carries
+		// JOSS_PROFILE=1 and JOSS_PROFILE_OUT=<path>.
+		handled, exitCode, execErr := executeViaNativeLLVMJITWithProfiler(irProg, report.Prepared, filename, cachePath, enableGUI, compilerProf)
+		if handled {
+			compilerProf.WriteSummary(os.Stderr)
+			compilerProf = nil
+			finishLinkedNativeJIT(exitCode, execErr)
+			return
+		}
+		if execErr != nil {
+			fmt.Fprintf(os.Stderr, "[Execution] Profiled native compilation failed: %v\n", execErr)
+			os.Exit(1)
+		}
+	}
+
 	emitter := native.SelectCodeEmitter(native.HostTarget(), false)
+	if nb, ok := emitter.(*native.JossNativeBackend); ok {
+		nb.SetCompilerProfiler(compilerProf)
+	}
 	jitExe, jitErr := emitter.CompileInMemory(irProg)
 	if jitErr == nil {
 		defer jitExe.Free()
+		compilerProf.WriteSummary(os.Stderr)
+		compilerProf = nil
 		releaseServerCompilerMemory()
 		exitCode, execErr := jitExe.Execute()
 		if execErr != nil {
@@ -889,8 +984,10 @@ func executeScript(filename string) {
 	}
 
 	if isNativeCapabilityGap(jitErr) {
-		handled, exitCode, llvmErr := executeViaNativeLLVMJIT(irProg, report.Prepared, filename, cachePath, enableGUI)
+		handled, exitCode, llvmErr := executeViaNativeLLVMJITWithProfiler(irProg, report.Prepared, filename, cachePath, enableGUI, compilerProf)
 		if handled {
+			compilerProf.WriteSummary(os.Stderr)
+			compilerProf = nil
 			finishLinkedNativeJIT(exitCode, llvmErr)
 			return
 		}

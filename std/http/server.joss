@@ -10,13 +10,21 @@ private func __joss_empty_request_session(): map {
 
 public class HttpServer {
     private static bool $serial = false
+    private static int $verboseMetricsMode = 0
 
     private static map $isolated = {
 }
 
+private static func verboseMetrics(): bool {
+    (HttpServer::$verboseMetricsMode == 0) ? {
+        HttpServer::$verboseMetricsMode = (env("JOSS_VERBOSE_METRICS") == "1") ? 2 : 1
+    }
+    return HttpServer::$verboseMetricsMode == 2
+}
+
 // Only explicitly registered HTTP routes can use a loopback worker.
 // Register before start. The worker runs the normal middleware stack.
-public static func isolate(string $route, int $port): void {
+public static func isolate(string $route, int $port) : void {
     guard ($port > 0 && $port <= 65535) : {
         throw "Invalid HTTP worker port"
     }
@@ -176,6 +184,9 @@ public static func run(int $port) : void {
             $client->close()
         }
     }, !HttpServer::$serial, true)
+    (__joss_prof_is_enabled()) ? {
+        __joss_prof_flush()
+    }
 }
 
 public static func handleClient(Socket $client, string $request = "") : void {
@@ -217,7 +228,17 @@ private static func memoryTelemetry(int $rss, int $heapBefore, int $runs) : stri
 }
 
 private static func readHttpRequest(Socket $client, string $request) : string {
+    bool $verbose = HttpServer::verboseMetrics()
+    bool $prof = __joss_prof_is_enabled()
+    int $netReadUs = 0
+    int $readStartNs = ($prof && $request == "") ? __joss_clock_monotonic_ns() : - 1
     mixed $raw = $request == "" ? __joss_http_read_request($client) : $request
+    ($prof && $readStartNs >= 0) ? {
+        int $readEndNs = __joss_clock_monotonic_ns()
+        ($readEndNs >= $readStartNs) ? {
+            $netReadUs = intval(($readEndNs - $readStartNs) / 1000)
+        }
+    }
     string $rawCheck = strval($raw)
     (strlen($rawCheck) == 0) ? {
         $client->close()
@@ -226,42 +247,103 @@ private static func readHttpRequest(Socket $client, string $request) : string {
     (HttpServer::delegate($client, $rawCheck)) ? {
         return ""
     }
-    JossRequestMetrics::$active = new JossRequestMetrics()
-    int $gcRuns = joss_memory_gc_stat_raw(4)
-    int $gcPause = joss_memory_gc_stat_raw(14)
-    int $gcAllocs = joss_memory_gc_stat_raw(2)
-    int $heapBefore = joss_memory_gc_stat_raw(7) + joss_memory_arena_used_raw()
-    int $rss = Memory::rss()
-    float $start = microtime(true)
-    int $cpu = CPUWatch::micros()
+    bool $collect = $verbose || $prof
+    int $gcRuns = 0
+    int $gcPause = 0
+    int $gcAllocs = 0
+    int $gcAllocBytes = 0
+    int $heapBefore = 0
+    int $rss = 0
+    float $start = 0.0
+    int $cpu = - 1
+    int $wallStartNs = - 1
+    int $cpuStartNs = - 1
+    ($collect) ? {
+        JossRequestMetrics::$active = new JossRequestMetrics()
+        $gcRuns = joss_memory_gc_stat_raw(4)
+        $gcPause = joss_memory_gc_stat_raw(14)
+        $gcAllocs = joss_memory_gc_stat_raw(2)
+        ($verbose) ? {
+            $heapBefore = joss_memory_gc_stat_raw(7) + joss_memory_arena_used_raw()
+            $rss = Memory::rss()
+            $start = microtime(true)
+            $cpu = CPUWatch::micros()
+        }
+        ($prof) ? {
+            $gcAllocBytes = joss_memory_gc_stat_raw(6) + joss_memory_arena_used_raw()
+            $wallStartNs = __joss_clock_monotonic_ns()
+            $cpuStartNs = __joss_clock_thread_cpu_ns()
+        }
+    } : {
+        JossRequestMetrics::$active = null
+    }
     string $peerIp = __joss_socket_peer_ip($client)
     string $response = HttpServer::prepareResponse($raw, $client, $peerIp)
     bool $websocket = str_starts_with($response, "__JOSS_WEBSOCKET_HANDLED__")
     bool $failed = false
+    int $netWriteUs = 0
     (!$websocket) ? {
+        int $writeStartNs = $prof ? __joss_clock_monotonic_ns() : - 1
         $failed = __joss_tcp_write($client, $response) < 0
+        ($prof && $writeStartNs >= 0) ? {
+            int $writeEndNs = __joss_clock_monotonic_ns()
+            ($writeEndNs >= $writeStartNs) ? {
+                $netWriteUs = intval(($writeEndNs - $writeStartNs) / 1000)
+            }
+        }
     }
-    int $runs = joss_memory_gc_stat_raw(4) - $gcRuns
-    int $pause = joss_memory_gc_stat_raw(14) - $gcPause
-    int $allocs = joss_memory_gc_stat_raw(2) - $gcAllocs
-    string $metrics = CPUWatch::requestMetrics($start, $cpu, $rss, $pause)
-    $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs)
-    // writeLog already emits the method and path. Never retain raw requests
-    // or their headers and bodies in process-wide diagnostics.
-    (env("JOSS_VERBOSE_METRICS") == "1") ? {
-        $metrics = $metrics . " " . HttpServer::memoryTelemetry($rss, $heapBefore, $runs)
-    }
-    $metrics = $metrics . "]"
-    JossRequestMetrics? $trace = JossRequestMetrics::$active
-    ($trace != null) ? {
-        $trace->setGC($runs, $pause, $allocs)
-        $metrics = $metrics . $trace->report()
+    string $metrics = ""
+    ($collect) ? {
+        int $runs = joss_memory_gc_stat_raw(4) - $gcRuns
+        int $pause = joss_memory_gc_stat_raw(14) - $gcPause
+        int $allocs = joss_memory_gc_stat_raw(2) - $gcAllocs
+        JossRequestMetrics? $trace = JossRequestMetrics::$active
+        ($verbose) ? {
+            $metrics = CPUWatch::requestMetrics($start, $cpu, $rss, $pause)
+            $metrics = $metrics . " [gc_runs=" . strval($runs) . " gc_pause_ns=" . strval($pause) . " allocs=" . strval($allocs)
+            // writeLog already emits the method and path. Never retain raw requests
+            // or their headers and bodies in process-wide diagnostics.
+            $metrics = $metrics . " " . HttpServer::memoryTelemetry($rss, $heapBefore, $runs)
+            $metrics = $metrics . "]"
+            ($trace != null) ? {
+                $trace->setGC($runs, $pause, $allocs)
+                $metrics = $metrics . $trace->report()
+            }
+        }
+        ($prof) ? {
+            int $wallEndNs = __joss_clock_monotonic_ns()
+            int $cpuEndNs = __joss_clock_thread_cpu_ns()
+            int $wallUs = ($wallStartNs >= 0 && $wallEndNs >= $wallStartNs) ? intval(($wallEndNs - $wallStartNs) / 1000) : 0
+            int $cpuUs = ($cpuStartNs >= 0 && $cpuEndNs >= $cpuStartNs) ? intval(($cpuEndNs - $cpuStartNs) / 1000) : 0
+            int $allocBytesDelta = (joss_memory_gc_stat_raw(6) + joss_memory_arena_used_raw()) - $gcAllocBytes
+            ($allocBytesDelta < 0) ? {
+                $allocBytesDelta = 0
+            }
+            int $sqlUs = ($trace != null) ? $trace->sqlWallUs() : 0
+            int $tlsHsUs = ($trace != null) ? $trace->tlsHandshakeWallUs() : 0
+            int $tlsRecUs = ($trace != null) ? $trace->tlsRecordWallUs() : 0
+            string $reqFirst = $rawCheck
+            mixed $reqEnd = strpos($rawCheck, "\r\n")
+            ($reqEnd !== false && intval($reqEnd) >= 0) ? {
+                $reqFirst = substr($rawCheck, 0, intval($reqEnd))
+            }
+            mixed $reqLf = strpos($reqFirst, "\n")
+            ($reqLf !== false && intval($reqLf) >= 0) ? {
+                $reqFirst = substr($reqFirst, 0, intval($reqLf))
+            }
+            var $reqParts = explode(" ", trim($reqFirst))
+            string $reqMethod = (count($reqParts) >= 1 && strlen(trim(strval($reqParts[0]))) > 0) ? strval($reqParts[0]) : "REQ"
+            string $reqRoute = (count($reqParts) >= 2) ? strval($reqParts[1]) : "/"
+            __joss_prof_record_request($reqMethod, $reqRoute, $wallUs, $cpuUs, $netReadUs, $netWriteUs, $tlsHsUs, $tlsRecUs, $sqlUs, $runs, $pause, $allocBytesDelta)
+        }
     }
     ($websocket) ? {
         HttpServer::writeLog($rawCheck, "HTTP/1.1 101 Switching Protocols\r\n\r\n", $metrics, false)
+        JossRequestMetrics::$active = null
         return HttpServer::webSocketPath($response)
     }
     HttpServer::writeLog($rawCheck, $response, $failed ? $metrics . " [write_failed]" : $metrics, $failed)
+    JossRequestMetrics::$active = null
     ($failed) ? {
         throw "HTTP response write failed"
     }
@@ -804,7 +886,7 @@ private static func writeLog(string $rawReq, string $response, string $metrics, 
         return
     }
 
-    bool $verbose = (env("JOSS_VERBOSE_METRICS") == "1")
+    bool $verbose = HttpServer::verboseMetrics()
     JossRequestMetrics? $sample = JossRequestMetrics::$active
     string $summary = $rawMethod
     ($sample != null) ? {
