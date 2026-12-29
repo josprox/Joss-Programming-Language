@@ -16,115 +16,115 @@ public class JossSQLiteRollbackJournal {
 
     public static func writeStats(): map {
         return {
-            "bytes_written": JossSQLiteRollbackJournal::$bytesWritten,
-            "journal_bytes_written": JossSQLiteRollbackJournal::$journalBytesWritten,
-            "pages_modified": JossSQLiteRollbackJournal::$pagesModified,
-            "sync_calls": JossSQLiteRollbackJournal::$syncCalls
-        }
+        "bytes_written": JossSQLiteRollbackJournal::$bytesWritten,
+        "journal_bytes_written": JossSQLiteRollbackJournal::$journalBytesWritten,
+        "pages_modified": JossSQLiteRollbackJournal::$pagesModified,
+        "sync_calls": JossSQLiteRollbackJournal::$syncCalls
+    }
+}
+
+public static func recordImageInstall(int $bytes, int $pages): void {
+    JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $bytes
+    JossSQLiteRollbackJournal::$pagesModified = JossSQLiteRollbackJournal::$pagesModified + $pages
+    JossSQLiteRollbackJournal::$syncCalls = JossSQLiteRollbackJournal::$syncCalls + self::installFileSyncCount()
+}
+
+private static func installFileSyncCount(): int {
+    // JossOS::installFileNew syncs the staging file and, on POSIX hard-link publication,
+    // also syncs the parent directory.
+    return (__joss_directory_normalize("\\") == "/") ? 1 : 2
+}
+
+// Encode every original page so a full image rewrite can be rolled back,
+// including a rewrite that grows or shrinks the database.
+public static func encodeFull(JossBytes $original, int $maxBytes): JossBytes {
+    guard ($original->len() <= $maxBytes && $original->len() <= 1073741824) : {
+        throw "SQLite rollback source exceeds the configured limit or reaches the locking page"
+    }
+    map $header = JossSQLiteFormat::parseHeader($original)
+    int $pageSize = $header["pageSize"]
+    int $length = $original->len()
+    guard ($header["readVersion"] == 1 && $header["writeVersion"] == 1 && $length >= $pageSize && $length % $pageSize == 0) : {
+        throw "SQLite rollback encoding requires a complete rollback-mode database image"
+    }
+    int $pages = intval($length / $pageSize)
+    guard ($pageSize + $pages * ($pageSize + 8) <= $maxBytes) : {
+        throw "SQLite rollback journal exceeds the configured byte limit"
     }
 
-    public static func recordImageInstall(int $bytes, int $pages): void {
-        JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $bytes
-        JossSQLiteRollbackJournal::$pagesModified = JossSQLiteRollbackJournal::$pagesModified + $pages
-        JossSQLiteRollbackJournal::$syncCalls = JossSQLiteRollbackJournal::$syncCalls + self::installFileSyncCount()
+    array<int> $random = __joss_csprng_read32()
+    int $nonce = ($random[0] * 16777216) + ($random[1] * 65536) + ($random[2] * 256) + $random[3]
+    JossBytes $journal = new JossBytes()
+    $journal->writeU32BE(3654616569)
+    $journal->writeU32BE(547447767)
+    $journal->writeU32BE($pages)
+    $journal->writeU32BE($nonce)
+    $journal->writeU32BE($pages)
+    // The staged journal is written as a whole. Pad the header to one page.
+    $journal->writeU32BE($pageSize)
+    $journal->writeU32BE($pageSize)
+    while ($journal->len() < $pageSize) {
+        $journal->writeU8(0)
     }
+    int $page = 1
+    while ($page <= $pages) {
+        int $start = ($page - 1) * $pageSize
+        $journal->writeU32BE($page)
+        self::appendPage($journal, $original, $start, $pageSize)
+        $journal->writeU32BE(self::pageChecksum($original, $start, $pageSize, $nonce))
+        $page++
+    }
+    return $journal
+}
 
-    private static func installFileSyncCount(): int {
-        // JossOS::installFileNew syncs the staging file and, on POSIX hard-link publication,
-        // also syncs the parent directory.
-        return (__joss_directory_normalize("\\") == "/") ? 1 : 2
+// The caller supplies matching, validated database images in an
+// application-owned directory. Keep the inode so SQLite locks still apply.
+public static func commitImage(string $path, JossBytes $expected, JossBytes $replacement, int $maxBytes): void {
+    int $database = JossOS::openLockableRaw($path, true)
+    guard ($database != 0) : {
+        throw "SQLite commit could not open the database"
     }
+    try {
+        self::lockDatabase($database)
+        self::commitWithLock($database, $path, $expected, $replacement, $maxBytes)
+    }  catch ($error) {
+        JossOS::fcloseRaw($database)
+        throw $error
+    }
+    guard (JossOS::fcloseRaw($database) == 0) : {
+        throw "SQLite image was committed but closing the database failed"
+    }
+}
 
-    // Encode every original page so a full image rewrite can be rolled back,
-    // including a rewrite that grows or shrinks the database.
-    public static func encodeFull(JossBytes $original, int $maxBytes): JossBytes {
-        guard ($original->len() <= $maxBytes && $original->len() <= 1073741824) : {
-            throw "SQLite rollback source exceeds the configured limit or reaches the locking page"
-        }
-        map $header = JossSQLiteFormat::parseHeader($original)
-        int $pageSize = $header["pageSize"]
-        int $length = $original->len()
-        guard ($header["readVersion"] == 1 && $header["writeVersion"] == 1 && $length >= $pageSize && $length % $pageSize == 0) : {
-            throw "SQLite rollback encoding requires a complete rollback-mode database image"
-        }
-        int $pages = intval($length / $pageSize)
-        guard ($pageSize + $pages * ($pageSize + 8) <= $maxBytes) : {
-            throw "SQLite rollback journal exceeds the configured byte limit"
-        }
-
-        array<int> $random = __joss_csprng_read32()
-        int $nonce = ($random[0] * 16777216) + ($random[1] * 65536) + ($random[2] * 256) + $random[3]
-        JossBytes $journal = new JossBytes()
-        $journal->writeU32BE(3654616569)
-        $journal->writeU32BE(547447767)
-        $journal->writeU32BE($pages)
-        $journal->writeU32BE($nonce)
-        $journal->writeU32BE($pages)
-        // The staged journal is written as a whole. Pad the header to one page.
-        $journal->writeU32BE($pageSize)
-        $journal->writeU32BE($pageSize)
-        while ($journal->len() < $pageSize) {
-            $journal->writeU8(0)
-        }
-        int $page = 1
-        while ($page <= $pages) {
-            int $start = ($page - 1) * $pageSize
-            $journal->writeU32BE($page)
-            self::appendPage($journal, $original, $start, $pageSize)
-            $journal->writeU32BE(self::pageChecksum($original, $start, $pageSize, $nonce))
-            $page++
-        }
-        return $journal
-    }
-
-    // The caller supplies matching, validated database images in an
-    // application-owned directory. Keep the inode so SQLite locks still apply.
-    public static func commitImage(string $path, JossBytes $expected, JossBytes $replacement, int $maxBytes): void {
-        int $database = JossOS::openLockableRaw($path, true)
-        guard ($database != 0) : {
-            throw "SQLite commit could not open the database"
-        }
-        try {
-            self::lockDatabase($database)
-            self::commitWithLock($database, $path, $expected, $replacement, $maxBytes)
-        }  catch ($error) {
-            JossOS::fcloseRaw($database)
-            throw $error
-        }
-        guard (JossOS::fcloseRaw($database) == 0) : {
-            throw "SQLite image was committed but closing the database failed"
-        }
-    }
-
-    // Reads only the 100-byte SQLite header metadata without failing on missing or empty files.
-    public static func readHeaderMeta(string $path): map {
-        bool $hasJournal = ($path != "") && file_exists($path . "-journal")
-        bool $hasWal = ($path != "") && file_exists($path . "-wal")
-        map $missing = {
-        "exists": false,
-        "size": 0,
-        "changeCounter": 0,
-        "schemaCookie": 0,
-        "pageSize": 0,
-        "writeVersion": 0,
-        "hasJournal": $hasJournal,
-        "hasWal": $hasWal
-    }
-    guard ($path != "" && __joss_binary_length($path) < 0 && file_exists($path) && is_file($path)) : {
-        return $missing
-    }
-    int $stream = JossOS::fopenRaw($path, "rb")
-    guard ($stream != 0) : {
-        return {
-        "exists": true,
-        "size": 0,
-        "changeCounter": 0,
-        "schemaCookie": 0,
-        "pageSize": 0,
-        "writeVersion": 0,
-        "hasJournal": $hasJournal,
-        "hasWal": $hasWal
-    }
+// Reads only the 100-byte SQLite header metadata without failing on missing or empty files.
+public static func readHeaderMeta(string $path): map {
+    bool $hasJournal = ($path != "") && file_exists($path . "-journal")
+    bool $hasWal = ($path != "") && file_exists($path . "-wal")
+    map $missing = {
+    "exists": false,
+    "size": 0,
+    "changeCounter": 0,
+    "schemaCookie": 0,
+    "pageSize": 0,
+    "writeVersion": 0,
+    "hasJournal": $hasJournal,
+    "hasWal": $hasWal
+}
+guard ($path != "" && __joss_binary_length($path) < 0 && file_exists($path) && is_file($path)) : {
+    return $missing
+}
+int $stream = JossOS::fopenRaw($path, "rb")
+guard ($stream != 0) : {
+    return {
+    "exists": true,
+    "size": 0,
+    "changeCounter": 0,
+    "schemaCookie": 0,
+    "pageSize": 0,
+    "writeVersion": 0,
+    "hasJournal": $hasJournal,
+    "hasWal": $hasWal
+}
 }
 int $size = 0
 JossBytes $headerBytes = new JossBytes()

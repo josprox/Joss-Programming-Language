@@ -43,6 +43,7 @@
       "std/auth/crypto_host.joss:joss_csprng_bytes": 1,
       "std/date/posix_clock.joss:clock_gettime": 1,
       "std/date/posix_clock.joss:localtime_r": 1,
+      "std/date/posix_clock.joss:time": 1,
       "std/date/task_timer.joss:__joss_timer_cancel": 1,
       "std/date/task_timer.joss:__joss_timer_enqueue": 1,
       "std/date/timer.joss:joss_timer_wait": 1,
@@ -176,6 +177,7 @@
       "std/sys/channel_pipe.darwin.joss:__joss_darwin_event_poll": 1,
       "std/sys/channel_pipe.darwin.joss:__joss_darwin_event_write": 1,
       "std/sys/cpu.windows.joss:GetProcessTimes": 1,
+      "std/sys/cpu.windows.joss:GetThreadTimes": 1,
       "std/sys/desktop.windows.joss:EnumWindows": 1,
       "std/sys/desktop.windows.joss:ExitProcess": 1,
       "std/sys/desktop.windows.joss:GetProcessId": 1,
@@ -525,7 +527,7 @@
       "std/sys/channel_events.windows.joss:__joss_channel_event_new": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_signal": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_wait": 1,
-      "std/sys/cpu.windows.joss:__joss_cpu_micros": 1,
+      "std/sys/cpu.windows.joss:__joss_win_clock_query": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_find_window": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_open": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_watch": 1,
@@ -1126,7 +1128,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/cpu.windows.joss:__joss_cpu_micros"
+        "std/sys/cpu.windows.joss:__joss_win_clock_query"
       ],
       "variants": [
         {
@@ -1155,6 +1157,25 @@
           "mode": "JIT+AOT",
           "labels": [
             "GetSystemTimeAsFileTime"
+          ],
+          "abi": "win64",
+          "library": "KERNEL32.dll"
+        }
+      ]
+    },
+    "extern:GetThreadTimes": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query"
+      ],
+      "variants": [
+        {
+          "source": "std/sys/cpu.windows.joss:GetThreadTimes",
+          "platform": "windows/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "GetThreadTimes"
           ],
           "abi": "win64",
           "library": "KERNEL32.dll"
@@ -1341,6 +1362,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query",
         "std/sys/gc_probe.windows.joss:__joss_gc_measure"
       ],
       "variants": [
@@ -1360,6 +1382,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/sys/cpu.windows.joss:__joss_win_clock_query",
         "std/sys/gc_probe.windows.joss:__joss_gc_measure"
       ],
       "variants": [
@@ -5279,7 +5302,9 @@
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
         "std/mem/diagnostics.joss:__joss_memory_collect_if_due",
         "std/mem/diagnostics.joss:__joss_memory_loop_poll",
-        "std/mem/diagnostics.joss:__joss_memory_watchdog_tick"
+        "std/mem/diagnostics.joss:__joss_memory_watchdog_tick",
+        "std/system/profiler.joss:JossProfiler_enter",
+        "std/system/profiler.joss:JossProfiler_exit"
       ],
       "variants": [
         {
@@ -5884,7 +5909,11 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/channel.joss:JossNativeChannel_receivePermit",
         "std/system/channel.joss:JossNativeChannel_sendPermit",
-        "std/system/cron_scheduler.joss:__joss_cron_run_scoped"
+        "std/system/cron_scheduler.joss:__joss_cron_run_scoped",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_recordRequest",
+        "std/system/profiler.joss:JossProfiler_registerSite"
       ],
       "variants": [
         {
@@ -5953,7 +5982,11 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/channel.joss:JossNativeChannel_receivePermit",
         "std/system/channel.joss:JossNativeChannel_sendPermit",
-        "std/system/cron_scheduler.joss:__joss_cron_run_scoped"
+        "std/system/cron_scheduler.joss:__joss_cron_run_scoped",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_recordRequest",
+        "std/system/profiler.joss:JossProfiler_registerSite"
       ],
       "variants": [
         {
@@ -6967,6 +7000,63 @@
           ],
           "abi": "C",
           "library": "/usr/lib/libSystem.B.dylib"
+        }
+      ]
+    },
+    "extern:time": {
+      "family": "extern",
+      "status": "pending",
+      "callers": [
+        "std/auth/auth.joss:Auth_challengeToken",
+        "std/auth/auth.joss:Auth_create",
+        "std/auth/auth.joss:Auth_forgotPassword",
+        "std/auth/auth.joss:Auth_issueToken",
+        "std/auth/auth.joss:Auth_refresh",
+        "std/auth/crypto_host.joss:__joss_builtin_jwt_verify",
+        "std/auth/crypto_host.joss:__joss_builtin_totp_generate",
+        "std/auth/crypto_host.joss:__joss_builtin_totp_verify",
+        "std/auth/tls12_connection.joss:JossTLS12Connection_negotiate",
+        "std/auth/tls13_connection.joss:JossTLS13Connection_negotiate",
+        "std/auth/x509_store.joss:JossX509Store_findMatching",
+        "std/database/session_storage.joss:JossDatabaseSessions_initialize",
+        "std/database/sqlite_value.joss:JossSQLiteValue_callScalar",
+        "std/database/sqlite_value.joss:JossSQLiteValue_currentTimestampUtc",
+        "std/date/datetime.joss:__joss_builtin_date",
+        "std/date/datetime.joss:__joss_builtin_gmdate",
+        "std/date/datetime.joss:__joss_host_DateTime_now",
+        "std/date/now.joss:now",
+        "std/date/posix_clock.joss:__joss_posix_time",
+        "std/http/csrf.joss:Csrf_token",
+        "std/http/ratelimit.joss:RateLimiter_check",
+        "std/http/ratelimit.joss:RateLimiter_hit",
+        "std/http/runtime_helpers.joss:JossHttpPeer_Init",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_loadMemory",
+        "std/http/runtime_helpers.joss:JossSessionRuntimeState_saveMemory",
+        "std/http/runtime_helpers.joss:__joss_http_parse_multipart",
+        "std/http/runtime_helpers.joss:__joss_http_serve_concurrent",
+        "std/http/runtime_helpers.joss:__joss_rate_limit_check",
+        "std/http/runtime_helpers.joss:__joss_session_load",
+        "std/http/runtime_helpers.joss:__joss_session_save",
+        "std/http/server.joss:HttpServer_prepareResponse",
+        "std/http/session.joss:Session_startHttp",
+        "std/strings/strings.joss:str_random",
+        "std/system/cache.joss:JossCache_get",
+        "std/system/cache.joss:JossCache_has",
+        "std/system/cache.joss:JossCache_put",
+        "std/system/cpu.joss:CPUWatch_accepted",
+        "std/system/cpu.joss:CPUWatch_begin",
+        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts"
+      ],
+      "variants": [
+        {
+          "source": "std/date/posix_clock.joss:time",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "time"
+          ],
+          "abi": "C",
+          "library": "c"
         }
       ]
     },
@@ -8312,6 +8402,20 @@
         }
       ]
     },
+    "ir:profCall": {
+      "family": "ir",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/profiler.go:profCall",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "dynamic": [
+            "CallInst.Callee(callee)"
+          ]
+        }
+      ]
+    },
     "ir:synthesizeGranDBSeedTables": {
       "family": "database",
       "status": "partial",
@@ -8852,7 +8956,7 @@
         }
       ]
     },
-    "joss:buildNativeProgram": {
+    "joss:buildNativeProgramWithOptions": {
       "family": "driver",
       "status": "pending",
       "callers": [
@@ -8860,9 +8964,9 @@
       ],
       "variants": [
         {
-          "source": "cmd/joss/main.go:buildNativeProgram",
+          "source": "cmd/joss/main.go:buildNativeProgramWithOptions",
           "platform": "any/any",
-          "mode": "AOT",
+          "mode": "JIT+AOT",
           "calls": [
             "native:BuildProgram",
             "native:HostTarget",
@@ -8908,16 +9012,16 @@
         }
       ]
     },
-    "joss:executeScript": {
+    "joss:executeScriptWithProfile": {
       "family": "driver",
       "status": "pending",
       "variants": [
         {
-          "source": "cmd/joss/main.go:executeScript",
+          "source": "cmd/joss/main.go:executeScriptWithProfile",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "joss:executeViaNativeLLVMJIT",
+            "joss:executeViaNativeLLVMJITWithProfiler",
             "native:HostTarget",
             "native:SelectCodeEmitter"
           ],
@@ -8927,15 +9031,15 @@
         }
       ]
     },
-    "joss:executeViaNativeLLVMJIT": {
+    "joss:executeViaNativeLLVMJITWithProfiler": {
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:executeScript"
+        "joss:executeScriptWithProfile"
       ],
       "variants": [
         {
-          "source": "cmd/joss/jit_llvm.go:executeViaNativeLLVMJIT",
+          "source": "cmd/joss/jit_llvm.go:executeViaNativeLLVMJITWithProfiler",
           "platform": "any/any",
           "mode": "JIT",
           "calls": [
@@ -8955,7 +9059,7 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "joss:buildNativeProgram",
+            "joss:buildNativeProgramWithOptions",
             "joss:parseBuildBackend",
             "native:ParseTarget"
           ]
@@ -8997,10 +9101,10 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "tester:Runner.runTestFile"
       ],
       "variants": [
@@ -9209,11 +9313,11 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeScript",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeScriptWithProfile",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "joss:handleTargetsCommand",
         "native:JossNativeBackend.CompileInMemory",
         "native:LookupTargetCapabilities",
@@ -9309,6 +9413,17 @@
       "variants": [
         {
           "source": "pkg/backend/native/joss_backend.go:JossNativeBackend.NeedsHostBridge",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:JossNativeBackend.SetCompilerProfiler": {
+      "family": "system",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_backend.go:JossNativeBackend.SetCompilerProfiler",
           "platform": "any/any",
           "mode": "JIT+AOT"
         }
@@ -9417,7 +9532,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:handleBuildCommand",
         "joss:handleTargetsCommand"
       ],
@@ -9459,7 +9574,7 @@
       "status": "pending",
       "callers": [
         "joss:executeInlineNativePlan",
-        "joss:executeScript",
+        "joss:executeScriptWithProfile",
         "native:emitterForBuild"
       ],
       "variants": [
@@ -9631,10 +9746,10 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgram",
+        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
-        "joss:executeViaNativeLLVMJIT",
+        "joss:executeViaNativeLLVMJITWithProfiler",
         "native:ValidateAOTCapabilities"
       ],
       "variants": [
@@ -16057,12 +16172,9 @@
       "callers": [
         "std/date/posix_clock.joss:__joss_darwin_microtime",
         "std/date/posix_clock.joss:__joss_posix_microtime",
-        "std/date/posix_clock.joss:__joss_posix_time",
         "symbol:__joss_darwin_microtime",
         "symbol:__joss_posix_microtime",
-        "symbol:__joss_posix_time",
-        "symbol:microtime",
-        "symbol:time"
+        "symbol:microtime"
       ],
       "joss_owners": [
         "std/date/posix_clock.joss:__joss_posix_instant"
@@ -16161,7 +16273,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -16173,7 +16285,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -16185,7 +16297,7 @@
             "__joss_posix_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         }
       ]
@@ -18099,6 +18211,7 @@
         "std/sys/os.joss:JossOS_installFileNew",
         "std/sys/os.joss:JossOS_systemRaw",
         "std/system/io_streams.joss:__joss_stream_byte_length",
+        "std/system/profiler.joss:JossProfiler_emitLine",
         "std/system/redis_host.joss:__joss_redis_header",
         "std/system/redis_host.joss:__joss_redis_unsigned",
         "std/websocket/websocket.joss:__joss_ws_nonce",
@@ -19242,6 +19355,7 @@
         "std/http/runtime_helpers.joss:__joss_jwt_parse_verified",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_prepareResponse",
+        "std/http/server.joss:HttpServer_readHttpRequest",
         "std/http/server.joss:HttpServer_staticCacheHeader",
         "std/http/server.joss:HttpServer_writeLog",
         "std/http/session.joss:Session_saveHttp",
@@ -19295,6 +19409,9 @@
         "std/system/cron_scheduler.joss:JossCronScheduler_count",
         "std/system/cron_scheduler.joss:JossCronScheduler_register",
         "std/system/cron_scheduler.joss:JossCronScheduler_tick",
+        "std/system/profiler.joss:JossProfiler_flush",
+        "std/system/profiler.joss:JossProfiler_initUnlocked",
+        "std/system/profiler.joss:JossProfiler_sortActiveSites",
         "std/system/redis_host.joss:__joss_redis_header",
         "std/system/zip_host.joss:JossZipArchive_checksum",
         "std/system/zip_host.joss:JossZipArchive_readArchive",
@@ -20970,8 +21087,6 @@
       "family": "system",
       "status": "partial",
       "callers": [
-        "std/database/db_native.joss:__joss_db_execute",
-        "std/database/db_native.joss:__joss_db_query",
         "std/http/client_host.joss:__joss_host_Http_request",
         "std/http/server.joss:HttpServer_readHttpRequest",
         "std/system/cpu.joss:CPUWatch_requestMetrics",
@@ -21503,6 +21618,7 @@
         "std/system/io_streams.joss:__joss_host_StreamReader_readLine",
         "std/system/io_streams.joss:__joss_host_StreamReader_readToEnd",
         "std/system/io_streams.joss:__joss_open_stream_adapter",
+        "std/system/profiler.joss:JossProfiler_flush",
         "std/system/redis_host.joss:__joss_host_Redis_set",
         "std/system/redis_host.joss:__joss_host_Redis_ttl",
         "std/system/redis_host.joss:__joss_redis_header",
@@ -21557,6 +21673,7 @@
         "std/date/datetime.joss:__joss_builtin_gmdate",
         "std/date/datetime.joss:__joss_host_DateTime_now",
         "std/date/now.joss:now",
+        "std/date/posix_clock.joss:__joss_posix_time",
         "std/http/csrf.joss:Csrf_token",
         "std/http/ratelimit.joss:RateLimiter_check",
         "std/http/ratelimit.joss:RateLimiter_hit",
@@ -21576,7 +21693,9 @@
         "std/system/cache.joss:JossCache_put",
         "std/system/cpu.joss:CPUWatch_accepted",
         "std/system/cpu.joss:CPUWatch_begin",
-        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts"
+        "std/system/cron_scheduler.joss:JossCronScheduler_currentParts",
+        "symbol:__joss_posix_time",
+        "symbol:time"
       ],
       "joss_owners": [
         "std/date/posix_clock.joss:__joss_posix_time",
@@ -21592,7 +21711,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -21604,7 +21723,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {
@@ -21616,7 +21735,7 @@
             "fn_time"
           ],
           "references": [
-            "__joss_posix_instant"
+            "time"
           ]
         },
         {

@@ -8,6 +8,15 @@ import (
 	"github.com/jossecurity/joss/pkg/typesystem"
 )
 
+// SourceOrigin records the logical source identity of a function or instruction
+// span so profiling and diagnostics attribute inlined code to the original callee.
+type SourceOrigin struct {
+	FuncName    string
+	File        string
+	Line        int
+	InlinedFrom string
+}
+
 // BasicBlock representa una secuencia lineal de instrucciones sin saltos intermedios,
 // terminada obligatoriamente por una instrucción Terminator.
 type BasicBlock struct {
@@ -16,6 +25,7 @@ type BasicBlock struct {
 	Instructions []Instruction
 	Terminator   Terminator
 	Predecessors []*BasicBlock
+	Origins      map[Instruction]*SourceOrigin
 }
 
 func NewBasicBlock(id int, label string) *BasicBlock {
@@ -29,6 +39,34 @@ func NewBasicBlock(id int, label string) *BasicBlock {
 
 func (b *BasicBlock) AddInstruction(inst Instruction) {
 	b.Instructions = append(b.Instructions, inst)
+}
+
+func (b *BasicBlock) SetOrigin(inst Instruction, origin SourceOrigin) {
+	if b == nil || inst == nil {
+		return
+	}
+	if b.Origins == nil {
+		b.Origins = make(map[Instruction]*SourceOrigin)
+	}
+	o := origin
+	b.Origins[inst] = &o
+}
+
+func (b *BasicBlock) OriginOf(inst Instruction) *SourceOrigin {
+	if b == nil || inst == nil || b.Origins == nil {
+		return nil
+	}
+	return b.Origins[inst]
+}
+
+func (b *BasicBlock) CopyOrigin(from, to Instruction) {
+	if b == nil || from == nil || to == nil || b.Origins == nil {
+		return
+	}
+	if o, ok := b.Origins[from]; ok && o != nil {
+		cp := *o
+		b.Origins[to] = &cp
+	}
 }
 
 func (b *BasicBlock) SetTerminator(term Terminator) {
@@ -55,6 +93,25 @@ type Function struct {
 	Attributes  map[string]string
 	SourceFile  string
 	SourceLine  int
+}
+
+// Origin returns the logical SourceOrigin for this function, preserving
+// source_function metadata emitted by transformations such as Auto-DP.
+func (fn *Function) Origin() SourceOrigin {
+	if fn == nil {
+		return SourceOrigin{}
+	}
+	name := fn.Name
+	if fn.Attributes != nil {
+		if src := fn.Attributes["source_function"]; src != "" {
+			name = src
+		}
+	}
+	return SourceOrigin{
+		FuncName: name,
+		File:     fn.SourceFile,
+		Line:     fn.SourceLine,
+	}
 }
 
 func NewFunction(name string, returnType Type) *Function {

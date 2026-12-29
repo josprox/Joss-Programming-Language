@@ -43,6 +43,8 @@ type Lowerer struct {
 	OptLevel                       int
 	disableComplexityOptimizations bool
 	disableAutoDP                  bool
+	enableProfile                  bool
+	compilerProfiler               *CompilerProfiler
 	activeClosureCaptured          map[string]bool
 	activeClosureEnv               Value
 	pendingVirtualMethods          []pendingVirtualMethod
@@ -89,6 +91,14 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 	if l.prep == nil {
 		return nil, fmt.Errorf("lowerer: PreparedProgram es nil")
 	}
+
+	lowerTok := l.compilerProfiler.Start("lower")
+	lowerDone := false
+	defer func() {
+		if !lowerDone {
+			lowerTok.Stop(CountInstructions(l.prog), "insts")
+		}
+	}()
 
 	l.prog = NewProgram(name)
 	for _, unit := range l.prep.Units {
@@ -256,6 +266,11 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 		l.lowerAutoDP()
 	}
 	l.insertLoopGCPolls()
+	if l.enableProfile {
+		if err := l.ensureProfilerRuntime(); err != nil {
+			return nil, err
+		}
+	}
 	if err := l.lowerMissingReachableStdlibCalls(); err != nil {
 		return nil, err
 	}
@@ -271,8 +286,10 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 			main.EntryBlock.Instructions = append([]Instruction{&CallInst{Callee: init.Name}}, main.EntryBlock.Instructions...)
 		}
 	}
+	lowerDone = true
+	lowerTok.Stop(CountInstructions(l.prog), "insts")
 
-	if err := verifyAndOptimize(l.prog, l.OptLevel > 0, !l.disableComplexityOptimizations); err != nil {
+	if err := verifyAndOptimizeWithOptions(l.prog, l.OptLevel > 0, !l.disableComplexityOptimizations, l.enableProfile, l.compilerProfiler); err != nil {
 		return nil, err
 	}
 

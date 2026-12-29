@@ -7,7 +7,7 @@ func needsRawMemory(module string) bool {
 	case "sys/gc_probe.linux.joss", "sys/gc_probe.windows.joss", "sys/gc_probe.darwin.joss":
 		return true
 	case "sys/readiness.linux-amd64.joss", "sys/readiness.linux-arm64.joss", "sys/readiness.darwin-amd64.joss", "sys/readiness.darwin-arm64.joss", "sys/readiness.windows.joss",
-		"sys/cpu.linux-amd64.joss", "sys/cpu.linux-arm64.joss", "sys/cpu.darwin-amd64.joss", "sys/cpu.darwin-arm64.joss", "sys/cpu.posix.joss", "sys/cpu.windows.joss",
+		"sys/cpu.linux-amd64.joss", "sys/cpu.linux-arm64.joss", "sys/cpu.darwin-amd64.joss", "sys/cpu.darwin-arm64.joss", "sys/cpu.darwin.joss", "sys/cpu.posix.joss", "sys/cpu.windows.joss",
 		"net/socket_events.posix.joss", "net/socket_events.windows.joss", "net/socket_connect.joss", "net/socket_accept.joss", "net/socket_transfer.joss", "sys/socket_io.darwin.joss", "sys/socket_io.linux-amd64.joss", "sys/socket_io.linux-arm64.joss", "net/socket_poll.joss", "net/socket_object.joss", "mem/future_io.joss", "net/dial.joss", "net/listener.joss", "math/integer_value.joss", "date/posix_clock.joss", "date/timer.joss", "date/worker_delay.joss", "date/task_timer.joss", "date/timer_queue.joss", "date/windows_clock.joss", "auth/tls12_connection.joss", "auth/tls13_connection.joss", "auth/x509_store.joss", "compiler/autodp.joss",
 		"database/mysql_native.joss", "database/postgres_native.joss", "database/sqlserver_native.joss",
 		"sys/win32.joss",
@@ -30,7 +30,7 @@ func needsRawMemory(module string) bool {
 		"sys/file_syscalls.linux-amd64.joss", "sys/file_syscalls.linux-arm64.joss",
 		"sys/desktop.windows.joss", "sys/os.joss", "sys/file_reader.joss", "sys/environment.posix.joss", "sys/environment.windows.joss", "sys/tcp_address.linux.joss", "sys/linux.joss",
 		"sys/tcp_syscalls.linux-amd64.joss", "sys/tcp_syscalls.linux-arm64.joss",
-		"system/cache.joss", "system/channel.joss", "system/generator.joss", "system/events.joss", "system/io_streams.joss", "strings/utf8.joss",
+		"system/cache.joss", "system/channel.joss", "system/generator.joss", "system/events.joss", "system/io_streams.joss", "system/profiler.joss", "strings/utf8.joss",
 		"compiler/native/host/bridge.joss":
 		return true
 	}

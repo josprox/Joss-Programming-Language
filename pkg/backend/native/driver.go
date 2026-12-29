@@ -20,20 +20,21 @@ const (
 
 // BuildOptions configura la compilación nativa desde Joss Native IR.
 type BuildOptions struct {
-	Target        Target
-	Backend       BackendKind
-	OutputPath    string
-	Trace         bool
-	TraceDir      string
-	RuntimeSource string
-	Verbose       bool
-	Debug         bool
-	FastJIT       bool
-	Release       bool
-	GUI           bool
-	SeedTables    map[string][]map[string]string
-	StaticLibs    []string
-	ProjectDir    string
+	Target           Target
+	Backend          BackendKind
+	OutputPath       string
+	Trace            bool
+	TraceDir         string
+	RuntimeSource    string
+	Verbose          bool
+	Debug            bool
+	FastJIT          bool
+	Release          bool
+	GUI              bool
+	SeedTables       map[string][]map[string]string
+	StaticLibs       []string
+	ProjectDir       string
+	CompilerProfiler *ir.CompilerProfiler
 }
 
 // Legacy C11 web runtime selector removed in Fase 9: HTTP/WS/Cache execute on BackendNative.
@@ -105,6 +106,7 @@ func emitterForBuild(opts BuildOptions) NativeCodeEmitter {
 	emitter := SelectCodeEmitter(opts.Target, opts.GUI)
 	if native, ok := emitter.(*JossNativeBackend); ok {
 		native.executableOnly = !opts.Trace
+		native.profiler = opts.CompilerProfiler
 	}
 	if len(opts.SeedTables) > 0 {
 		emitter.SetSeedTables(opts.SeedTables)
@@ -211,8 +213,11 @@ func BuildProgram(prog *ir.Program, opts BuildOptions) (*BuildResult, error) {
 		if err := os.MkdirAll(filepath.Dir(outExe), 0755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(outExe, binBytes, 0755); err != nil {
-			return nil, fmt.Errorf("no se pudo escribir ejecutable nativo %s: %w", outExe, err)
+		writeTok := opts.CompilerProfiler.Start("write_bin")
+		writeErr := os.WriteFile(outExe, binBytes, 0755)
+		writeTok.Stop(int64(len(binBytes)), "bytes")
+		if writeErr != nil {
+			return nil, fmt.Errorf("no se pudo escribir ejecutable nativo %s: %w", outExe, writeErr)
 		}
 
 		res.NeedsHostBridge = mcBuilder.NeedsHostBridge()

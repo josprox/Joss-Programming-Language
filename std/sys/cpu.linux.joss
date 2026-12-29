@@ -1,0 +1,8 @@
+// Linux and Android clock_gettime identifiers.
+public func __joss_clock_mono_id(): int {
+    return 1
+}
+
+public func __joss_clock_thread_cpu_id(): int {
+    return 3
+}

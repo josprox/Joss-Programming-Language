@@ -380,6 +380,7 @@ func handleServerStart(args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	profOpts, args := parseProfileFlags(args)
 	noWatch := false
 	gui := false
 	bindHost := "127.0.0.1"
@@ -422,12 +423,16 @@ func handleServerStart(args []string) {
 		os.Exit(1)
 	}
 
-	if code := runServerSupervisor("main.joss", "", gui, extraArgs, noWatch, bindHost); code != 0 {
+	if code := runServerSupervisorWithProfile("main.joss", "", gui, extraArgs, noWatch, bindHost, profOpts); code != 0 {
 		os.Exit(code)
 	}
 }
 
 func runServerSupervisor(entryFile, outExe string, enableGUI bool, extraArgs []string, noWatch bool, bindHost string) (exitCode int) {
+	return runServerSupervisorWithProfile(entryFile, outExe, enableGUI, extraArgs, noWatch, bindHost, cliProfileOptions{})
+}
+
+func runServerSupervisorWithProfile(entryFile, outExe string, enableGUI bool, extraArgs []string, noWatch bool, bindHost string, profOpts cliProfileOptions) (exitCode int) {
 	selfExe, err := os.Executable()
 	if err != nil || selfExe == "" {
 		selfExe = "joss"
@@ -449,6 +454,7 @@ func runServerSupervisor(entryFile, outExe string, enableGUI bool, extraArgs []s
 		cmd.Stdin = os.Stdin
 		cmd.Env = append(serverChildEnv(enableGUI), "JOSS_STYLES_PRECOMPILED=1")
 		cmd.Env = append(cmd.Env, "JOSS_DEV_BIND="+bindHost)
+		cmd.Env = applyProfileEnv(cmd.Env, profOpts)
 		sigChan := make(chan os.Signal, 1)
 		signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 		defer signal.Stop(sigChan)
@@ -501,6 +507,7 @@ func runServerSupervisor(entryFile, outExe string, enableGUI bool, extraArgs []s
 		if hrHub != nil {
 			env = append(env, "JOSS_HOT_RELOAD_URL="+hrHub.url)
 		}
+		env = applyProfileEnv(env, profOpts)
 		cmd.Env = env
 		child, err := startManagedServerChild(cmd)
 		if err != nil {
@@ -661,6 +668,10 @@ func watchChangeCount(previous, current map[string]time.Time) int {
 // runScriptWithWatch runs a console/pure Joss script in live-watch mode,
 // automatically re-executing and updating terminal output in-place on file save.
 func runScriptWithWatch(filename string) {
+	runScriptWithWatchWithProfile(filename, cliProfileOptions{})
+}
+
+func runScriptWithWatchWithProfile(filename string, profOpts cliProfileOptions) {
 	selfExe, err := os.Executable()
 	if err != nil || selfExe == "" {
 		selfExe = "joss"
@@ -680,7 +691,7 @@ func runScriptWithWatch(filename string) {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.Stdin = os.Stdin
-		cmd.Env = append(os.Environ(), "JOSS_WATCH_CHILD=1")
+		cmd.Env = applyProfileEnv(append(os.Environ(), "JOSS_WATCH_CHILD=1"), profOpts)
 		_ = cmd.Run()
 	}
 

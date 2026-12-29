@@ -24,6 +24,13 @@ type PipelineOptions struct {
 	EncryptedEnvironment           []byte
 	DisableComplexityOptimizations bool
 	DisableAutoDP                  bool
+	EnableProfile                  bool
+	CompilerProfiler               *CompilerProfiler
+}
+
+// LowerAndVerifyWithOptions invokes LowerAndVerify with explicit PipelineOptions.
+func LowerAndVerifyWithOptions(prepared *analyzer.PreparedProgram, name string, reachability *analyzer.ReachabilityGraph, options PipelineOptions) (*Program, error) {
+	return LowerAndVerify(prepared, name, reachability, options)
 }
 
 // LowerAndVerify is the canonical PreparedProgram-to-IR pipeline used by
@@ -40,6 +47,8 @@ func LowerAndVerify(prepared *analyzer.PreparedProgram, name string, reachabilit
 		lowerer.disableComplexityOptimizations = options[0].DisableComplexityOptimizations
 		lowerer.disableAutoDP = options[0].DisableAutoDP
 		lowerer.encryptedEnvironment = options[0].EncryptedEnvironment
+		lowerer.enableProfile = options[0].EnableProfile
+		lowerer.compilerProfiler = options[0].CompilerProfiler
 	}
 	program, err := lowerer.LowerProgram(name)
 	if err != nil {
@@ -55,6 +64,10 @@ func LowerAndVerify(prepared *analyzer.PreparedProgram, name string, reachabilit
 // Keep all callers, including direct users of LowerProgram and
 // OptimizeProgram, on the same verification path.
 func verifyAndOptimize(program *Program, optimize, complexity bool) error {
+	return verifyAndOptimizeWithOptions(program, optimize, complexity, false, nil)
+}
+
+func verifyAndOptimizeWithOptions(program *Program, optimize, complexity, enableProfile bool, profiler *CompilerProfiler) error {
 	verifier := NewVerifier()
 	if optimize {
 		// Forwarding and dead code elimination can otherwise erase an
@@ -62,15 +75,42 @@ func verifyAndOptimize(program *Program, optimize, complexity bool) error {
 		if err := verifier.Verify(program); err != nil {
 			return &PipelineError{Stage: "pre-optimization verification", Err: err}
 		}
-		if err := optimizeProgram(program, complexity); err != nil {
+		var extraRoots []string
+		if enableProfile {
+			extraRoots = profilerRuntimeSymbols
+		}
+		optTok := profiler.Start("opt")
+		err := optimizeProgramWithOptions(program, complexity, extraRoots, false)
+		optTok.Stop(CountInstructions(program), "insts")
+		if err != nil {
 			return &PipelineError{Stage: "post-optimization verification", Err: err}
 		}
-		// The final pruning checkpoint verifies the entire resulting IR,
-		// including dominance. Nothing mutates it between that check and here.
+		if enableProfile {
+			if err := InstrumentProfiler(program); err != nil {
+				return &PipelineError{Stage: "profiler instrumentation", Err: err}
+			}
+		}
+		verifyTok := profiler.Start("verify")
+		verifyErr := verifier.Verify(program)
+		verifyTok.Stop(int64(len(program.Functions)), "funcs")
+		if verifyErr != nil {
+			return &PipelineError{Stage: "post-optimization verification", Err: verifyErr}
+		}
 		program.Verified = true
 		return nil
 	}
-	if err := verifier.Verify(program); err != nil {
+	if enableProfile {
+		if err := verifier.Verify(program); err != nil {
+			return &PipelineError{Stage: "verification", Err: err}
+		}
+		if err := InstrumentProfiler(program); err != nil {
+			return &PipelineError{Stage: "profiler instrumentation", Err: err}
+		}
+	}
+	verifyTok := profiler.Start("verify")
+	err := verifier.Verify(program)
+	verifyTok.Stop(int64(len(program.Functions)), "funcs")
+	if err != nil {
 		return &PipelineError{Stage: "verification", Err: err}
 	}
 	program.Verified = true

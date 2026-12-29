@@ -311,6 +311,9 @@ func reduceStrengthInBlocks(blocks []*BasicBlock) {
 					blk.Instructions[idx] = &MoveInst{Dest: b.Dest, Src: b.Left}
 				}
 			}
+			if blk.Instructions[idx] != inst {
+				blk.CopyOrigin(inst, blk.Instructions[idx])
+			}
 		}
 	}
 }

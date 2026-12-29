@@ -29,17 +29,55 @@ public static func ensureHooks() : void {
         guard ($session != null) : {
             throw "TLS connection is closed"
         }
-        return $session->writeString($data)
+        JossRequestMetrics? $trace = JossRequestMetrics::$active
+        ($trace == null) ? {
+            return $session->writeString($data)
+        }
+        int $t0 = __joss_clock_monotonic_ns()
+        int $written = 0
+        try {
+            $written = $session->writeString($data)
+        }  catch ($err) {
+            int $t1 = __joss_clock_monotonic_ns()
+            ($t0 >= 0 && $t1 >= $t0) ? {
+                $trace->recordTLS(false, intval(($t1 - $t0) / 1000))
+            }
+            throw $err
+        }
+        int $t1 = __joss_clock_monotonic_ns()
+        ($t0 >= 0 && $t1 >= $t0) ? {
+            $trace->recordTLS(false, intval(($t1 - $t0) / 1000))
+        }
+        return $written
     }
-    JossTLSSocketHooks::$receive = func(int $id, int $maxBytes): string {
+    JossTLSSocketHooks::$receive = func(int $id, int $maxBytes) : string {
         JossPureTLSSession|null $session = JossPureTLSRegistry::get($id)
         guard ($session != null) : {
             return ""
         }
         int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
-        return $session->readAvailableString($limit)
+        JossRequestMetrics? $trace = JossRequestMetrics::$active
+        ($trace == null) ? {
+            return $session->readAvailableString($limit)
+        }
+        int $t0 = __joss_clock_monotonic_ns()
+        string $chunk = ""
+        try {
+            $chunk = $session->readAvailableString($limit)
+        }  catch ($err) {
+            int $t1 = __joss_clock_monotonic_ns()
+            ($t0 >= 0 && $t1 >= $t0) ? {
+                $trace->recordTLS(false, intval(($t1 - $t0) / 1000))
+            }
+            throw $err
+        }
+        int $t1 = __joss_clock_monotonic_ns()
+        ($t0 >= 0 && $t1 >= $t0) ? {
+            $trace->recordTLS(false, intval(($t1 - $t0) / 1000))
+        }
+        return $chunk
     }
-    JossTLSSocketHooks::$close = func(int $id, mixed $socket): void {
+    JossTLSSocketHooks::$close = func(int $id, mixed $socket) : void {
         __joss_view_set_tls_id($socket, 0)
         JossPureTLSSession|null $session = JossPureTLSRegistry::take($id)
         ($session != null) ? {
@@ -64,7 +102,7 @@ public static func register(JossPureTLSSession $session) : int {
     return $id
 }
 
-public static func get(int $id): JossPureTLSSession|null {
+public static func get(int $id) : JossPureTLSSession|null {
     string $key = strval($id)
     int $lock = self::mutex()
     fn_Mutex_lock($lock)
@@ -103,9 +141,20 @@ public func __joss_native_Socket_tls(string $host, string $port) : mixed {
         }
     }
     JossPureTLSSession|null $session = null
+    JossRequestMetrics? $trace = JossRequestMetrics::$active
+    int $hsStartNs = ($trace != null) ? __joss_clock_monotonic_ns() : - 1
     try {
         $session = JossPureTLSSession::dial($host, $portNum, null)
     }  catch ($err) {
+        ($hsStartNs >= 0) ? {
+            int $hsEndNs = __joss_clock_monotonic_ns()
+            JossRequestMetrics? $errTrace = JossRequestMetrics::$active
+            ($errTrace != null) ? {
+                ($hsEndNs >= $hsStartNs) ? {
+                    $errTrace->recordTLS(true, intval(($hsEndNs - $hsStartNs) / 1000))
+                }
+            }
+        }
         string $lower = strtolower(strval($err))
         (strpos($lower, "executioncancelled") !== false || strpos($lower, "task cancelled") !== false) ? {
             $arenaRestored = true
@@ -113,6 +162,15 @@ public func __joss_native_Socket_tls(string $host, string $port) : mixed {
             throw "ExecutionCancelled: task cancelled"
         }
         return null
+    }
+    ($hsStartNs >= 0) ? {
+        int $hsEndNs = __joss_clock_monotonic_ns()
+        JossRequestMetrics? $okTrace = JossRequestMetrics::$active
+        ($okTrace != null) ? {
+            ($hsEndNs >= $hsStartNs) ? {
+                $okTrace->recordTLS(true, intval(($hsEndNs - $hsStartNs) / 1000))
+            }
+        }
     }
     guard ($session != null) : {
         return null

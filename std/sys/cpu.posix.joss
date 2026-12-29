@@ -1,7 +1,60 @@
+private class JossPosixClockScratch {
+    private static int $lock = 0
+    private static int $buf = 0
+    private static int $tlsKey = 0
+
+    public static func lock(): int {
+        (JossPosixClockScratch::$lock == 0) ? {
+            JossPosixClockScratch::$lock = fn_Mutex_new()
+        }
+        return JossPosixClockScratch::$lock
+    }
+
+    public static func buffer() : int {
+        (JossPosixClockScratch::$buf == 0) ? {
+            JossPosixClockScratch::$buf = JossOS::allocRaw(256)
+        }
+        return JossPosixClockScratch::$buf
+    }
+
+    public static func threadBuffer() : int {
+        int $key = JossPosixClockScratch::$tlsKey
+        ($key > 0) ? {
+            int $existing = __joss_worker_context_get($key)
+            ($existing != 0) ? {
+                return $existing
+            }
+        }
+        int $lock = JossPosixClockScratch::lock()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $key = JossPosixClockScratch::$tlsKey
+        ($key == 0) ? {
+            $key = __joss_worker_key_new()
+            guard ($key > 0) : {
+                return 0
+            }
+            JossPosixClockScratch::$tlsKey = $key
+        }
+        int $buf = __joss_worker_context_get($key)
+        ($buf != 0) ? {
+            return $buf
+        }
+        $buf = JossOS::allocRaw(64)
+        guard ($buf != 0 && __joss_worker_context_set($key, $buf)) : {
+            return 0
+        }
+        return $buf
+    }
+}
+
 // The first two timevals are user and system CPU. Darwin uses a 32-bit
 // microsecond field with padding, Linux uses a full word.
-public func __joss_cpu_micros(): int {
-    int $buf = JossOS::allocRaw(256)
+public func __joss_cpu_micros() : int {
+    int $lock = JossPosixClockScratch::lock()
+    fn_Mutex_lock($lock)
+    defer fn_Mutex_unlock($lock)
+    int $buf = JossPosixClockScratch::buffer()
     guard ($buf != 0) : {
         return - 1
     }
@@ -12,6 +65,21 @@ public func __joss_cpu_micros(): int {
         int $system = __joss_bit_and(__joss_mem_read_word($buf + 24), 4294967295)
         $value = $seconds * 1000000 + $user + $system
     }
-    JossOS::freeRaw($buf)
     return $value
+}
+
+public func __joss_clock_monotonic_ns() : int {
+    int $buf = JossPosixClockScratch::threadBuffer()
+    guard ($buf != 0) : {
+        return - 1
+    }
+    return __joss_clock_read_ns(__joss_clock_mono_id(), $buf)
+}
+
+public func __joss_clock_thread_cpu_ns(): int {
+    int $buf = JossPosixClockScratch::threadBuffer()
+    guard ($buf != 0) : {
+        return - 1
+    }
+    return __joss_clock_read_ns(__joss_clock_thread_cpu_id(), $buf)
 }

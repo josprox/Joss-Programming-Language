@@ -1,0 +1,12 @@
+// Darwin clock_gettime identifiers: CLOCK_MONOTONIC=6, CLOCK_THREAD_CPUTIME_ID=16.
+public func __joss_clock_mono_id(): int {
+    return 6
+}
+
+public func __joss_clock_thread_cpu_id(): int {
+    return 16
+}
+
+public func __joss_clock_read_ns(int $clockId, int $buf): int {
+    return __joss_posix_monotonic($clockId, $buf)
+}

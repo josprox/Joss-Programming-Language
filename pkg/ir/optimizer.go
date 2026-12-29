@@ -16,6 +16,10 @@ func OptimizeProgram(prog *Program) error {
 }
 
 func optimizeProgram(prog *Program, optimizeComplexity bool) error {
+	return optimizeProgramWithOptions(prog, optimizeComplexity, nil, true)
+}
+
+func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoots []string, verifyFinal bool) error {
 	if prog == nil {
 		return nil
 	}
@@ -30,6 +34,9 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 		return nil
 	}
 	finalCheckpoint := func(pass string) error {
+		if !verifyFinal {
+			return nil
+		}
 		if err := NewVerifier().Verify(prog); err != nil {
 			return fmt.Errorf("verificación posterior a %s: %w", pass, err)
 		}
@@ -117,7 +124,7 @@ func optimizeProgram(prog *Program, optimizeComplexity bool) error {
 	}
 
 	// Pase 6: Eliminación de funciones y variables globales inalcanzables (Dead Function Elimination)
-	EliminateDeadFunctions(prog)
+	eliminateDeadFunctions(prog, extraRoots)
 	return finalCheckpoint("poda de funciones")
 }
 
@@ -226,10 +233,28 @@ func inlineInFunction(caller *Function, candidates map[string]*inlineCandidate) 
 				}
 			}
 
-			// Clonar instrucciones sustituyendo valores
+			// Clonar instrucciones sustituyendo valores y preservando el SourceOrigin del callee
+			candOrigin := cand.fn.Origin()
+			callerOrigin := caller.Origin()
+			baseOrigin := SourceOrigin{
+				FuncName:    candOrigin.FuncName,
+				File:        candOrigin.File,
+				Line:        candOrigin.Line,
+				InlinedFrom: callerOrigin.FuncName,
+			}
 			for _, cInst := range cand.bb.Instructions {
 				cloned := cloneInstructionWithRemap(caller, cInst, valMap)
 				if cloned != nil {
+					instOrigin := baseOrigin
+					if existing := cand.bb.OriginOf(cInst); existing != nil {
+						instOrigin = SourceOrigin{
+							FuncName:    existing.FuncName,
+							File:        existing.File,
+							Line:        existing.Line,
+							InlinedFrom: callerOrigin.FuncName,
+						}
+					}
+					blk.SetOrigin(cloned, instOrigin)
 					newInsts = append(newInsts, cloned)
 				}
 			}
@@ -237,10 +262,12 @@ func inlineInFunction(caller *Function, candidates map[string]*inlineCandidate) 
 			// Si la llamada esperaba un resultado, asignarlo del retorno del callee
 			if call.Dest != nil && cand.retVal != nil {
 				retV := remapVal(cand.retVal, valMap)
-				newInsts = append(newInsts, &MoveInst{
+				retMove := &MoveInst{
 					Dest: call.Dest,
 					Src:  retV,
-				})
+				}
+				blk.SetOrigin(retMove, baseOrigin)
+				newInsts = append(newInsts, retMove)
 			}
 		}
 
@@ -531,10 +558,12 @@ func forwardBlocksLocalLoads(blocks []*BasicBlock, allocaIDs map[int]bool) {
 				if ptrTemp, ok := i.Ptr.(*TempValue); ok && allocaIDs[ptrTemp.ID] {
 					if existingVal, exists := availMap[ptrTemp.ID]; exists && i.Dest != nil && existingVal != nil && i.Dest.Type().Equal(existingVal.Type()) {
 						// Transformar en MoveInst directo: %dest = move %existingVal
-						newInsts = append(newInsts, &MoveInst{
+						mv := &MoveInst{
 							Dest: i.Dest,
 							Src:  existingVal,
-						})
+						}
+						blk.CopyOrigin(inst, mv)
+						newInsts = append(newInsts, mv)
 						continue
 					}
 					// Registrar este valor como disponible para cargas posteriores del mismo puntero
@@ -679,14 +708,19 @@ func HoistLoopInvariantLoads(fn *Function) {
 						if eligible[ptrTemp.ID] && !storedPtrs[ptrTemp.ID] {
 							if alreadyHoistedVal, exists := hoistedMap[ptrTemp.ID]; exists && load.Dest != nil && alreadyHoistedVal != nil && load.Dest.Type().Kind == alreadyHoistedVal.Type().Kind {
 								// Ya fue elevado para este mismo puntero: reemplazar por un Move directo
-								remainingInsts = append(remainingInsts, &MoveInst{
+								mv := &MoveInst{
 									Dest: load.Dest,
 									Src:  alreadyHoistedVal,
-								})
+								}
+								blk.CopyOrigin(load, mv)
+								remainingInsts = append(remainingInsts, mv)
 								continue
 							}
 							// Elevar carga al preheader
 							hoistedMap[ptrTemp.ID] = load.Dest
+							if origin := blk.OriginOf(load); origin != nil {
+								preheader.SetOrigin(load, *origin)
+							}
 							preheader.AddInstruction(load)
 							continue
 						}
@@ -1174,10 +1208,12 @@ func FoldConstants(fn *Function) {
 						if valid {
 							folded := NewConstInt(res, i.Dest.Type())
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1206,10 +1242,12 @@ func FoldConstants(fn *Function) {
 						}
 						folded := NewConstBool(res)
 						constMap[i.Dest] = folded
-						newInsts = append(newInsts, &MoveInst{
+						mv := &MoveInst{
 							Dest: i.Dest,
 							Src:  folded,
-						})
+						}
+						blk.CopyOrigin(inst, mv)
+						newInsts = append(newInsts, mv)
 						continue
 					}
 
@@ -1218,20 +1256,24 @@ func FoldConstants(fn *Function) {
 						if cVal, ok := i.Val.(*ConstInt); ok && i.Dest != nil {
 							folded := NewConstInt(-cVal.Val, i.Dest.Type())
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					} else if i.Op == OpNot {
 						if cVal, ok := i.Val.(*ConstBool); ok && i.Dest != nil {
 							folded := NewConstBool(!cVal.Val)
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1242,26 +1284,32 @@ func FoldConstants(fn *Function) {
 						if okLeft && okRight {
 							folded := NewConstString(sLeft.Val + sRight.Val)
 							constMap[i.Dest] = folded
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  folded,
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 						if okLeft && sLeft.Val == "" && i.Args[1].Type().Kind == TypeKindString {
 							constMap[i.Dest] = i.Args[1]
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  i.Args[1],
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 						if okRight && sRight.Val == "" && i.Args[0].Type().Kind == TypeKindString {
 							constMap[i.Dest] = i.Args[0]
-							newInsts = append(newInsts, &MoveInst{
+							mv := &MoveInst{
 								Dest: i.Dest,
 								Src:  i.Args[0],
-							})
+							}
+							blk.CopyOrigin(inst, mv)
+							newInsts = append(newInsts, mv)
 							continue
 						}
 					}
@@ -1282,6 +1330,10 @@ func FoldConstants(fn *Function) {
 // no utilizados de la stdlib y funciones hoja completamente inlineadas).
 // Si el programa no define main ni Main (p. ej. módulos sintéticos de tests unitarios), no poda nada.
 func EliminateDeadFunctions(prog *Program) {
+	eliminateDeadFunctions(prog, nil)
+}
+
+func eliminateDeadFunctions(prog *Program, extraRoots []string) {
 	if prog == nil || len(prog.Functions) == 0 {
 		return
 	}
@@ -1306,6 +1358,9 @@ func EliminateDeadFunctions(prog *Program) {
 	enqueue("__joss_init")
 	enqueue("__joss_init_static_globals")
 	enqueue("__joss_http_dispatch")
+	for _, name := range extraRoots {
+		enqueue(name)
+	}
 	for _, name := range analyzer.SchedulerRuntimeRoots() {
 		enqueue(name)
 	}
@@ -1492,7 +1547,9 @@ func EliminateRedundantBoxing(fn *Function) {
 				}
 				if tv, ok := i.Val.(*TempValue); ok {
 					if orig, found := boxedFrom[tv.ID]; found && orig.Type().Kind == i.Dest.Type().Kind {
-						bb.Instructions[idx] = &MoveInst{Dest: i.Dest, Src: orig}
+						mv := &MoveInst{Dest: i.Dest, Src: orig}
+						bb.CopyOrigin(inst, mv)
+						bb.Instructions[idx] = mv
 					}
 				}
 			}
