@@ -35,7 +35,10 @@ func TestSchedulerDirectIR(t *testing.T) {
 
 func TestChannelEventOwners(t *testing.T) {
 	for _, osName := range []string{"windows", "darwin", "linux", "android"} {
-		source := channelEventSource(osName)
+		source := posixEventSource
+		if osName == "windows" {
+			source = windowsEventSource
+		}
 		prog := NewProgram("events")
 		linked, err := LinkChannelEvents(prog, osName)
 		if err != nil {

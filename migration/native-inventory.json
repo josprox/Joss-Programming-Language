@@ -166,10 +166,10 @@
       "std/net/socket_transfer.joss:__joss_socket_recv_once": 1,
       "std/net/socket_transfer.joss:__joss_socket_send_once": 1,
       "std/sys/abi.posix.joss:joss_abi_arm64": 1,
-      "std/sys/channel_events.darwin.joss:close": 1,
-      "std/sys/channel_events.darwin.joss:pipe": 1,
-      "std/sys/channel_events.darwin.joss:poll": 1,
-      "std/sys/channel_events.darwin.joss:write": 1,
+      "std/sys/channel_events.posix.joss:close": 1,
+      "std/sys/channel_events.posix.joss:pipe": 1,
+      "std/sys/channel_events.posix.joss:poll": 1,
+      "std/sys/channel_events.posix.joss:write": 1,
       "std/sys/channel_events.windows.joss:CreateEventW": 1,
       "std/sys/channel_events.windows.joss:SetEvent": 1,
       "std/sys/channel_events.windows.joss:WaitForSingleObject": 1,
@@ -188,9 +188,8 @@
       "std/sys/desktop.windows.joss:joss_desktop_find_window_entry": 1,
       "std/sys/desktop.windows.joss:joss_desktop_watch_entry": 1,
       "std/sys/entropy.darwin.joss:arc4random_buf": 1,
-      "std/sys/environment.darwin.joss:getenv": 1,
-      "std/sys/environment.darwin.joss:joss_process_run": 1,
-      "std/sys/environment.linux.joss:joss_process_run": 1,
+      "std/sys/environment.posix.joss:getenv": 1,
+      "std/sys/environment.posix.joss:joss_process_run": 1,
       "std/sys/environment.windows.joss:GetEnvironmentVariableW": 1,
       "std/sys/environment.windows.joss:WideCharToMultiByte": 1,
       "std/sys/environment.windows.joss:__joss_win_CreateProcessA": 1,
@@ -514,11 +513,11 @@
       "std/net/socket_object.joss:__joss_tcp_socket": 1,
       "std/net/socket_poll.joss:__joss_socket_poll": 1,
       "std/net/socket_transfer.joss:__joss_socket_transfer": 1,
-      "std/sys/channel_events.darwin.joss:__joss_channel_event_destroy": 1,
-      "std/sys/channel_events.darwin.joss:__joss_channel_event_new": 1,
-      "std/sys/channel_events.darwin.joss:__joss_channel_event_signal": 1,
-      "std/sys/channel_events.darwin.joss:__joss_channel_event_wait": 1,
-      "std/sys/channel_events.darwin.joss:__joss_worker_timeout": 1,
+      "std/sys/channel_events.posix.joss:__joss_channel_event_destroy": 1,
+      "std/sys/channel_events.posix.joss:__joss_channel_event_new": 1,
+      "std/sys/channel_events.posix.joss:__joss_channel_event_signal": 1,
+      "std/sys/channel_events.posix.joss:__joss_channel_event_wait": 1,
+      "std/sys/channel_events.posix.joss:__joss_worker_timeout": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_destroy": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_new": 1,
       "std/sys/channel_events.windows.joss:__joss_channel_event_signal": 1,
@@ -527,7 +526,7 @@
       "std/sys/desktop.windows.joss:__joss_desktop_find_window": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_open": 1,
       "std/sys/desktop.windows.joss:__joss_desktop_watch": 1,
-      "std/sys/environment.darwin.joss:__joss_process_environment": 1,
+      "std/sys/environment.posix.joss:__joss_process_environment": 1,
       "std/sys/environment.windows.joss:__joss_process_environment": 1,
       "std/sys/environment.windows.joss:joss_process_run": 3,
       "std/sys/file_aio.darwin.joss:__joss_file_aio_wait": 1,
@@ -1800,11 +1799,6 @@
         "std/net/socket_object.joss:__joss_socket_darwin_dial",
         "std/net/socket_object.joss:__joss_socket_enable_option",
         "std/net/socket_object.joss:__joss_socket_resolve",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_new",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_signal",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_wait",
-        "std/sys/channel_events.linux.joss:__joss_worker_timeout",
-        "std/sys/environment.linux.joss:__joss_process_environment",
         "std/sys/environment.windows.joss:__joss_process_environment",
         "std/sys/file_overlapped.windows.joss:__joss_file_win_transfer",
         "std/sys/io_async.darwin.joss:__joss_file_aio_transfer",
@@ -3675,14 +3669,14 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/channel_events.darwin.joss:__joss_channel_event_destroy",
+        "std/sys/channel_events.posix.joss:__joss_channel_event_destroy",
         "std/system/generator.joss:JossGenerator_close",
         "std/system/generator.joss:JossGenerator_produce"
       ],
       "variants": [
         {
-          "source": "std/sys/channel_events.darwin.joss:close",
-          "platform": "darwin/any",
+          "source": "std/sys/channel_events.posix.joss:close",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "close"
@@ -4119,12 +4113,12 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/environment.darwin.joss:__joss_process_environment"
+        "std/sys/environment.posix.joss:__joss_process_environment"
       ],
       "variants": [
         {
-          "source": "std/sys/environment.darwin.joss:getenv",
-          "platform": "darwin/any",
+          "source": "std/sys/environment.posix.joss:getenv",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "getenv"
@@ -4138,17 +4132,11 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/channel_events.linux.joss:__joss_channel_event_destroy",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_new",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_signal",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_wait",
-        "std/sys/channel_events.linux.joss:__joss_worker_timeout",
         "std/sys/channel_pipe.linux.joss:__joss_pipe_close",
         "std/sys/channel_pipe.linux.joss:__joss_pipe_create",
         "std/sys/channel_pipe.linux.joss:__joss_pipe_wait",
         "std/sys/channel_pipe.linux.joss:__joss_pipe_write",
         "std/sys/entropy.linux.joss:__joss_csprng_fill",
-        "std/sys/environment.linux.joss:__joss_process_environment",
         "std/sys/gc_probe.linux.joss:__joss_gc_measure",
         "std/sys/io_async.darwin.joss:__joss_file_aio_append",
         "std/sys/io_async.darwin.joss:__joss_file_aio_cancel",
@@ -5663,17 +5651,8 @@
       ],
       "variants": [
         {
-          "source": "std/sys/environment.darwin.joss:joss_process_run",
-          "platform": "darwin/any",
-          "mode": "JIT+AOT",
-          "labels": [
-            "joss_process_run"
-          ],
-          "abi": "C"
-        },
-        {
-          "source": "std/sys/environment.linux.joss:joss_process_run",
-          "platform": "linux/any",
+          "source": "std/sys/environment.posix.joss:joss_process_run",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "joss_process_run"
@@ -5766,8 +5745,7 @@
         "std/strings/utf8.joss:__joss_utf8_length",
         "std/strings/utf8.joss:__joss_utf8_strpos",
         "std/strings/utf8.joss:__joss_utf8_substr",
-        "std/sys/environment.darwin.joss:__joss_process_environment",
-        "std/sys/environment.linux.joss:__joss_process_environment"
+        "std/sys/environment.posix.joss:__joss_process_environment"
       ],
       "variants": [
         {
@@ -6724,12 +6702,12 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/channel_events.darwin.joss:__joss_channel_event_new"
+        "std/sys/channel_events.posix.joss:__joss_channel_event_new"
       ],
       "variants": [
         {
-          "source": "std/sys/channel_events.darwin.joss:pipe",
-          "platform": "darwin/any",
+          "source": "std/sys/channel_events.posix.joss:pipe",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "pipe"
@@ -6743,13 +6721,13 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/channel_events.darwin.joss:__joss_channel_event_wait",
-        "std/sys/channel_events.darwin.joss:__joss_worker_timeout"
+        "std/sys/channel_events.posix.joss:__joss_channel_event_wait",
+        "std/sys/channel_events.posix.joss:__joss_worker_timeout"
       ],
       "variants": [
         {
-          "source": "std/sys/channel_events.darwin.joss:poll",
-          "platform": "darwin/any",
+          "source": "std/sys/channel_events.posix.joss:poll",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "poll"
@@ -7069,12 +7047,12 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/channel_events.darwin.joss:__joss_channel_event_signal"
+        "std/sys/channel_events.posix.joss:__joss_channel_event_signal"
       ],
       "variants": [
         {
-          "source": "std/sys/channel_events.darwin.joss:write",
-          "platform": "darwin/any",
+          "source": "std/sys/channel_events.posix.joss:write",
+          "platform": "any/any",
           "mode": "JIT+AOT",
           "labels": [
             "write"
@@ -12491,11 +12469,6 @@
         "std/net/socket_object.joss:__joss_socket_darwin_dial",
         "std/net/socket_object.joss:__joss_socket_enable_option",
         "std/net/socket_object.joss:__joss_socket_resolve",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_new",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_signal",
-        "std/sys/channel_events.linux.joss:__joss_channel_event_wait",
-        "std/sys/channel_events.linux.joss:__joss_worker_timeout",
-        "std/sys/environment.linux.joss:__joss_process_environment",
         "std/sys/environment.windows.joss:__joss_process_environment",
         "std/sys/file_overlapped.windows.joss:__joss_file_win_transfer",
         "std/sys/io_async.darwin.joss:__joss_file_aio_transfer",
@@ -18441,8 +18414,7 @@
         "std/strings/utf8.joss:__joss_utf8_length",
         "std/strings/utf8.joss:__joss_utf8_strpos",
         "std/strings/utf8.joss:__joss_utf8_substr",
-        "std/sys/environment.darwin.joss:__joss_process_environment",
-        "std/sys/environment.linux.joss:__joss_process_environment",
+        "std/sys/environment.posix.joss:__joss_process_environment",
         "std/sys/file_reader.joss:__joss_read_contents",
         "std/sys/os.joss:JossOS_installFileNew",
         "std/sys/os.joss:JossOS_systemRaw",
@@ -19095,7 +19067,7 @@
       "family": "socket",
       "status": "partial",
       "callers": [
-        "std/sys/channel_events.darwin.joss:__joss_channel_event_destroy",
+        "std/sys/channel_events.posix.joss:__joss_channel_event_destroy",
         "std/system/generator.joss:JossGenerator_close",
         "std/system/generator.joss:JossGenerator_produce"
       ],

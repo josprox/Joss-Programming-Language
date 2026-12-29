@@ -141,34 +141,16 @@ func channelEventLibrary(osName, source string) func() (*analyzer.PreparedProgra
 			paths["<std/sys/win32.joss>"] = true
 		} else {
 			env.Builtins["__joss_bit_and"] = analyzer.Callable{Name: "__joss_bit_and", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
-			env.Builtins["__joss_alloc_leaf_bytes"] = analyzer.Callable{Name: "__joss_alloc_leaf_bytes", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
-			env.Builtins["__joss_mem_write_word"] = analyzer.Callable{Name: "__joss_mem_write_word", ReturnType: typesystem.Type{Kind: typesystem.Void}, Variadic: true}
-			env.Builtins["__joss_mem_read_word"] = analyzer.Callable{Name: "__joss_mem_read_word", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
-			env.Builtins["joss_abi_arm64"] = analyzer.Callable{Name: "joss_abi_arm64", ReturnType: typesystem.Type{Kind: typesystem.Bool}}
-			env.Builtins["__joss_syscall"] = analyzer.Callable{Name: "__joss_syscall", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
-			env.Builtins["intval"] = analyzer.Callable{Name: "intval", ReturnType: typesystem.Type{Kind: typesystem.Int}, Variadic: true}
 		}
 		return prepareEmbeddedUnits("channel events", paths, env, std.GetStdlibUnitsForTarget(osName, "amd64"))
 	})
 }
 
 const windowsEventSource = "<std/sys/channel_events.windows.joss>"
-const linuxEventSource = "<std/sys/channel_events.linux.joss>"
-const darwinEventSource = "<std/sys/channel_events.darwin.joss>"
+const posixEventSource = "<std/sys/channel_events.posix.joss>"
 const linuxPipeSource = "<std/sys/channel_pipe.linux.joss>"
 const darwinPipeSource = "<std/sys/channel_pipe.darwin.joss>"
 const posixABISource = "<std/sys/abi.posix.joss>"
-
-func channelEventSource(osName string) string {
-	switch osName {
-	case "windows":
-		return windowsEventSource
-	case "darwin":
-		return darwinEventSource
-	default:
-		return linuxEventSource
-	}
-}
 
 var linuxPipeLibrary = sync.OnceValues(func() (*analyzer.PreparedProgram, error) {
 	env := analyzer.NewEnvironment()
@@ -202,17 +184,12 @@ func LinkDarwinPipe(prog *Program) (*Program, error) {
 }
 
 var windowsEvents = channelEventLibrary("windows", windowsEventSource)
-var linuxEvents = channelEventLibrary("linux", linuxEventSource)
-var darwinEvents = channelEventLibrary("darwin", darwinEventSource)
+var posixEvents = channelEventLibrary("linux", posixEventSource)
 
 func LinkChannelEvents(prog *Program, osName string) (*Program, error) {
-	source := channelEventSource(osName)
-	prepare := linuxEvents
-	switch osName {
-	case "windows":
-		prepare = windowsEvents
-	case "darwin":
-		prepare = darwinEvents
+	source, prepare := posixEventSource, posixEvents
+	if osName == "windows" {
+		source, prepare = windowsEventSource, windowsEvents
 	}
 	return linkRuntimeGroup(prog, prepare,
 		runtimeEntry{"__joss_channel_event_new", source, TypeI64, nil},
