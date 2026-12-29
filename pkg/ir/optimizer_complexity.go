@@ -96,10 +96,15 @@ func simplifyConstantBranches(fn *Function) {
 		}
 		if condition, constant := branch.Cond.(*ConstBool); constant {
 			target := branch.FalseBlock
+			dropped := branch.TrueBlock
 			if condition.Val {
 				target = branch.TrueBlock
+				dropped = branch.FalseBlock
 			}
 			block.SetTerminator(&JumpTerminator{Target: target})
+			if dropped != target {
+				removePhiPredecessor(dropped, block)
+			}
 			changed = true
 		}
 	}
@@ -108,6 +113,7 @@ func simplifyConstantBranches(fn *Function) {
 	}
 	skipEmptyJumpBlocks(fn.Blocks)
 	pruneUnreachableBlocks(fn)
+	simplifyTrivialPhis(fn)
 }
 
 // Run only on verified CFGs. Exception handlers are separate roots of
@@ -138,7 +144,30 @@ func pruneUnreachableBlocks(fn *Function) {
 		}
 	}
 	visit(fn.EntryBlock)
+	var removed []*BasicBlock
+	for _, b := range fn.Blocks {
+		if !reachable[b] {
+			removed = append(removed, b)
+		}
+	}
 	fn.Blocks = slices.DeleteFunc(fn.Blocks, func(block *BasicBlock) bool { return !reachable[block] })
+	if len(removed) > 0 {
+		removedSet := make(map[*BasicBlock]bool, len(removed))
+		for _, r := range removed {
+			removedSet[r] = true
+		}
+		for _, b := range fn.Blocks {
+			for _, inst := range b.Instructions {
+				phi, ok := inst.(*PhiInst)
+				if !ok {
+					break
+				}
+				phi.Incoming = slices.DeleteFunc(phi.Incoming, func(inc PhiIncoming) bool {
+					return removedSet[inc.Block]
+				})
+			}
+		}
+	}
 }
 
 // Constant decisions can leave chains of unconditional jumps. Keep lookup
@@ -146,7 +175,7 @@ func pruneUnreachableBlocks(fn *Function) {
 func skipEmptyJumpBlocks(blocks []*BasicBlock) {
 	emptyJumps := make(map[*BasicBlock]*BasicBlock)
 	for _, block := range blocks {
-		if jump, ok := block.Terminator.(*JumpTerminator); ok && len(block.Instructions) == 0 {
+		if jump, ok := block.Terminator.(*JumpTerminator); ok && len(block.Instructions) == 0 && !targetStartsWithPhi(jump.Target) {
 			emptyJumps[block] = jump.Target
 		}
 	}

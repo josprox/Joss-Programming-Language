@@ -3,7 +3,6 @@ package ir
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"strings"
 )
 
@@ -40,7 +39,103 @@ func (v *IRVerifier) Verify(prog *Program) error {
 // An IR interface can contain a typed nil. Never call its methods before
 // checking both forms of nil, including inside a nested exception region.
 func nilIR(x any) bool {
-	return x == nil || (reflect.ValueOf(x).Kind() == reflect.Pointer && reflect.ValueOf(x).IsNil())
+	if x == nil {
+		return true
+	}
+	switch v := x.(type) {
+	case *TempValue:
+		return v == nil
+	case *ParamValue:
+		return v == nil
+	case *GlobalValue:
+		return v == nil
+	case *ConstInt:
+		return v == nil
+	case *ConstFloat:
+		return v == nil
+	case *ConstBool:
+		return v == nil
+	case *ConstString:
+		return v == nil
+	case *ConstNull:
+		return v == nil
+	case *ConstFnPtr:
+		return v == nil
+	case *MoveInst:
+		return v == nil
+	case *AllocaInst:
+		return v == nil
+	case *LoadInst:
+		return v == nil
+	case *StoreInst:
+		return v == nil
+	case *PhiInst:
+		return v == nil
+	case *GlobalLoadInst:
+		return v == nil
+	case *GlobalStoreInst:
+		return v == nil
+	case *BinaryInst:
+		return v == nil
+	case *UnaryInst:
+		return v == nil
+	case *CompareInst:
+		return v == nil
+	case *CallInst:
+		return v == nil
+	case *CallIndirectInst:
+		return v == nil
+	case *CallBuiltinInst:
+		return v == nil
+	case *CallPrimitiveMethodInst:
+		return v == nil
+	case *CallHostServiceInst:
+		return v == nil
+	case *CallRuntimeInst:
+		return v == nil
+	case *CastInst:
+		return v == nil
+	case *BoxValueInst:
+		return v == nil
+	case *UnboxValueInst:
+		return v == nil
+	case *ExternCallInst:
+		return v == nil
+	case *NewObjectInst:
+		return v == nil
+	case *LoadFieldInst:
+		return v == nil
+	case *StoreFieldInst:
+		return v == nil
+	case *NewArrayInst:
+		return v == nil
+	case *ArrayGetInst:
+		return v == nil
+	case *ArraySetInst:
+		return v == nil
+	case *NewMapInst:
+		return v == nil
+	case *MapGetInst:
+		return v == nil
+	case *MapSetInst:
+		return v == nil
+	case *MapDeleteInst:
+		return v == nil
+	case *ThrowInst:
+		return v == nil
+	case *TryCatchInst:
+		return v == nil
+	case *ReturnTerminator:
+		return v == nil
+	case *JumpTerminator:
+		return v == nil
+	case *BranchTerminator:
+		return v == nil
+	case *UnreachableTerminator:
+		return v == nil
+	default:
+		return false
+	}
 }
 
 func (v *IRVerifier) verifyFunction(prog *Program, fn *Function) {
@@ -116,7 +211,7 @@ func (v *IRVerifier) verifyInstruction(prog *Program, fn *Function, block *Basic
 		}
 	}
 	switch inst.(type) {
-	case *MoveInst, *AllocaInst, *LoadInst, *BinaryInst, *UnaryInst, *CompareInst, *CastInst,
+	case *MoveInst, *AllocaInst, *LoadInst, *PhiInst, *BinaryInst, *UnaryInst, *CompareInst, *CastInst,
 		*BoxValueInst, *UnboxValueInst, *NewArrayInst, *ArrayGetInst, *NewMapInst, *MapGetInst:
 		if inst.Result() == nil {
 			v.addError("destino nil en %T en bloque %s de @%s", inst, block.Label, fn.Name)
@@ -126,6 +221,25 @@ func (v *IRVerifier) verifyInstruction(prog *Program, fn *Function, block *Basic
 	switch i := inst.(type) {
 	case *ThrowInst:
 	// Their complete structural contract is covered by the generic checks.
+	case *PhiInst:
+		if i.Dest == nil || !validIRType(i.Dest.Type()) || i.Dest.Type().Kind == TypeKindVoid {
+			v.addError("phi con destino inválido en %s de @%s", block.Label, fn.Name)
+			return
+		}
+		if len(i.Incoming) == 0 {
+			v.addError("phi vacío en %s de @%s", block.Label, fn.Name)
+			return
+		}
+		for _, inc := range i.Incoming {
+			if inc.Block == nil || nilIR(inc.Val) || !validIRType(inc.Val.Type()) || inc.Val.Type().Kind == TypeKindVoid {
+				v.addError("phi con entrada inválida en %s de @%s", block.Label, fn.Name)
+				return
+			}
+			if !compatibleMove(prog, i.Dest.Type(), inc.Val.Type()) {
+				v.addError("phi incompatible en %s de @%s (%s <- %s)", block.Label, fn.Name, i.Dest.Type().Kind, inc.Val.Type().Kind)
+				return
+			}
+		}
 	case *MoveInst:
 		v.verifyMove(prog, fn, i)
 	case *BoxValueInst:

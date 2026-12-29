@@ -7,10 +7,14 @@ public func __joss_autodp_begin(): map<string, int> {
 }
 
 private func __joss_autodp_key(int $first, int $second): string {
+    ($first >= - 2147483648 && $first <= 2147483647 && $second >= - 2147483648 && $second <= 2147483647) ? {
+        int $packed = __joss_bit_or($second << 32, __joss_bit_and($first, 4294967295))
+        return strval($packed)
+    }
     return strval($first) . ":" . strval($second)
 }
 
-public func __joss_autodp_probe(map<string, int> $cache, int $first, int $second): int {
+public func __joss_autodp_probe(map<string, int> $cache, int $first, int $second) : int {
     guard ($cache["disabled"] == 0) : {
         return - 1;
     }

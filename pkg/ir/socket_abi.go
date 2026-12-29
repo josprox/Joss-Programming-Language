@@ -160,7 +160,7 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 		if err != nil {
 			return err
 		}
-		group, err := LowerAndVerify(prepared, "socket_abi", graph)
+		group, err := lowerCachedRuntimeTemplate(prepared, "socket_abi", graph)
 		if err != nil {
 			return err
 		}

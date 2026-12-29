@@ -369,9 +369,18 @@ public class Greeter {
 	if irProg.Functions["__joss_plugin_dispatch"] == nil {
 		t.Fatal("expected __joss_plugin_dispatch to be synthesized and retained")
 	}
+	dispatchFn := irProg.Functions["__joss_plugin_dispatch"]
+	inlinedOrigins := map[string]bool{}
+	for _, bb := range dispatchFn.Blocks {
+		for _, origin := range bb.Origins {
+			if origin.FuncName != "" {
+				inlinedOrigins[origin.FuncName] = true
+			}
+		}
+	}
 	for _, fnName := range []string{"plugin_double", "add_offset", "Greeter_hello"} {
-		if irProg.Functions[fnName] == nil {
-			t.Fatalf("expected plugin function %q to be lowered and retained", fnName)
+		if irProg.Functions[fnName] == nil && !inlinedOrigins[fnName] {
+			t.Fatalf("expected plugin function %q to be lowered and retained (or inlined into __joss_plugin_dispatch)", fnName)
 		}
 	}
 	mainFn := irProg.Functions["main"]

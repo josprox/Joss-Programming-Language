@@ -175,14 +175,15 @@ func buildReachabilityGraph(prepared *PreparedProgram, opts ReachabilityOptions,
 	// Index source units by path, class definitions, and top-level functions
 	unitByPath := make(map[string]SourceUnit, len(prepared.Units))
 	ctx := &reachabilityContext{
-		usageOnly:       usageOnly,
-		graph:           graph,
-		facts:           prepared.Facts,
-		unitByClass:     make(map[string]string),
-		classDeclMap:    make(map[string]*parser.ClassStatement),
-		unitByFunc:      make(map[string]string),
-		funcDeclMap:     make(map[string]*parser.MethodStatement),
-		seenMethodCalls: make(map[string]bool),
+		usageOnly:            usageOnly,
+		graph:                graph,
+		facts:                prepared.Facts,
+		unitByClass:          make(map[string]string),
+		classDeclMap:         make(map[string]*parser.ClassStatement),
+		unitByFunc:           make(map[string]string),
+		funcDeclMap:          make(map[string]*parser.MethodStatement),
+		seenMethodCalls:      make(map[string]bool),
+		seenTypedMethodCalls: make(map[string]map[string]bool),
 	}
 
 	for _, unit := range prepared.Units {
@@ -280,16 +281,10 @@ func buildReachabilityGraph(prepared *PreparedProgram, opts ReachabilityOptions,
 		ctx.scanStatements(entryUnit.Program.Statements)
 	}
 
-	// Compiled HTTP views are synthesized after source reachability is built.
-	// Their layout expressions (including SEO::render()) therefore do not exist
-	// in the AST yet. Retain the small Pure Joss SEO owner for server projects so
-	// template lowering can bind those expressions instead of leaving a runtime
-	// shim in the native IR.
+	// Compiled HTTP views and request dispatchers synthesize owner calls after
+	// reachability is built. WebSocket, view/SEO/HTML escaping, json, and
+	// strict equality owners are gated on actual usage.
 	if graph.RuntimeCapabilities[CapServer] || graph.RuntimeCapabilities[CapHTTP] {
-		// Template calls enter the graph after source analysis.
-		ctx.markFunctionLive("__joss_builtin_csrf_field")
-		ctx.markFunctionLive("__joss_builtin_html_escape")
-		ctx.markFunctionLive("__joss_host_SEO_render")
 		ctx.markMethodLive("JossHTTPContext", "bind")
 		ctx.markMethodLive("JossHTTPContext", "session")
 		ctx.markMethodLive("JossHTTPContext", "fields")
@@ -298,24 +293,17 @@ func buildReachabilityGraph(prepared *PreparedProgram, opts ReachabilityOptions,
 		ctx.markFunctionLive("__joss_http_middleware_names")
 		ctx.markFunctionLive("__joss_http_check_middleware")
 		ctx.markFunctionLive("__joss_http_route_request")
-		ctx.markFunctionLive("__joss_ws_route_request")
 		ctx.markFunctionLive("__joss_route_matches")
 		ctx.markFunctionLive("__joss_route_param")
 		ctx.markFunctionLive("__joss_http_redirect")
 		ctx.markFunctionLive("__joss_host_WebResponse_withCookie")
 		ctx.markFunctionLive("__joss_host_WebResponse_with")
-		ctx.markFunctionLive("__joss_memory_watchdog_tick")
 	}
 
 	ctx.markFunctionLive("__joss_gc_pace_native")
 	ctx.markFunctionLive("__joss_gc_sample")
 	ctx.markFunctionLive("__joss_gc_record_pause")
 	ctx.markFunctionLive("__joss_memory_loop_poll")
-	// `json(...)` is lowered from a response-producing builtin after reachability
-	// pruning. Keep its pure-Joss policy owner even when parser call metadata is
-	// represented as a builtin rather than an ordinary function identifier.
-	ctx.markFunctionLive("__joss_builtin_json")
-	ctx.markFunctionLive("__joss_builtin_strict_equal")
 	ctx.markFunctionLive("__joss_gc_should_manage")
 	ctx.markFunctionLive("__joss_gc_should_collect")
 	ctx.markFunctionLive("__joss_gc_sweep")
@@ -340,15 +328,113 @@ func buildReachabilityGraph(prepared *PreparedProgram, opts ReachabilityOptions,
 }
 
 type reachabilityContext struct {
-	usageOnly       bool
-	graph           *ReachabilityGraph
-	facts           *AnalysisFacts
-	unitByClass     map[string]string
-	classDeclMap    map[string]*parser.ClassStatement
-	unitByFunc      map[string]string
-	funcDeclMap     map[string]*parser.MethodStatement
-	seenMethodCalls map[string]bool
-	currentClass    string
+	usageOnly             bool
+	graph                 *ReachabilityGraph
+	facts                 *AnalysisFacts
+	unitByClass           map[string]string
+	classDeclMap          map[string]*parser.ClassStatement
+	unitByFunc            map[string]string
+	funcDeclMap           map[string]*parser.MethodStatement
+	seenMethodCalls       map[string]bool
+	seenTypedMethodCalls  map[string]map[string]bool // targetClass -> methodName -> true
+	usesChannels          bool
+	usesServerStart       bool
+	pendingDynamicForeach bool
+	currentClass          string
+}
+
+func (ctx *reachabilityContext) recordTypedMethodCall(className, methodName string) {
+	if className == "" || methodName == "" {
+		return
+	}
+	if ctx.seenTypedMethodCalls[className] == nil {
+		ctx.seenTypedMethodCalls[className] = make(map[string]bool)
+	}
+	ctx.seenTypedMethodCalls[className][methodName] = true
+}
+
+func (ctx *reachabilityContext) markMethodAndInherited(className, methodName string) {
+	ctx.markMethodLive(className, methodName)
+	seen := map[string]bool{className: true}
+	cur := className
+	for {
+		decl, ok := ctx.classDeclMap[cur]
+		if !ok || decl.SuperClass == nil {
+			break
+		}
+		parent := decl.SuperClass.Value
+		if parent == "" || seen[parent] {
+			break
+		}
+		seen[parent] = true
+		ctx.markMethodLive(parent, methodName)
+		cur = parent
+	}
+}
+
+func (ctx *reachabilityContext) markNativeOwners(className, methodName string) {
+	if _, hasSourceClass := ctx.classDeclMap[className]; !hasSourceClass {
+		for _, prefix := range []string{"__joss_host_", "__joss_native_"} {
+			ownerName := prefix + className + "_" + methodName
+			if _, exists := ctx.funcDeclMap[ownerName]; exists {
+				ctx.markFunctionLive(ownerName)
+				ctx.graph.detectNativeCapability(className, methodName)
+			}
+		}
+	}
+}
+
+func (ctx *reachabilityContext) classExtendsOrImplements(className, target string) bool {
+	if className == target {
+		return true
+	}
+	visited := make(map[string]bool)
+	queue := []string{className}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		decl, ok := ctx.classDeclMap[cur]
+		if !ok {
+			continue
+		}
+		if decl.SuperClass != nil && decl.SuperClass.Value != "" {
+			if decl.SuperClass.Value == target {
+				return true
+			}
+			queue = append(queue, decl.SuperClass.Value)
+		}
+		for _, iface := range decl.Interfaces {
+			if iface != nil && iface.Value != "" {
+				if iface.Value == target {
+					return true
+				}
+				queue = append(queue, iface.Value)
+			}
+		}
+	}
+	return false
+}
+
+func parseResolvedMethodTarget(targetID string) (className, methodName string, ok bool) {
+	idx := strings.LastIndex(targetID, "::")
+	if idx <= 0 || idx+2 >= len(targetID) {
+		return "", "", false
+	}
+	methodName = targetID[idx+2:]
+	left := targetID[:idx]
+	if colon := strings.LastIndex(left, ":"); colon >= 0 {
+		className = left[colon+1:]
+	} else {
+		className = left
+	}
+	if className == "" || methodName == "" {
+		return "", "", false
+	}
+	return className, methodName, true
 }
 
 func (ctx *reachabilityContext) markClassLive(className string) {
@@ -539,19 +625,30 @@ func (ctx *reachabilityContext) scanNode(node parser.Node) {
 	case *parser.ForeachStatement:
 		ctx.scanNode(n.Iterable)
 		kind := typesystem.Unknown
+		explicitChannel := false
 		if ctx.facts != nil {
 			if inferred, ok := ctx.facts.InferredTypes[n.Iterable]; ok {
 				kind = inferred.Kind
+				for _, m := range inferred.Members() {
+					if m.Kind == typesystem.Channel {
+						explicitChannel = true
+						break
+					}
+				}
 			}
 		}
-		if kind == typesystem.Channel || kind == typesystem.Mixed || kind == typesystem.Unknown || kind == typesystem.Union {
+		if explicitChannel || kind == typesystem.Channel {
+			ctx.usesChannels = true
 			ctx.markFunctionLive("__joss_channel_iterable")
 			ctx.markFunctionLive("__joss_channel_next")
+		} else if kind == typesystem.Mixed || kind == typesystem.Unknown || kind == typesystem.Union {
+			ctx.pendingDynamicForeach = true
 		}
 		if n.Body != nil {
 			ctx.scanNode(n.Body)
 		}
 	case *parser.SelectStatement:
+		ctx.usesChannels = true
 		ctx.markFunctionLive("__joss_channel_operation")
 		ctx.markFunctionLive("__joss_channel_select")
 		for _, arm := range n.Cases {
@@ -606,6 +703,8 @@ func (ctx *reachabilityContext) scanNode(node parser.Node) {
 			}
 		}
 	case *parser.MatchExpression:
+		// match arms lower via strict equality (`===`).
+		ctx.markFunctionLive("__joss_builtin_strict_equal")
 		ctx.scanNode(n.Subject)
 		for _, arm := range n.Arms {
 			for _, k := range arm.Keys {
@@ -625,6 +724,9 @@ func (ctx *reachabilityContext) scanNode(node parser.Node) {
 		}
 	case *parser.NewExpression:
 		if n.Class != nil {
+			if n.Class.Value == "JossNativeChannel" {
+				ctx.usesChannels = true
+			}
 			ctx.graph.detectNativeCapability(n.Class.Value, "Init")
 			ctx.markClassInstantiated(n.Class.Value)
 		}
@@ -634,6 +736,9 @@ func (ctx *reachabilityContext) scanNode(node parser.Node) {
 	case *parser.MemberExpression:
 		ctx.scanNode(n.Left)
 	case *parser.InfixExpression:
+		if n.Operator == "===" || n.Operator == "!==" {
+			ctx.markFunctionLive("__joss_builtin_strict_equal")
+		}
 		ctx.scanNode(n.Left)
 		ctx.scanNode(n.Right)
 	case *parser.PrefixExpression:
@@ -673,12 +778,16 @@ func (ctx *reachabilityContext) inspectCall(call *parser.CallExpression) {
 		return
 	}
 	if identifier, ok := call.Function.(*parser.Identifier); ok {
-		if identifier.Value == "async" || identifier.Value == "await" {
+		switch identifier.Value {
+		case "make_chan", "send", "recv", "close",
+			"__joss_builtin_make_chan", "__joss_builtin_send", "__joss_builtin_recv", "__joss_builtin_close",
+			"__joss_channel_operation", "__joss_channel_select", "__joss_channel_iterable", "__joss_channel_next":
+			ctx.usesChannels = true
+		case "async", "await":
 			for _, name := range SchedulerRuntimeRoots() {
 				ctx.markFunctionLive(name)
 			}
-		}
-		if identifier.Value == "__joss_http_check_middleware" {
+		case "__joss_http_check_middleware":
 			ctx.markFunctionLive("__joss_http_redirect")
 		}
 		if identifier.Value == "min" || identifier.Value == "max" {
@@ -748,13 +857,21 @@ func (ctx *reachabilityContext) inspectCall(call *parser.CallExpression) {
 					}
 				}
 				ctx.graph.detectNativeCapability(className, methodName)
+				if (className == "Server" || className == "HttpServer") && methodName == "start" {
+					ctx.usesServerStart = true
+				}
 				if className == "Cron" && methodName == "schedule" {
 					ctx.markFunctionLive("__joss_cron_run_scoped")
 					ctx.markFunctionLive("__joss_runtime_shutdown")
 				}
+				if className == "JossNativeChannel" {
+					ctx.usesChannels = true
+				}
 				ctx.markMethodLive(className, methodName)
 				if className == "View" && methodName == "render" {
 					ctx.markFunctionLive("__joss_host_SEO_render")
+					ctx.markFunctionLive("__joss_builtin_csrf_field")
+					ctx.markFunctionLive("__joss_builtin_html_escape")
 				}
 				// A native static host-service call can be implemented by a Joss
 				// function named Class_method; retain that owner for IR lowering.
@@ -775,27 +892,51 @@ func (ctx *reachabilityContext) inspectCall(call *parser.CallExpression) {
 				methodName = member.Property.Value
 			}
 			if methodName != "" {
-				// Record this instance method call name for transitive resolution
-				ctx.seenMethodCalls[methodName] = true
-
 				// A. Direct new expression: (new ClassName())->method(...)
 				if newExpr, ok := member.Left.(*parser.NewExpression); ok && newExpr.Class != nil {
 					targetClass := newExpr.Class.Value
+					if targetClass == "JossNativeChannel" {
+						ctx.usesChannels = true
+					}
 					ctx.markClassInstantiated(targetClass)
-					ctx.markMethodLive(targetClass, methodName)
+					ctx.markMethodAndInherited(targetClass, methodName)
+					ctx.markNativeOwners(targetClass, methodName)
 					return
 				}
 
 				// B. $this->method(...)
 				if ident, ok := member.Left.(*parser.Identifier); ok && (ident.Value == "$this" || ident.Value == "this") {
 					if ctx.currentClass != "" {
-						ctx.markMethodLive(ctx.currentClass, methodName)
+						ctx.markMethodAndInherited(ctx.currentClass, methodName)
+						ctx.recordTypedMethodCall(ctx.currentClass, methodName)
+						ctx.markNativeOwners(ctx.currentClass, methodName)
 						return
 					}
 				}
 
-				// C. Instance call: $var->method(...)
-				// Match against any live class that declares this method
+				// C. Statically resolved instance call via AnalysisFacts.ResolvedCalls
+				if ctx.facts != nil {
+					if fact, resolved := ctx.facts.ResolvedCalls[call]; resolved {
+						switch fact.Kind {
+						case CallKindPrimitive:
+							return
+						case CallKindMethod, CallKindNativeStatic:
+							if targetClass, targetMethod, ok := parseResolvedMethodTarget(fact.TargetID); ok {
+								if targetClass == "JossNativeChannel" {
+									ctx.usesChannels = true
+								}
+								ctx.graph.detectNativeCapability(targetClass, targetMethod)
+								ctx.markMethodAndInherited(targetClass, targetMethod)
+								ctx.recordTypedMethodCall(targetClass, targetMethod)
+								ctx.markNativeOwners(targetClass, targetMethod)
+								return
+							}
+						}
+					}
+				}
+
+				// D. Dynamic / mixed / unknown receiver fallback: match bare method name
+				ctx.seenMethodCalls[methodName] = true
 				for cName := range ctx.graph.LiveClasses {
 					if decl, ok := ctx.classDeclMap[cName]; ok && decl.Body != nil {
 						for _, m := range decl.Body.Statements {
@@ -807,15 +948,7 @@ func (ctx *reachabilityContext) inspectCall(call *parser.CallExpression) {
 					// Native classes may expose their product policy as a top-level
 					// Joss owner. Retain that owner when a live instance call uses it,
 					// even though the native class has no source ClassStatement.
-					if _, hasSourceClass := ctx.classDeclMap[cName]; !hasSourceClass {
-						for _, prefix := range []string{"__joss_host_", "__joss_native_"} {
-							ownerName := prefix + cName + "_" + methodName
-							if _, exists := ctx.funcDeclMap[ownerName]; exists {
-								ctx.markFunctionLive(ownerName)
-								ctx.graph.detectNativeCapability(cName, methodName)
-							}
-						}
-					}
+					ctx.markNativeOwners(cName, methodName)
 				}
 			}
 		}
@@ -829,10 +962,11 @@ func (ctx *reachabilityContext) inspectCall(call *parser.CallExpression) {
 			ctx.graph.RuntimeCapabilities[CapFilesystem] = true
 		}
 		if fnName == "view" {
-			// Compiled templates may call SEO::render even though those calls are
-			// discovered after source reachability. Retain its Pure Joss owner so
-			// view lowering can thread the current request context into the template.
+			// Compiled templates may call SEO::render, csrf_field, and html_escape
+			// even though those calls are discovered after source reachability.
 			ctx.markFunctionLive("__joss_host_SEO_render")
+			ctx.markFunctionLive("__joss_builtin_csrf_field")
+			ctx.markFunctionLive("__joss_builtin_html_escape")
 		}
 		if fnName == "print" || fnName == "println" || fnName == "printf" {
 			ctx.graph.RuntimeCapabilities[CapIO] = true
@@ -848,9 +982,12 @@ func (g *ReachabilityGraph) detectNativeCapability(className, methodName string)
 	case "MySQL":
 		g.RuntimeCapabilities[CapDatabase] = true
 		g.RuntimeCapabilities[CapMySQL] = true
-	case "Server", "Router", "Response", "Request":
+	case "Server", "Router", "Response", "Request", "HttpServer":
 		g.RuntimeCapabilities[CapServer] = true
 		g.RuntimeCapabilities[CapHTTP] = true
+		if className == "Router" && strings.EqualFold(methodName, "ws") {
+			g.RuntimeCapabilities[CapWebSocket] = true
+		}
 	case "WebSocket":
 		g.RuntimeCapabilities[CapServer] = true
 		g.RuntimeCapabilities[CapWebSocket] = true
@@ -921,7 +1058,50 @@ func (ctx *reachabilityContext) expandTransitive() {
 			}
 		}
 
-		// 3. Match any seen method calls against current live classes
+		// 3. Activate deferred dynamic-foreach channel helpers only when channels are used
+		if ctx.usesChannels && ctx.pendingDynamicForeach {
+			if !ctx.graph.LiveFunctions["__joss_channel_iterable"] {
+				ctx.markFunctionLive("__joss_channel_iterable")
+				newWork = true
+			}
+			if !ctx.graph.LiveFunctions["__joss_channel_next"] {
+				ctx.markFunctionLive("__joss_channel_next")
+				newWork = true
+			}
+		}
+
+		// 4. Activate WebSocket route upgrade handler when WebSocket capability is live
+		// or when Server::start/HttpServer::start is used (pkg/ir/lower_views.go:1343).
+		if (ctx.graph.RuntimeCapabilities[CapWebSocket] || ctx.usesServerStart) && !ctx.graph.LiveFunctions["__joss_ws_route_request"] {
+			ctx.markFunctionLive("__joss_ws_route_request")
+			newWork = true
+		}
+
+		// 5. Match typed method calls against live subclasses/implementors of the target type
+		for targetClass, methods := range ctx.seenTypedMethodCalls {
+			for cName := range ctx.graph.LiveClasses {
+				if !ctx.classExtendsOrImplements(cName, targetClass) {
+					continue
+				}
+				decl, ok := ctx.classDeclMap[cName]
+				if !ok || decl.Body == nil {
+					continue
+				}
+				for methodName := range methods {
+					if ctx.graph.LiveMethods[cName] != nil && ctx.graph.LiveMethods[cName][methodName] {
+						continue
+					}
+					for _, m := range decl.Body.Statements {
+						if ms, ok := m.(*parser.MethodStatement); ok && ms.Name != nil && ms.Name.Value == methodName {
+							ctx.markMethodLive(cName, methodName)
+							newWork = true
+						}
+					}
+				}
+			}
+		}
+
+		// 6. Match any dynamically unresolved method calls against current live classes
 		for methodName := range ctx.seenMethodCalls {
 			for cName := range ctx.graph.LiveClasses {
 				if ctx.graph.LiveMethods[cName] != nil && ctx.graph.LiveMethods[cName][methodName] {

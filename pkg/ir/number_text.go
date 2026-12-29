@@ -55,7 +55,7 @@ func LinkNumberText(prog *Program, integer, floating bool) (*Program, error) {
 	for _, name := range names {
 		graph.LiveFunctions[name] = true
 	}
-	lib, err := LowerAndVerify(prepared, "number_text", graph)
+	lib, err := lowerCachedRuntimeTemplate(prepared, "number_text", graph)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,8 @@ type verificationNode struct {
 	block       *BasicBlock
 	succ, pred  []*verificationNode
 	uses        []verificationUse
+	phiUses     []verificationPhiUse
+	phis        []*PhiInst
 	idom        *verificationNode
 	order       int
 	terminates  bool
@@ -19,6 +21,12 @@ type verificationNode struct {
 type verificationUse struct {
 	value *TempValue
 	index int
+}
+
+type verificationPhiUse struct {
+	phi       *PhiInst
+	predBlock *BasicBlock
+	value     *TempValue
 }
 
 type verificationDef struct {
@@ -38,6 +46,7 @@ type verificationGraph struct {
 	defCount   int
 	hasRelease bool
 	localLoads map[int]Value
+	localSlots map[int]bool
 }
 
 func newVerificationGraph(v *IRVerifier, prog *Program, fn *Function) *verificationGraph {
@@ -130,11 +139,36 @@ func (g *verificationGraph) region(blocks []*BasicBlock, continuation *verificat
 	g.define(entry, -1, exception)
 	for k, b := range blocks {
 		n := g.active[b]
+		seenNonPhi := false
 		for idx, inst := range b.Instructions {
 			g.v.verifyInstruction(g.prog, g.fn, b, inst)
 			if nilIR(inst) {
+				seenNonPhi = true
 				continue
 			}
+			if phi, ok := inst.(*PhiInst); ok {
+				if seenNonPhi {
+					g.v.addError("phi fuera del inicio del bloque %s en @%s", b.Label, g.fn.Name)
+				}
+				n.phis = append(n.phis, phi)
+				for _, inc := range phi.Incoming {
+					if nilIR(inc.Val) || !validIRType(inc.Val.Type()) {
+						g.v.addError("operando inválido en %s de @%s", b.Label, g.fn.Name)
+						continue
+					}
+					switch x := inc.Val.(type) {
+					case *TempValue:
+						n.phiUses = append(n.phiUses, verificationPhiUse{phi: phi, predBlock: inc.Block, value: x})
+					case *ParamValue:
+						if x.Index < 0 || x.Index >= len(g.fn.Params) || !x.Type().Equal(g.fn.Params[x.Index].Type()) {
+							g.v.addError("parámetro sin declarar o incompatible en @%s", g.fn.Name)
+						}
+					}
+				}
+				g.define(n, idx, phi.Dest)
+				continue
+			}
+			seenNonPhi = true
 			for _, op := range inst.Operands() {
 				g.use(n, idx, op)
 			}
@@ -258,6 +292,46 @@ func (g *verificationGraph) verifyDominance() {
 			g.verifyAccessOrigin(nodes, n, use)
 			if !def.precedes(n, use.index) {
 				g.v.addError("la definición de %s no domina su uso en %s de @%s", use.value, n.block.Label, g.fn.Name)
+			}
+		}
+		if len(n.phis) > 0 {
+			predSet := make(map[*BasicBlock]bool, len(n.pred))
+			for _, p := range n.pred {
+				predSet[p.block] = true
+			}
+			for _, phi := range n.phis {
+				seenPred := make(map[*BasicBlock]bool, len(phi.Incoming))
+				for _, inc := range phi.Incoming {
+					if inc.Block == nil || !predSet[inc.Block] {
+						g.v.addError("phi en %s de @%s referencia predecesor inválido", n.block.Label, g.fn.Name)
+						continue
+					}
+					if seenPred[inc.Block] {
+						g.v.addError("phi en %s de @%s duplica predecesor %s", n.block.Label, g.fn.Name, inc.Block.Label)
+						continue
+					}
+					seenPred[inc.Block] = true
+				}
+				for p := range predSet {
+					if !seenPred[p] {
+						g.v.addError("phi en %s de @%s omite predecesor %s", n.block.Label, g.fn.Name, p.Label)
+					}
+				}
+			}
+		}
+		for _, pu := range n.phiUses {
+			predNode := g.active[pu.predBlock]
+			if predNode == nil || predNode.order <= 0 {
+				g.v.addError("phi en %s de @%s usa predecesor inalcanzable", n.block.Label, g.fn.Name)
+				continue
+			}
+			def, ok := g.definition(pu.value.ID)
+			if !ok || !def.value.Type().Equal(pu.value.Type()) {
+				g.v.addError("temporal %s sin definición compatible en %s de @%s", pu.value, n.block.Label, g.fn.Name)
+				continue
+			}
+			if !def.precedes(predNode, len(predNode.block.Instructions)) {
+				g.v.addError("la definición de %s no domina el borde %s -> %s en @%s", pu.value, pu.predBlock.Label, n.block.Label, g.fn.Name)
 			}
 		}
 	}

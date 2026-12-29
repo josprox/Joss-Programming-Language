@@ -163,6 +163,7 @@ func TestWireSkipsCheckExcAndSourceForThreadEntryFunctions(t *testing.T) {
 		fn := ir.NewFunction(name, ir.TypeVoid)
 		fn.SourceFile = "runtime.joss"
 		fn.SourceLine = 12
+		fn.EntryBlock.AddInstruction(&ir.CallInst{Callee: "thrower"})
 		fn.EntryBlock.AddInstruction(&ir.CallInst{Callee: "helper"})
 		fn.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
 		prog.AddFunction(fn)
@@ -214,10 +215,123 @@ func TestWireSkipsCheckExcAndSourceForThreadEntryFunctions(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing function __joss_timer_loop in JNB1 output")
 	}
-	if got := countOp(loopOps, "check_exc"); got == 0 {
-		t.Errorf("__joss_timer_loop: expected check_exc ops, got 0 (ops=%v)", loopOps)
+	if got := countOp(loopOps, "check_exc"); got != 1 {
+		t.Errorf("__joss_timer_loop: got %d check_exc ops, want 1 (only after thrower, ops=%v)", got, loopOps)
 	}
 	if got := countOp(loopOps, "source"); got != 1 {
 		t.Errorf("__joss_timer_loop: got %d source ops, want 1 (ops=%v)", got, loopOps)
+	}
+}
+
+func TestWireExactTransitiveMayThrow(t *testing.T) {
+	prog := ir.NewProgram("exact_may_throw")
+
+	safeLeaf := ir.NewFunction("safe_leaf", ir.TypeI64)
+	safeLeaf.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: ir.NewConstInt(7, ir.TypeI64)})
+	prog.AddFunction(safeLeaf)
+
+	safeCaller := ir.NewFunction("safe_caller", ir.TypeI64)
+	safeRet := safeCaller.NewTemp(ir.TypeI64, "r")
+	safeCaller.EntryBlock.AddInstruction(&ir.CallInst{Dest: safeRet, Callee: "safe_leaf"})
+	safeCaller.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: safeRet})
+	prog.AddFunction(safeCaller)
+
+	printCaller := ir.NewFunction("print_caller", ir.TypeVoid)
+	printCaller.EntryBlock.AddInstruction(&ir.CallInst{Callee: "safe_leaf"})
+	printCaller.EntryBlock.AddInstruction(&ir.CallRuntimeInst{Func: "print_i64", Args: []ir.Value{ir.NewConstInt(7, ir.TypeI64)}})
+	printCaller.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(printCaller)
+
+	leafThrower := ir.NewFunction("leaf_thrower", ir.TypeVoid)
+	leafThrower.EntryBlock.AddInstruction(&ir.ThrowInst{Val: ir.NewConstString("boom")})
+	leafThrower.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(leafThrower)
+
+	midThrower := ir.NewFunction("mid_thrower", ir.TypeVoid)
+	midThrower.EntryBlock.AddInstruction(&ir.CallInst{Callee: "safe_leaf"})
+	midThrower.EntryBlock.AddInstruction(&ir.CallInst{Callee: "leaf_thrower"})
+	midThrower.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(midThrower)
+
+	topThrower := ir.NewFunction("top_thrower", ir.TypeVoid)
+	topThrower.EntryBlock.AddInstruction(&ir.CallInst{Callee: "mid_thrower"})
+	topThrower.EntryBlock.AddInstruction(&ir.CallInst{Callee: "safe_leaf"})
+	topThrower.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(topThrower)
+
+	indirectCaller := ir.NewFunction("indirect_caller", ir.TypeVoid)
+	fnParam := indirectCaller.AddParam("cb", ir.TypeMixed)
+	indirectCaller.EntryBlock.AddInstruction(&ir.CallIndirectInst{CalleeVal: fnParam})
+	indirectCaller.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(indirectCaller)
+
+	unknownCaller := ir.NewFunction("unknown_caller", ir.TypeVoid)
+	unknownCaller.EntryBlock.AddInstruction(&ir.CallInst{Callee: "external_unknown"})
+	unknownCaller.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(unknownCaller)
+
+	pluginCaller := ir.NewFunction("plugin_caller", ir.TypeVoid)
+	pluginCaller.EntryBlock.AddInstruction(&ir.CallInst{Callee: "Plugin_call"})
+	pluginCaller.EntryBlock.SetTerminator(&ir.ReturnTerminator{})
+	prog.AddFunction(pluginCaller)
+
+	raw, err := EncodeJossBackendRequest(prog, Target{OS: "linux", Arch: "amd64"}, "jit", false)
+	if err != nil {
+		t.Fatalf("EncodeJossBackendRequest: %v", err)
+	}
+	opsByFunc := decodeJNB1OpsByFunc(t, raw)
+
+	countOp := func(name, target string) int {
+		n := 0
+		for _, op := range opsByFunc[name] {
+			if op == target {
+				n++
+			}
+		}
+		return n
+	}
+
+	if got := countOp("safe_leaf", "check_exc"); got != 0 {
+		t.Errorf("safe_leaf: got %d check_exc, want 0 (%v)", got, opsByFunc["safe_leaf"])
+	}
+	if got := countOp("safe_caller", "check_exc"); got != 0 {
+		t.Errorf("safe_caller: got %d check_exc, want 0 (%v)", got, opsByFunc["safe_caller"])
+	}
+	if got := countOp("print_caller", "check_exc"); got != 1 {
+		t.Errorf("print_caller: got %d check_exc, want 1 (only after unlinked print_i64 chain, got %v)", got, opsByFunc["print_caller"])
+	}
+	if got := countOp("mid_thrower", "check_exc"); got != 1 {
+		t.Errorf("mid_thrower: got %d check_exc, want 1 (%v)", got, opsByFunc["mid_thrower"])
+	}
+	if got := countOp("top_thrower", "check_exc"); got != 1 {
+		t.Errorf("top_thrower: got %d check_exc, want 1 (%v)", got, opsByFunc["top_thrower"])
+	}
+	if got := countOp("indirect_caller", "check_exc"); got != 1 {
+		t.Errorf("indirect_caller: got %d check_exc, want 1 (%v)", got, opsByFunc["indirect_caller"])
+	}
+	if got := countOp("unknown_caller", "check_exc"); got != 1 {
+		t.Errorf("unknown_caller: got %d check_exc, want 1 (%v)", got, opsByFunc["unknown_caller"])
+	}
+	if got := countOp("plugin_caller", "check_exc"); got != 1 {
+		t.Errorf("plugin_caller: got %d check_exc, want 1 (%v)", got, opsByFunc["plugin_caller"])
+	}
+}
+
+func TestInitialSeedOutBufCap(t *testing.T) {
+	cases := []struct {
+		reqLen int
+		want   int
+	}{
+		{0, 4 << 20},
+		{512 << 10, 4 << 20},
+		{3 << 20, 12 << 20},
+		{4 << 20, 12 << 20},
+		{20 << 20, 32 << 20},
+		{100 << 20, 32 << 20},
+	}
+	for _, tc := range cases {
+		if got := initialSeedOutBufCap(tc.reqLen); got != tc.want {
+			t.Errorf("initialSeedOutBufCap(%d) = %d, want %d", tc.reqLen, got, tc.want)
+		}
 	}
 }

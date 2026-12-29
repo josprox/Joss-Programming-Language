@@ -81,7 +81,7 @@ func EmitWordFormat(prog *Program, needs func(...string) bool, label func(string
 	if err != nil {
 		return err
 	}
-	lib, err := LowerAndVerify(prep, "word_format", graph)
+	lib, err := lowerCachedRuntimeTemplate(prep, "word_format", graph)
 	if err != nil {
 		return err
 	}

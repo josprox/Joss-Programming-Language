@@ -85,6 +85,9 @@ func verifyAndOptimizeWithOptions(program *Program, optimize, complexity, enable
 		if err != nil {
 			return &PipelineError{Stage: "post-optimization verification", Err: err}
 		}
+		if err := LowerPhisOutOfSSA(program); err != nil {
+			return &PipelineError{Stage: "phi lowering", Err: err}
+		}
 		if enableProfile {
 			if err := InstrumentProfiler(program); err != nil {
 				return &PipelineError{Stage: "profiler instrumentation", Err: err}

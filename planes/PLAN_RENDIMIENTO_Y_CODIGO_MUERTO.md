@@ -311,5 +311,15 @@ Las pruebas nativas de verificación (`TestNativeSQLitePureInterop`, `TestNative
   - `RSSAfterBytes`: `835.584 → 856.064 B` (`+1,96 %`, dentro de tolerancia).
   - Razones Joss / control: **Go** `1,665× / 1,527× / 1,554×`; **Rust** `1,491× / 1,510× / 1,488×`; **C** `1,641× / 1,514× / 1,548×` (antes vs C: `1,623× / 3,497× / 2,685×`).
 
+### Fase 3 cerrada (Linux AMD64) · IR, SSA, inlining, bucles y costes del compilador
+
+- **Implementación**: `mem2reg` + `LowerPhisOutOfSSA` (`pkg/ir/mem2reg.go`, `cfg.go`), inlining multi-bloque acotado (`<= 6` bloques, `<= 35` insts, protegiendo stubs `isPluginDispatchCallee`), análisis de rangos enteros + LICM por dominadores + hoisting de cabeceras de array, `autodp.joss` con empaquetado entero biyectivo, índices AST O(1) en `Lowerer`, worklist en `lowerMissingReachableStdlibCalls`, `nilIR()` sin reflexión, caché `runtimeTemplateCache` + caché inmutable de stdlib analizada (`pkg/core/analyzer.go`), análisis transitivo exacto `computeMayThrowFuncs` (`pkg/backend/native/joss_wire.go`), codificación wire sin `binary.Write`, `rt.outBuf` predimensionado (`joss_backend.go`), `link_libraries.go` con `indexImageCalls`, raíces de alcanzabilidad ajustadas (`pkg/analyzer/reachability.go`), inventario regenerado (`912` operaciones).
+- **Verificación**: `JOSS_VERIFY_IR_PASSES=1 ./pkg/ir`, `pkg/analyzer`, `pkg/backend/native`, `pkg/core`, `cmd/joss` (incl. `TestPluginDispatchIRAndNativeAOTExecution`), `tests/architecture` completo, `backendseed --check`, `nativeinventory --check`, `tests/native` (`Phase4|AutoDP|Optimization|Differential|Pruning|WebApp_TutorialWeb_LiveHTTP`, `450,990 s`) y **`TestCleanEnvironment002_PEAndELFBinaryInspection_ZeroGoZeroInterpreter` (PASS, `<= 64 KiB`, resuelve el fallo de `57e0ce9` en los 6 runners sin relajar el límite)**.
+- **Benchmarks (`build/perf/phase3/`)**:
+  - `perfbench -reference build/perf/reference-57e0ce9 -gate`: `ScalarMS 21,700 ms` (MAD `0,150`, `−2,03 %`), `IndexedMS 31,850 ms` (MAD `0,550`, **`−58,17 %`**), `ProcessMS 55,993 ms` (MAD `0,966`, **`−44,23 %`**), `RSSAfterBytes 851.968 B` (`+1,72 %`). Razones Joss/C: **`1,624× / 1,458× / 1,503×`**.
+  - `BenchmarkIR_LoweringAndVerification`: mediana `72.891 ns/op` (`38.556 B/op`, **`504 allocs/op`** frente a `543`). `BenchmarkIR_TextualDump`: mediana **`6.894 ns/op`** (`4.385 B/op`, **`93 allocs/op`** frente a `12.697,5 ns/op` y `167 allocs/op`).
+  - `--profile-compiler` en `tutorial-web`: `lower 357,67 → 168,91 ms` (**−52,8 %**), `reachability 95,76 → 32,31 ms` (**−66,3 %**), `wire_decode 1,63 → 0,70 ms`, `write_bin 9,95 → 1,15 ms`; permanecen como mayores costes `seed_exec 2.691,28 ms` (53,7 %), `opt 665,72 ms`, `wire_encode 525,39 ms` (`16,3 MB`) y `analyze 514,17 ms`. El tamaño de `tutorial-web` subió temporalmente a `3.260.672 B` por expansión/inlining antes de la asignación real de registros y compresión en fase 4 y poda de raíces en fase 7.
+
+
 
 

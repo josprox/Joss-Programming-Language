@@ -696,9 +696,12 @@ func lowerPreparedProjectWithEnvironment(prepared *semanticanalyzer.PreparedProg
 }
 
 func lowerPreparedProjectWithOptions(prepared *semanticanalyzer.PreparedProgram, filename string, environment []byte, enableProfile bool, profiler *ir.CompilerProfiler) (*ir.Program, error) {
-	opts := projectReachabilityOptions(filename)
+	return lowerPreparedProjectWithReachabilityOpts(prepared, filename, environment, projectReachabilityOptions(filename), enableProfile, profiler)
+}
+
+func lowerPreparedProjectWithReachabilityOpts(prepared *semanticanalyzer.PreparedProgram, filename string, environment []byte, opts semanticanalyzer.ReachabilityOptions, enableProfile bool, profiler *ir.CompilerProfiler) (*ir.Program, error) {
 	if len(environment) > 0 {
-		opts.KeepSymbols = append(opts.KeepSymbols, "__joss_environment_boot")
+		opts.KeepSymbols = append(append([]string(nil), opts.KeepSymbols...), "__joss_environment_boot")
 	}
 	reachTok := profiler.Start("reachability")
 	reachability := semanticanalyzer.BuildReachabilityGraph(prepared, opts)
@@ -802,7 +805,8 @@ func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, 
 		return "", fmt.Errorf("falló análisis semántico")
 	}
 	report.PrintBuildWarnings(os.Stderr)
-	for _, warning := range semanticanalyzer.UnusedDeclarations(report.Prepared, projectReachabilityOptions(filename)) {
+	reachOpts := projectReachabilityOptions(filename)
+	for _, warning := range semanticanalyzer.UnusedDeclarations(report.Prepared, reachOpts) {
 		fmt.Fprintln(os.Stderr, warning.String())
 	}
 
@@ -813,7 +817,7 @@ func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, 
 	if trace {
 		fmt.Println("  [trace] 2. Generando Joss Native IR (Lowering)...")
 	}
-	irProg, err := lowerPreparedProjectWithOptions(report.Prepared, filename, environment, enableProfile, compilerProf)
+	irProg, err := lowerPreparedProjectWithReachabilityOpts(report.Prepared, filename, environment, reachOpts, enableProfile, compilerProf)
 	if err != nil {
 		fmt.Printf("Error de compilación nativa AOT: %v\n", err)
 		return "", fmt.Errorf("error preparando IR: %w", err)

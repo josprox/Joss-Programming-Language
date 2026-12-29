@@ -122,6 +122,30 @@ func publishJossImage(img *JossBackendImageResult) (published *jossJITImage, err
 	return block, nil
 }
 
+const (
+	minSeedOutBufCap      = 4 << 20
+	maxInitSeedOutBufCap  = 32 << 20
+	maxRetainedOutBufCap  = 64 << 20
+	seedOutBufGrowQuantum = 4 << 20
+)
+
+func initialSeedOutBufCap(reqLen int) int {
+	want := minSeedOutBufCap
+	if reqLen > 0 && reqLen < maxInitSeedOutBufCap/3 {
+		est := reqLen * 3
+		if est > want {
+			want = est
+		}
+	} else if reqLen >= maxInitSeedOutBufCap/3 {
+		want = maxInitSeedOutBufCap
+	}
+	want = (want + seedOutBufGrowQuantum - 1) &^ (seedOutBufGrowQuantum - 1)
+	if want > maxInitSeedOutBufCap {
+		return maxInitSeedOutBufCap
+	}
+	return want
+}
+
 func newHostSeedRuntime(art *leaf.BackendSeedArtifact) (*jossHostSeedRuntime, error) {
 	if art == nil || !art.NativeJBC1 || art.OS != runtime.GOOS || art.Arch != runtime.GOARCH || len(art.JBC1Relocs) != 0 {
 		return nil, fmt.Errorf("JOSS-BACKEND-INIT-001: incompatible host seed")
@@ -146,7 +170,7 @@ func newHostSeedRuntime(art *leaf.BackendSeedArtifact) (*jossHostSeedRuntime, er
 	if err != nil {
 		return nil, err
 	}
-	return &jossHostSeedRuntime{block: block, art: art, outBuf: make([]byte, 4<<20)}, nil
+	return &jossHostSeedRuntime{block: block, art: art}, nil
 }
 
 func loadOrInitHostSeedRuntime() (*jossHostSeedRuntime, error) {
@@ -221,6 +245,9 @@ func (rt *jossHostSeedRuntime) compile(req []byte) (resp []byte, err error) {
 			}
 		}
 	}()
+	if wantCap := initialSeedOutBufCap(len(req)); len(rt.outBuf) < wantCap {
+		rt.outBuf = make([]byte, wantCap)
+	}
 	pinner.Pin(&req[0])
 	pinner.Pin(&rt.outBuf[0])
 
@@ -281,7 +308,11 @@ func (rt *jossHostSeedRuntime) compile(req []byte) (resp []byte, err error) {
 	if outLen == 0 || outLen > uint64(len(rt.outBuf)) {
 		return nil, fmt.Errorf("JOSS-BACKEND-EXEC-006: mailbox outLen %d exceeds buffer %d", outLen, len(rt.outBuf))
 	}
-	return append([]byte(nil), rt.outBuf[:outLen]...), nil
+	out := append([]byte(nil), rt.outBuf[:outLen]...)
+	if len(rt.outBuf) > maxRetainedOutBufCap {
+		rt.outBuf = make([]byte, maxRetainedOutBufCap)
+	}
+	return out, nil
 }
 
 func (b *JossNativeBackend) compileViaWire(prog *ir.Program, sinkMode string) (*JossBackendImageResult, error) {

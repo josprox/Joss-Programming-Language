@@ -163,7 +163,7 @@ func EmitManagedRuntime(prog *Program, referenced func(...string) bool, label fu
 			return fmt.Errorf("reserved collection symbol %s", name)
 		}
 	}
-	lib, err := LowerAndVerify(prepared, "managed_array", graph)
+	lib, err := lowerCachedRuntimeTemplate(prepared, "managed_array", graph)
 	if err != nil {
 		return err
 	}
@@ -516,6 +516,11 @@ func expandManagedIntArrayAccessesInFunc(fn *Function, pollSlow bool) {
 				if setInst, ok := inst.(*ArraySetInst); ok && expandSet[setInst] {
 					cur = emitFastIntArraySet(fn, cur, setInst, pairedSetSlot[setInst], pollSlow)
 					continue
+				}
+				if cur != blk {
+					if orig := blk.OriginOf(inst); orig != nil {
+						cur.SetOrigin(inst, *orig)
+					}
 				}
 				cur.AddInstruction(inst)
 			}

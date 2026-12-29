@@ -8362,6 +8362,25 @@
         }
       ]
     },
+    "ir:cloneFunctionTemplate": {
+      "family": "ir",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/runtime_group.go:cloneFunctionTemplate",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "dynamic": [
+            "CallBuiltinInst.BuiltinID(i.BuiltinID)",
+            "CallHostServiceInst.MethodName(i.MethodName)",
+            "CallIndirectInst.CalleeVal(remap(i.CalleeVal))",
+            "CallInst.Callee(i.Callee)",
+            "CallRuntimeInst.Func(i.Func)",
+            "ExternCallInst.Symbol(i.Symbol)"
+          ]
+        }
+      ]
+    },
     "ir:cloneInstructionWithRemap": {
       "family": "values",
       "status": "pending",
@@ -9788,6 +9807,69 @@
         }
       ]
     },
+    "native:appendWireOperand": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireOperand",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:appendWireString",
+            "native:appendWireU32",
+            "native:appendWireU64"
+          ]
+        }
+      ]
+    },
+    "native:appendWireString": {
+      "family": "values",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand",
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireString",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:appendWireU32": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand",
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireU32",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:appendWireU64": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:appendWireOperand"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:appendWireU64",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:attachManagedRuntimeForWire": {
       "family": "instructions",
       "status": "pending",
@@ -9840,6 +9922,17 @@
           "calls": [
             "native:fieldEncoding"
           ]
+        }
+      ]
+    },
+    "native:callIndex.usesAny": {
+      "family": "instructions",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/backend/native/link_libraries.go:callIndex.usesAny",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -9909,6 +10002,20 @@
         }
       ]
     },
+    "native:computeMayThrowFuncs": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:computeMayThrowFuncs",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:countTempOperands": {
       "family": "instructions",
       "status": "pending",
@@ -9924,7 +10031,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -9976,29 +10083,14 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
+            "native:appendWireOperand",
+            "native:appendWireString",
+            "native:appendWireU32",
             "native:attachManagedRuntimeForWire",
-            "native:encodeWireOperand",
-            "native:flattenBlocksForWire",
-            "native:functionsHaveThrow",
+            "native:computeMayThrowFuncs",
+            "native:flattenBlocksForWireWithMode",
             "native:programUsesAny",
-            "native:writeWireString"
-          ]
-        }
-      ]
-    },
-    "native:encodeWireOperand": {
-      "family": "instructions",
-      "status": "pending",
-      "callers": [
-        "native:encodeJossBackendRequest"
-      ],
-      "variants": [
-        {
-          "source": "pkg/backend/native/joss_wire.go:encodeWireOperand",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:writeWireString"
+            "native:wireInstNeedsCheckExc"
           ]
         }
       ]
@@ -10018,21 +10110,21 @@
         }
       ]
     },
-    "native:flattenBlocksForWire": {
+    "native:flattenBlocksForWireWithMode": {
       "family": "instructions",
       "status": "pending",
       "callers": [
         "native:encodeJossBackendRequest",
-        "native:flattenBlocksForWire"
+        "native:flattenBlocksForWireWithMode"
       ],
       "variants": [
         {
-          "source": "pkg/backend/native/joss_wire.go:flattenBlocksForWire",
+          "source": "pkg/backend/native/joss_wire.go:flattenBlocksForWireWithMode",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:flattenBlocksForWire",
-            "native:lowerOneWireInst"
+            "native:flattenBlocksForWireWithMode",
+            "native:lowerOneWireInstWithMode"
           ]
         }
       ]
@@ -10041,8 +10133,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:attachManagedRuntimeForWire",
-        "native:encodeJossBackendRequest"
+        "native:attachManagedRuntimeForWire"
       ],
       "variants": [
         {
@@ -10101,7 +10192,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -10125,6 +10216,20 @@
           "calls": [
             "native:visitImageCalls"
           ]
+        }
+      ]
+    },
+    "native:initialSeedOutBufCap": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:jossHostSeedRuntime.compile"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_backend.go:initialSeedOutBufCap",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10215,6 +10320,9 @@
           "source": "pkg/backend/native/joss_backend.go:jossHostSeedRuntime.compile",
           "platform": "any/any",
           "mode": "JIT+AOT",
+          "calls": [
+            "native:initialSeedOutBufCap"
+          ],
           "dynamic": [
             "[]byte",
             "func() {\n\tfor _, off := range []int{rt.art.ReqPtrOff, rt.art.ReqLenOff, rt.art.OutPtrOff, rt.art.OutCapOff, rt.art.OutLenOff, rt.art.ModeOff} {\n\t\tif clearErr := writeMailbox(off, 0); clearErr != nil \u0026\u0026 err == nil {\n\t\t\terr = clearErr\n\t\t}\n\t}\n}"
@@ -10226,7 +10334,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -10313,7 +10421,6 @@
           "calls": [
             "native:indexImageCalls",
             "native:numericTextUses",
-            "native:programUsesAny",
             "native:usesDarwinFileAIO",
             "native:usesFileTransferOwner",
             "native:usesFutureCompletion",
@@ -10365,20 +10472,35 @@
     "native:lowerOneWireInst": {
       "family": "instructions",
       "status": "pending",
-      "callers": [
-        "native:flattenBlocksForWire",
-        "native:lowerOneWireInst"
-      ],
       "variants": [
         {
           "source": "pkg/backend/native/joss_wire.go:lowerOneWireInst",
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
+            "native:lowerOneWireInstWithMode"
+          ]
+        }
+      ]
+    },
+    "native:lowerOneWireInstWithMode": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:flattenBlocksForWireWithMode",
+        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:lowerOneWireInstWithMode",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
             "native:emitCollectionCalls",
             "native:hostServiceArguments",
             "native:jossHostServiceFunctionName",
-            "native:lowerOneWireInst",
+            "native:lowerOneWireInstWithMode",
             "native:selectField",
             "native:selectObjectAllocation",
             "native:selectWordInstruction",
@@ -10509,15 +10631,7 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "native:encodeJossBackendRequest",
-        "native:linkImageLibraries",
-        "native:usesCancellableTasks",
-        "native:usesDarwinFileAIO",
-        "native:usesDarwinProcessCancellation",
-        "native:usesFileTransferOwner",
-        "native:usesFutureCompletion",
-        "native:usesLinuxProcessCancellation",
-        "native:usesProcessEvents"
+        "native:encodeJossBackendRequest"
       ],
       "variants": [
         {
@@ -10591,7 +10705,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -10615,7 +10729,7 @@
       "family": "memory",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -10632,7 +10746,7 @@
       "family": "instructions",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst"
+        "native:lowerOneWireInstWithMode"
       ],
       "variants": [
         {
@@ -10706,10 +10820,7 @@
         {
           "source": "pkg/backend/native/link_libraries.go:usesCancellableTasks",
           "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:programUsesAny"
-          ]
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10726,7 +10837,6 @@
           "platform": "darwin/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinIOCancellation"
           ]
         }
@@ -10763,7 +10873,6 @@
           "platform": "darwin/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinIOCancellation"
           ]
         }
@@ -10781,7 +10890,6 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesDarwinFileAIO",
             "native:usesWindowsIOCancellation"
           ]
@@ -10798,10 +10906,7 @@
         {
           "source": "pkg/backend/native/link_libraries.go:usesFutureCompletion",
           "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "native:programUsesAny"
-          ]
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10874,7 +10979,6 @@
           "platform": "linux/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesLinuxIOCancellation"
           ]
         }
@@ -10892,7 +10996,6 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
-            "native:programUsesAny",
             "native:usesLinkedProcessCancellation",
             "native:usesWindowsIOCancellation"
           ]
@@ -11148,11 +11251,25 @@
         }
       ]
     },
+    "native:wireInstNeedsCheckExc": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:wireInstNeedsCheckExc",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:wireStringComparison": {
       "family": "memory",
       "status": "pending",
       "callers": [
-        "native:lowerOneWireInst",
+        "native:lowerOneWireInstWithMode",
         "native:scanRefsInBlocks"
       ],
       "variants": [
@@ -11166,16 +11283,12 @@
         }
       ]
     },
-    "native:writeWireString": {
-      "family": "values",
+    "native:wireTypeCache.name": {
+      "family": "instructions",
       "status": "pending",
-      "callers": [
-        "native:encodeJossBackendRequest",
-        "native:encodeWireOperand"
-      ],
       "variants": [
         {
-          "source": "pkg/backend/native/joss_wire.go:writeWireString",
+          "source": "pkg/backend/native/joss_wire.go:wireTypeCache.name",
           "platform": "any/any",
           "mode": "JIT+AOT"
         }

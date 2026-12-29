@@ -139,14 +139,37 @@ func numericTextUses(prog *ir.Program) (integer, floating bool) {
 	return
 }
 
+type callIndex map[string]bool
+
+func (c callIndex) usesAny(names ...string) bool {
+	for _, name := range names {
+		if c[name] {
+			return true
+		}
+	}
+	return false
+}
+
 func linkImageLibraries(prog *ir.Program, target Target, seedTables ...map[string][]map[string]string) (*ir.Program, error) {
-	if programUsesAny(prog, "__joss_get_embedded_asset") {
+	rawCalls, _ := indexImageCalls(prog)
+	calls := callIndex(rawCalls)
+	beforeFuncs := len(prog.Functions)
+	reindexIfChanged := func(next *ir.Program) {
+		if next != prog || len(next.Functions) != beforeFuncs {
+			prog = next
+			nextCalls, _ := indexImageCalls(prog)
+			calls = callIndex(nextCalls)
+			beforeFuncs = len(prog.Functions)
+		}
+	}
+
+	if calls.usesAny("__joss_get_embedded_asset") {
 		fn := prog.Functions["__joss_get_embedded_asset"]
 		if fn == nil || len(fn.Params) != 1 || !fn.Params[0].Type().Equal(ir.TypeString) || !fn.ReturnType.Equal(ir.TypeString) {
 			return nil, fmt.Errorf("invalid or missing embedded asset resolver __joss_get_embedded_asset")
 		}
 	}
-	if programUsesAny(prog, "joss_memory_gc_collect_raw") {
+	if calls.usesAny("joss_memory_gc_collect_raw") {
 		if err := ir.VerifyCollectorOwners(prog); err != nil {
 			return nil, err
 		}
@@ -154,215 +177,236 @@ func linkImageLibraries(prog *ir.Program, target Target, seedTables ...map[strin
 		if err != nil {
 			return nil, err
 		}
-		prog = withProbe
+		reindexIfChanged(withProbe)
 	}
-	calls, _ := indexImageCalls(prog)
-	linked, err := ir.LinkScalarMath(prog, func(names ...string) bool {
-		for _, name := range names {
-			if calls[name] {
-				return true
-			}
-		}
-		return false
-	})
+	linked, err := ir.LinkScalarMath(prog, calls.usesAny)
 	if err != nil {
 		return nil, err
 	}
-	prog = linked
-	if programUsesAny(prog, "fn___joss_integer_ratio") {
-		linked, err := ir.LinkIntegerRatio(prog, programUsesAny(prog, "fn___joss_truncate_ratio"))
+	reindexIfChanged(linked)
+	if calls.usesAny("fn___joss_integer_ratio") {
+		linked, err := ir.LinkIntegerRatio(prog, calls.usesAny("fn___joss_truncate_ratio"))
 		if err != nil {
 			return nil, err
 		}
-		prog = linked
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "fn___joss_index_present") {
+	if calls.usesAny("fn___joss_index_present") {
 		linked, err := ir.LinkIndexPresence(prog)
 		if err != nil {
 			return nil, err
 		}
-		prog = linked
+		reindexIfChanged(linked)
 	}
-	if target.OS != "windows" && programUsesAny(prog, "fn_sleep", "fn_usleep") {
-		prog, err = ir.LinkPOSIXTimer(prog, target.OS, target.Arch)
+	if target.OS != "windows" && calls.usesAny("fn_sleep", "fn_usleep") {
+		linked, err = ir.LinkPOSIXTimer(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "fn_async", "fn_await", "joss_native_worker_capacity") {
-		prog, err = ir.LinkWorkerCapacity(prog, target.OS, target.Arch)
+	if calls.usesAny("fn_async", "fn_await", "joss_native_worker_capacity") {
+		linked, err = ir.LinkWorkerCapacity(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	registerWait := programUsesAny(prog, "fn_cancel") && programUsesAny(prog, "fn_async", "fn_await", "joss_channel_share_request")
-	prog, err = ir.LinkFutureWait(prog, usesFutureCompletion(prog), registerWait)
+	registerWait := calls.usesAny("fn_cancel") && calls.usesAny("fn_async", "fn_await", "joss_channel_share_request")
+	linked, err = ir.LinkFutureWait(prog, usesFutureCompletion(calls), registerWait)
 	if err != nil {
 		return nil, err
 	}
-	if programUsesAny(prog, "fn___joss_future_checked") {
-		prog, err = ir.LinkFutureCheck(prog)
+	reindexIfChanged(linked)
+	if calls.usesAny("fn___joss_future_checked") {
+		linked, err = ir.LinkFutureCheck(prog)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "fn_cancel") {
-		prog, err = ir.LinkFutureCancelRequest(prog, usesFutureIOCancellation(target, prog))
+	if calls.usesAny("fn_cancel") {
+		linked, err = ir.LinkFutureCancelRequest(prog, usesFutureIOCancellation(target, calls))
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "fn_async", "fn_await") {
-		prog, err = ir.LinkScheduler(prog)
+	if calls.usesAny("fn_async", "fn_await") {
+		linked, err = ir.LinkScheduler(prog)
 		if err != nil {
 			return nil, err
 		}
-		prog, err = ir.LinkWorkerContext(prog, target.OS, target.Arch)
+		reindexIfChanged(linked)
+		linked, err = ir.LinkWorkerContext(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
-		if programUsesAny(prog, "fn_sleep", "fn_usleep") {
-			prog, err = ir.LinkTaskTimer(prog)
+		reindexIfChanged(linked)
+		if calls.usesAny("fn_sleep", "fn_usleep") {
+			linked, err = ir.LinkTaskTimer(prog)
 			if err != nil {
 				return nil, err
 			}
-			prog, err = ir.LinkWorkerTimer(prog, target.OS, target.Arch)
+			reindexIfChanged(linked)
+			linked, err = ir.LinkWorkerTimer(prog, target.OS, target.Arch)
 			if err != nil {
 				return nil, err
 			}
+			reindexIfChanged(linked)
 		}
 	}
-	if programUsesAny(prog, "__joss_future_detach", "fn___joss_future_detach", "__joss_future_report_detached", "fn___joss_future_report_detached") {
-		prog, err = ir.LinkFutureDetached(prog)
+	if calls.usesAny("__joss_future_detach", "fn___joss_future_detach", "__joss_future_report_detached", "fn___joss_future_report_detached") {
+		linked, err = ir.LinkFutureDetached(prog)
 		if err != nil {
 			return nil, err
 		}
-	} else if programUsesAny(prog, "__joss_future_report_aborted", "fn___joss_future_report_aborted") {
-		prog, err = ir.LinkFutureAbortReport(prog)
+		reindexIfChanged(linked)
+	} else if calls.usesAny("__joss_future_report_aborted", "fn___joss_future_report_aborted") {
+		linked, err = ir.LinkFutureAbortReport(prog)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "Socket_tcp", "fn_Socket_tcp", "Socket_tls", "fn_Socket_tls") {
-		prog, err = ir.LinkDial(prog)
+	if calls.usesAny("Socket_tcp", "fn_Socket_tcp", "Socket_tls", "fn_Socket_tls") {
+		linked, err = ir.LinkDial(prog)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "Socket_listen", "fn_Socket_listen") {
+	if calls.usesAny("Socket_listen", "fn_Socket_listen") {
 		linked, err := ir.LinkListener(prog)
 		if err != nil {
 			return nil, err
 		}
-		prog = linked
+		reindexIfChanged(linked)
 	}
 
-	tz := programUsesAny(prog, "fn___joss_timezone_data", "__joss_timezone_data")
-	bytes := programUsesAny(prog, "fn___joss_file_get_bytes") || (target.OS != "windows" && tz)
-	if bytes || programUsesAny(prog, "fn_file_get_contents") {
-		prog, err = ir.LinkFileReaderForTarget(prog, bytes, target.OS, target.Arch)
+	tz := calls.usesAny("fn___joss_timezone_data", "__joss_timezone_data")
+	bytes := calls.usesAny("fn___joss_file_get_bytes") || (target.OS != "windows" && tz)
+	if bytes || calls.usesAny("fn_file_get_contents") {
+		linked, err = ir.LinkFileReaderForTarget(prog, bytes, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if !usesWindowsIOCancellation(target, prog) && programUsesAny(prog, "joss_stream_read", "joss_stream_write", "joss_stream_seek", "joss_stream_extent", "joss_stream_sync", "joss_stream_close") {
+	if !usesWindowsIOCancellation(target, calls) && calls.usesAny("joss_stream_read", "joss_stream_write", "joss_stream_seek", "joss_stream_extent", "joss_stream_sync", "joss_stream_close") {
 		if target.OS == "windows" {
-			prog, err = ir.LinkWindowsStreams(prog)
+			linked, err = ir.LinkWindowsStreams(prog)
 		} else {
-			prog, err = ir.LinkPOSIXStreams(prog, target.OS, target.Arch)
+			linked, err = ir.LinkPOSIXStreams(prog, target.OS, target.Arch)
 		}
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "joss_file_ring_slot", "joss_file_ring_event", "joss_file_ring_setup", "joss_file_ring_enter", "joss_file_ring_register", "joss_file_ring_poll", "joss_file_ring_load32", "joss_file_ring_store32", "joss_darwin_file_aio_append", "joss_darwin_file_aio_transfer") {
-		prog, err = ir.LinkInactiveFileIO(prog)
+	if calls.usesAny("joss_file_ring_slot", "joss_file_ring_event", "joss_file_ring_setup", "joss_file_ring_enter", "joss_file_ring_register", "joss_file_ring_poll", "joss_file_ring_load32", "joss_file_ring_store32", "joss_darwin_file_aio_append", "joss_darwin_file_aio_transfer") {
+		linked, err = ir.LinkInactiveFileIO(prog)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if (usesLinuxIOCancellation(target, prog) && programUsesAny(prog, "joss_file_ring_slot")) || usesDarwinFileAIO(target, prog) {
-		prog, err = ir.LinkPOSIXTaskStreams(prog, target.OS, target.Arch)
+	if (usesLinuxIOCancellation(target, calls) && calls.usesAny("joss_file_ring_slot")) || usesDarwinFileAIO(target, calls) {
+		linked, err = ir.LinkPOSIXTaskStreams(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if usesFileTransferOwner(target, prog) {
+	if usesFileTransferOwner(target, calls) {
 		if target.OS == "windows" {
-			prog, err = ir.LinkWindowsTaskStreams(prog)
+			linked, err = ir.LinkWindowsTaskStreams(prog)
 			if err != nil {
 				return nil, err
 			}
+			reindexIfChanged(linked)
 		}
-		prog, err = ir.LinkFileTransfer(prog, target.OS, target.Arch)
+		linked, err = ir.LinkFileTransfer(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "joss_csprng_bytes") {
-		prog, err = ir.LinkEntropy(prog, target.OS, target.Arch)
+	if calls.usesAny("joss_csprng_bytes") {
+		linked, err = ir.LinkEntropy(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if target.OS != "windows" && programUsesAny(prog, "joss_process_run") {
-		prog, err = ir.LinkProcessWait(prog, target.OS, target.Arch)
+	if target.OS != "windows" && calls.usesAny("joss_process_run") {
+		linked, err = ir.LinkProcessWait(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
-		prog, err = ir.LinkPOSIXProcessLaunch(prog, target.OS, target.Arch, usesLinkedProcessCancellation(target, prog))
+		reindexIfChanged(linked)
+		linked, err = ir.LinkPOSIXProcessLaunch(prog, target.OS, target.Arch, usesLinkedProcessCancellation(target, calls))
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if target.OS == "windows" && programUsesAny(prog, "__joss_win_wait_process") {
-		prog, err = ir.LinkWindowsProcessWait(prog, usesWindowsIOCancellation(target, prog))
+	if target.OS == "windows" && calls.usesAny("__joss_win_wait_process") {
+		linked, err = ir.LinkWindowsProcessWait(prog, usesWindowsIOCancellation(target, calls))
 		if err != nil {
 			return nil, err
 		}
-	} else if usesProcessEvents(target, prog) {
-		prog, err = ir.LinkProcessEvents(prog, target.OS, target.Arch)
+		reindexIfChanged(linked)
+	} else if usesProcessEvents(target, calls) {
+		linked, err = ir.LinkProcessEvents(prog, target.OS, target.Arch)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
 	if tz {
-		prog, err = ir.LinkTimezoneData(prog, target.OS)
+		linked, err = ir.LinkTimezoneData(prog, target.OS)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "__joss_db_get_table", "fn___joss_db_get_table", "__joss_db_set_table", "fn___joss_db_set_table") {
+	if calls.usesAny("__joss_db_get_table", "fn___joss_db_get_table", "__joss_db_set_table", "fn___joss_db_set_table") {
 		var seeds map[string][]map[string]string
 		if len(seedTables) > 0 {
 			seeds = seedTables[0]
 		}
-		prog, err = ir.LinkGranDBStore(prog, seeds)
+		linked, err = ir.LinkGranDBStore(prog, seeds)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "joss_channel_event_register") {
-		prog, err = ir.LinkChannelRegistration(prog)
+	if calls.usesAny("joss_channel_event_register") {
+		linked, err = ir.LinkChannelRegistration(prog)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 	}
-	if programUsesAny(prog, "joss_channel_event_new", "joss_channel_event_signal", "joss_channel_event_wait", "joss_channel_event_destroy") {
-		prog, err = ir.LinkChannelEvents(prog, target.OS)
+	if calls.usesAny("joss_channel_event_new", "joss_channel_event_signal", "joss_channel_event_wait", "joss_channel_event_destroy") {
+		linked, err = ir.LinkChannelEvents(prog, target.OS)
 		if err != nil {
 			return nil, err
 		}
+		reindexIfChanged(linked)
 		if target.OS == "linux" || target.OS == "android" {
-			prog, err = ir.LinkLinuxPipe(prog)
+			linked, err = ir.LinkLinuxPipe(prog)
 			if err != nil {
 				return nil, err
 			}
+			reindexIfChanged(linked)
 		} else if target.OS == "darwin" {
-			prog, err = ir.LinkDarwinPipe(prog)
+			linked, err = ir.LinkDarwinPipe(prog)
 			if err != nil {
 				return nil, err
 			}
+			reindexIfChanged(linked)
 		}
 	}
 	integer, floating := numericTextUses(prog)
@@ -373,52 +417,52 @@ func linkImageLibraries(prog *ir.Program, target Target, seedTables ...map[strin
 	return ir.GuardStructAccesses(prog)
 }
 
-func usesFutureCompletion(prog *ir.Program) bool {
-	return programUsesAny(prog, "fn_async") && programUsesAny(prog, "fn_await", "__joss_future_detach", "fn___joss_future_detach")
+func usesFutureCompletion(calls callIndex) bool {
+	return calls.usesAny("fn_async") && calls.usesAny("fn_await", "__joss_future_detach", "fn___joss_future_detach")
 }
 
-func usesCancellableTasks(prog *ir.Program) bool {
-	return programUsesAny(prog, "fn_async") && programUsesAny(prog, "fn_cancel")
+func usesCancellableTasks(calls callIndex) bool {
+	return calls.usesAny("fn_async") && calls.usesAny("fn_cancel")
 }
 
-func usesLinuxIOCancellation(target Target, prog *ir.Program) bool {
-	return (target.OS == "linux" || target.OS == "android") && usesCancellableTasks(prog)
+func usesLinuxIOCancellation(target Target, calls callIndex) bool {
+	return (target.OS == "linux" || target.OS == "android") && usesCancellableTasks(calls)
 }
 
-func usesWindowsIOCancellation(target Target, prog *ir.Program) bool {
-	return target.OS == "windows" && usesCancellableTasks(prog)
+func usesWindowsIOCancellation(target Target, calls callIndex) bool {
+	return target.OS == "windows" && usesCancellableTasks(calls)
 }
 
-func usesDarwinIOCancellation(target Target, prog *ir.Program) bool {
-	return target.OS == "darwin" && usesCancellableTasks(prog)
+func usesDarwinIOCancellation(target Target, calls callIndex) bool {
+	return target.OS == "darwin" && usesCancellableTasks(calls)
 }
 
-func usesFutureIOCancellation(target Target, prog *ir.Program) bool {
-	return usesLinuxIOCancellation(target, prog) || usesWindowsIOCancellation(target, prog) || usesDarwinIOCancellation(target, prog)
+func usesFutureIOCancellation(target Target, calls callIndex) bool {
+	return usesLinuxIOCancellation(target, calls) || usesWindowsIOCancellation(target, calls) || usesDarwinIOCancellation(target, calls)
 }
 
-func usesLinuxProcessCancellation(target Target, prog *ir.Program) bool {
-	return usesLinuxIOCancellation(target, prog) && programUsesAny(prog, "joss_process_run")
+func usesLinuxProcessCancellation(target Target, calls callIndex) bool {
+	return usesLinuxIOCancellation(target, calls) && calls.usesAny("joss_process_run")
 }
 
-func usesDarwinProcessCancellation(target Target, prog *ir.Program) bool {
-	return usesDarwinIOCancellation(target, prog) && programUsesAny(prog, "joss_process_run")
+func usesDarwinProcessCancellation(target Target, calls callIndex) bool {
+	return usesDarwinIOCancellation(target, calls) && calls.usesAny("joss_process_run")
 }
 
-func usesLinkedProcessCancellation(target Target, prog *ir.Program) bool {
-	return usesLinuxProcessCancellation(target, prog) || usesDarwinProcessCancellation(target, prog)
+func usesLinkedProcessCancellation(target Target, calls callIndex) bool {
+	return usesLinuxProcessCancellation(target, calls) || usesDarwinProcessCancellation(target, calls)
 }
 
-func usesProcessEvents(target Target, prog *ir.Program) bool {
-	return usesLinkedProcessCancellation(target, prog) ||
-		usesWindowsIOCancellation(target, prog) && programUsesAny(prog, "__joss_win_wait_process")
+func usesProcessEvents(target Target, calls callIndex) bool {
+	return usesLinkedProcessCancellation(target, calls) ||
+		usesWindowsIOCancellation(target, calls) && calls.usesAny("__joss_win_wait_process")
 }
 
-func usesFileTransferOwner(target Target, prog *ir.Program) bool {
-	return usesDarwinFileAIO(target, prog) ||
-		usesWindowsIOCancellation(target, prog) && programUsesAny(prog, "joss_stream_read", "joss_stream_write")
+func usesFileTransferOwner(target Target, calls callIndex) bool {
+	return usesDarwinFileAIO(target, calls) ||
+		usesWindowsIOCancellation(target, calls) && calls.usesAny("joss_stream_read", "joss_stream_write")
 }
 
-func usesDarwinFileAIO(target Target, prog *ir.Program) bool {
-	return usesDarwinIOCancellation(target, prog) && programUsesAny(prog, "joss_darwin_file_aio_transfer")
+func usesDarwinFileAIO(target Target, calls callIndex) bool {
+	return usesDarwinIOCancellation(target, calls) && calls.usesAny("joss_darwin_file_aio_transfer")
 }

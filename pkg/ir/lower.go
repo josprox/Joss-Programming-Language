@@ -52,6 +52,18 @@ type Lowerer struct {
 	currentFnStmts                 []parser.Statement
 	deferred                       deferState
 	currentUnitPath                string
+	classDecls                     map[string][]*parser.ClassStatement
+	classLast                      map[string]*parser.ClassStatement
+	classChildren                  map[string][]*parser.ClassStatement
+	interfaceNames                 map[string]bool
+	funcDecls                      map[string]*parser.MethodStatement
+	methodIndex                    map[string]unitMethodEntry
+}
+
+type unitMethodEntry struct {
+	unitPath  string
+	className string
+	method    *parser.MethodStatement
 }
 
 type externDecl struct {
@@ -77,13 +89,87 @@ func NewLowerer(prep *analyzer.PreparedProgram, reachGraph *analyzer.Reachabilit
 			Entrypoint: ep,
 		})
 	}
-	return &Lowerer{
+	l := &Lowerer{
 		prep:        prep,
 		reachGraph:  reachGraph,
 		varLocals:   make(map[string]Value),
 		externDecls: make(map[string]externDecl),
 		loopStack:   make([]loopContext, 0),
 		OptLevel:    1, // Por defecto habilitar optimizaciones IR canónicas
+	}
+	l.buildDeclIndex()
+	return l
+}
+
+func (l *Lowerer) buildDeclIndex() {
+	if l.prep == nil || len(l.prep.Units) == 0 {
+		return
+	}
+	for _, unit := range l.prep.Units {
+		if unit.Program == nil {
+			continue
+		}
+		for _, stmt := range unit.Program.Statements {
+			switch s := stmt.(type) {
+			case *parser.MethodStatement:
+				if s.Name == nil {
+					continue
+				}
+				name := s.Name.Value
+				if l.funcDecls == nil {
+					l.funcDecls = make(map[string]*parser.MethodStatement)
+				}
+				if _, exists := l.funcDecls[name]; !exists {
+					l.funcDecls[name] = s
+				}
+				if l.methodIndex == nil {
+					l.methodIndex = make(map[string]unitMethodEntry)
+				}
+				if _, exists := l.methodIndex[name]; !exists {
+					l.methodIndex[name] = unitMethodEntry{unitPath: unit.Path, method: s}
+				}
+			case *parser.ClassStatement:
+				if s.Name == nil {
+					continue
+				}
+				clsName := s.Name.Value
+				if l.classDecls == nil {
+					l.classDecls = make(map[string][]*parser.ClassStatement)
+					l.classLast = make(map[string]*parser.ClassStatement)
+					l.classChildren = make(map[string][]*parser.ClassStatement)
+				}
+				l.classDecls[clsName] = append(l.classDecls[clsName], s)
+				l.classLast[clsName] = s
+				if s.SuperClass != nil && s.SuperClass.Value != "" {
+					l.classChildren[s.SuperClass.Value] = append(l.classChildren[s.SuperClass.Value], s)
+				}
+				for _, iface := range s.Interfaces {
+					if iface != nil && iface.Value != "" {
+						l.classChildren[iface.Value] = append(l.classChildren[iface.Value], s)
+					}
+				}
+				if s.Body != nil {
+					for _, member := range s.Body.Statements {
+						if m, ok := member.(*parser.MethodStatement); ok && m.Name != nil && !m.IsAbstract && m.Body != nil {
+							if l.methodIndex == nil {
+								l.methodIndex = make(map[string]unitMethodEntry)
+							}
+							qName := clsName + "_" + m.Name.Value
+							if _, exists := l.methodIndex[qName]; !exists {
+								l.methodIndex[qName] = unitMethodEntry{unitPath: unit.Path, className: clsName, method: m}
+							}
+						}
+					}
+				}
+			case *parser.InterfaceStatement:
+				if s.Name != nil {
+					if l.interfaceNames == nil {
+						l.interfaceNames = make(map[string]bool)
+					}
+					l.interfaceNames[s.Name.Value] = true
+				}
+			}
+		}
 	}
 }
 
@@ -4908,30 +4994,21 @@ func (l *Lowerer) lookupClassPropertyType(className, propName string) (Type, boo
 	curr := className
 	for curr != "" {
 		nextSuper := ""
-		for _, unit := range l.prep.Units {
-			if unit.Program == nil {
-				continue
+		for _, cls := range l.classDecls[curr] {
+			if cls.SuperClass != nil {
+				nextSuper = cls.SuperClass.Value
 			}
-			for _, stmt := range unit.Program.Statements {
-				cls, ok := stmt.(*parser.ClassStatement)
-				if !ok || cls.Name == nil || cls.Name.Value != curr {
-					continue
-				}
-				if cls.SuperClass != nil {
-					nextSuper = cls.SuperClass.Value
-				}
-				if cls.Body != nil {
-					for _, member := range cls.Body.Statements {
-						switch m := member.(type) {
-						case *parser.LetStatement:
-							if m.Name != nil && cleanVarName(m.Name.Value) == propName {
-								return l.mapType(m.Token.Literal), true
-							}
-						case *parser.MultiLetStatement:
-							for _, d := range m.Declarations {
-								if d.Name != nil && cleanVarName(d.Name.Value) == propName {
-									return l.mapType(m.TypeToken.Literal), true
-								}
+			if cls.Body != nil {
+				for _, member := range cls.Body.Statements {
+					switch m := member.(type) {
+					case *parser.LetStatement:
+						if m.Name != nil && cleanVarName(m.Name.Value) == propName {
+							return l.mapType(m.Token.Literal), true
+						}
+					case *parser.MultiLetStatement:
+						for _, d := range m.Declarations {
+							if d.Name != nil && cleanVarName(d.Name.Value) == propName {
+								return l.mapType(m.TypeToken.Literal), true
 							}
 						}
 					}
@@ -4947,30 +5024,15 @@ func (l *Lowerer) buildAllClassLayouts() error {
 	if l.prep == nil {
 		return nil
 	}
-	classMap := make(map[string]*parser.ClassStatement)
-	interfaceNames := make(map[string]bool)
-	for _, unit := range l.prep.Units {
-		if unit.Program == nil {
-			continue
-		}
-		for _, stmt := range unit.Program.Statements {
-			switch s := stmt.(type) {
-			case *parser.ClassStatement:
-				if s.Name != nil {
-					classMap[s.Name.Value] = s
-					if s.IsStruct {
-						layout, err := typesystem.StructLayout(s)
-						if err != nil {
-							return err
-						}
-						l.prog.ClassLayouts[s.Name.Value] = layout
-					}
-				}
-			case *parser.InterfaceStatement:
-				if s.Name != nil {
-					interfaceNames[s.Name.Value] = true
-				}
+	classMap := l.classLast
+	interfaceNames := l.interfaceNames
+	for _, s := range classMap {
+		if s.IsStruct && s.Name != nil {
+			layout, err := typesystem.StructLayout(s)
+			if err != nil {
+				return err
 			}
+			l.prog.ClassLayouts[s.Name.Value] = layout
 		}
 	}
 
@@ -5059,23 +5121,14 @@ func (l *Lowerer) resolveClassMethod(className, methodName string) (string, Type
 	curr := className
 	for curr != "" {
 		nextSuper := ""
-		for _, unit := range l.prep.Units {
-			if unit.Program == nil {
-				continue
+		for _, cls := range l.classDecls[curr] {
+			if cls.SuperClass != nil {
+				nextSuper = cls.SuperClass.Value
 			}
-			for _, stmt := range unit.Program.Statements {
-				cls, ok := stmt.(*parser.ClassStatement)
-				if !ok || cls.Name == nil || cls.Name.Value != curr {
-					continue
-				}
-				if cls.SuperClass != nil {
-					nextSuper = cls.SuperClass.Value
-				}
-				if cls.Body != nil {
-					for _, member := range cls.Body.Statements {
-						if m, ok := member.(*parser.MethodStatement); ok && m.Name != nil && m.Name.Value == methodName {
-							return curr + "_" + methodName, l.inferMethodReturnType(m), m, true
-						}
+			if cls.Body != nil {
+				for _, member := range cls.Body.Statements {
+					if m, ok := member.(*parser.MethodStatement); ok && m.Name != nil && m.Name.Value == methodName {
+						return curr + "_" + methodName, l.inferMethodReturnType(m), m, true
 					}
 				}
 			}
@@ -5086,20 +5139,11 @@ func (l *Lowerer) resolveClassMethod(className, methodName string) (string, Type
 }
 
 func (l *Lowerer) resolveFunction(fnName string) (*parser.MethodStatement, bool) {
-	if l.prep == nil {
+	if l.prep == nil || l.funcDecls == nil {
 		return nil, false
 	}
-	for _, unit := range l.prep.Units {
-		if unit.Program == nil {
-			continue
-		}
-		for _, stmt := range unit.Program.Statements {
-			if fn, ok := stmt.(*parser.MethodStatement); ok && fn.Name != nil && fn.Name.Value == fnName {
-				return fn, true
-			}
-		}
-	}
-	return nil, false
+	fn, ok := l.funcDecls[fnName]
+	return fn, ok
 }
 
 // Public host types use the private storage layout and ordinary methods
@@ -5732,17 +5776,7 @@ func (l *Lowerer) collectClassHierarchy(className string) []*parser.ClassStateme
 	if l.prep == nil || className == "" {
 		return nil
 	}
-	classMap := make(map[string]*parser.ClassStatement)
-	for _, unit := range l.prep.Units {
-		if unit.Program == nil {
-			continue
-		}
-		for _, stmt := range unit.Program.Statements {
-			if cs, ok := stmt.(*parser.ClassStatement); ok && cs.Name != nil {
-				classMap[cs.Name.Value] = cs
-			}
-		}
-	}
+	classMap := l.classLast
 	var revChain []*parser.ClassStatement
 	visited := make(map[string]bool)
 	curr := className
@@ -5778,26 +5812,7 @@ func (l *Lowerer) collectVirtualOverrides(staticCls, methodName, staticImplFn st
 	if l.prep == nil || staticCls == "" || methodName == "" {
 		return nil
 	}
-	childrenMap := make(map[string][]*parser.ClassStatement)
-	for _, unit := range l.prep.Units {
-		if unit.Program == nil {
-			continue
-		}
-		for _, stmt := range unit.Program.Statements {
-			cs, ok := stmt.(*parser.ClassStatement)
-			if !ok || cs.Name == nil {
-				continue
-			}
-			if cs.SuperClass != nil && cs.SuperClass.Value != "" {
-				childrenMap[cs.SuperClass.Value] = append(childrenMap[cs.SuperClass.Value], cs)
-			}
-			for _, iface := range cs.Interfaces {
-				if iface != nil && iface.Value != "" {
-					childrenMap[iface.Value] = append(childrenMap[iface.Value], cs)
-				}
-			}
-		}
-	}
+	childrenMap := l.classChildren
 
 	var overrides []virtualOverride
 	visited := map[string]bool{staticCls: true}
@@ -6049,41 +6064,10 @@ func isBlueprintMethod(name string) bool {
 // synthesized IR calls (e.g. __joss_host_JSON_decode, __joss_host_Blueprint_*)
 // is lowered even if the AST-level reachability graph skipped its source unit.
 func (l *Lowerer) lowerMissingReachableStdlibCalls() error {
-	if l.prep == nil {
+	if l.prep == nil || len(l.methodIndex) == 0 {
 		return nil
 	}
-	type unitMethod struct {
-		unitPath  string
-		className string
-		method    *parser.MethodStatement
-	}
-	index := make(map[string]unitMethod)
-	for _, unit := range l.prep.Units {
-		if unit.Program == nil {
-			continue
-		}
-		for _, stmt := range unit.Program.Statements {
-			switch s := stmt.(type) {
-			case *parser.MethodStatement:
-				if s.Name != nil {
-					if _, exists := index[s.Name.Value]; !exists {
-						index[s.Name.Value] = unitMethod{unitPath: unit.Path, method: s}
-					}
-				}
-			case *parser.ClassStatement:
-				if s.Name != nil && s.Body != nil {
-					for _, member := range s.Body.Statements {
-						if m, ok := member.(*parser.MethodStatement); ok && m.Name != nil && !m.IsAbstract && m.Body != nil {
-							qName := s.Name.Value + "_" + m.Name.Value
-							if _, exists := index[qName]; !exists {
-								index[qName] = unitMethod{unitPath: unit.Path, className: s.Name.Value, method: m}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	index := l.methodIndex
 	// Bind the optional generated router once. The stdlib owns the behavior
 	// of a program without routes, including WebSocket upgrades.
 	dispatch := "__joss_http_dispatch"
@@ -6223,16 +6207,29 @@ func (l *Lowerer) lowerMissingReachableStdlibCalls() error {
 		}
 	}
 	initialCount := len(l.prog.Functions)
-	for {
+	scanned := make(map[*Function]bool, len(l.prog.Functions))
+	work := make([]*Function, 0, len(l.prog.Functions))
+	for _, fn := range l.prog.Functions {
+		if fn != nil {
+			scanned[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for len(work) > 0 {
 		missing := make(map[string]bool)
-		for _, fn := range l.prog.Functions {
+		for _, fn := range work {
 			scanBlocks(fn.Blocks, missing)
 		}
+		work = work[:0]
 		if len(missing) == 0 {
 			break
 		}
-		progressed := false
+		names := make([]string, 0, len(missing))
 		for name := range missing {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
 			um := index[name]
 			prevUnit := l.currentUnitPath
 			l.currentUnitPath = um.unitPath
@@ -6246,12 +6243,13 @@ func (l *Lowerer) lowerMissingReachableStdlibCalls() error {
 			if err != nil {
 				return err
 			}
-			progressed = true
 		}
-		if !progressed {
-			break
+		for _, fn := range l.prog.Functions {
+			if fn != nil && !scanned[fn] {
+				scanned[fn] = true
+				work = append(work, fn)
+			}
 		}
-
 	}
 	// Newly reached functions (for example decimal parsing) can themselves
 	// call built-ins whose Joss owners were unavailable in the first pass.
