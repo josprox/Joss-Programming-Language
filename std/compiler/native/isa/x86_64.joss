@@ -102,6 +102,12 @@ public func nativeX86ConditionJumpForm(int $cond): string {
     ($cond == 5) ? {
         return "amd64.jge"
     }
+    ($cond == 6) ? {
+        return "amd64.jb"
+    }
+    ($cond == 7) ? {
+        return "amd64.jae"
+    }
     throw "JOSS-ISA-X64-001: condición x86-64 inválida: " . strval($cond)
 }
 

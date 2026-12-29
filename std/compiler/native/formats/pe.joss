@@ -2,7 +2,7 @@
 
 struct NativePELayoutResult {
     NativeSectionLayout layout,
-    array<int> rdataBytes,
+    NativeByteStore rdataBytes,
     map<string, int> iatRVAs,
     int idtOffset,
     int idtSize,
@@ -11,7 +11,7 @@ struct NativePELayoutResult {
 }
 
 public class NativePEGenerator {
-    public static func prepareLayout(int $textLen, array<int> $rodata, array<NativeImportEntry> $extraImports, int $dataSize): NativePELayoutResult {
+    public static func prepareLayout(int $textLen, NativeByteStore $rodata, array<NativeImportEntry> $extraImports, int $dataSize): NativePELayoutResult {
         int $secAlign = 4096
         int $fileAlign = 512
         int $textRVA = 4096
@@ -86,13 +86,13 @@ foreach ($extraImports as $imp) {
 }
 
 NativeByteBuffer $rdata = new NativeByteBuffer()
-$rdata->appendBytes($thunks->bytes)->appendBytes($descriptors->bytes)
-$rdata->padTo($iltOffset, 0)->appendBytes($thunks->bytes)->appendBytes($strings->bytes)
+$rdata->appendStore($thunks->store)->appendStore($descriptors->store)
+$rdata->padTo($iltOffset, 0)->appendStore($thunks->store)->appendStore($strings->store)
 $rdata->padTo(nativeAlignUp($rdata->len(), 8), 0)
 int $rodataOffset = $rdata->len()
 int $rodataRVA = $rdataRVA + $rodataOffset
-(count($rodata)>0) ? {
-    $rdata->appendBytes($rodata)
+($rodata->len()>0) ? {
+    $rdata->appendStore($rodata)
 } : {
     $rdata->u8(0)
 }
@@ -101,17 +101,18 @@ int $dataRVA = nativeAlignUp($rdataRVA + $rdata->len(), $secAlign)
 int $normDataSize = ($dataSize<4096) ? 4096 : nativeAlignUp($dataSize, 16)
 int $imageSize = nativeAlignUp($dataRVA + $normDataSize, $secAlign)
 int $rdataFile = 512 + nativeAlignUp($textLen, $fileAlign)
-NativeSectionLayout $secLayout = new NativeSectionLayout("pe", $secAlign, $fileAlign, 5368709120, $textRVA, $rodataRVA, $dataRVA, $imageSize, $textLen, count($rodata), $normDataSize, $rdataFile + $rodataOffset, $rdataFile + nativeAlignUp($rdata->len(), $fileAlign))
-return new NativePELayoutResult($secLayout, $rdata->bytes, $iatRVAs, $idtOffset, $idtSize, 0, $iatSize)
+NativeSectionLayout $secLayout = new NativeSectionLayout("pe", $secAlign, $fileAlign, 5368709120, $textRVA, $rodataRVA, $dataRVA, $imageSize, $textLen, $rodata->len(), $normDataSize, $rdataFile + $rodataOffset, $rdataFile + nativeAlignUp($rdata->len(), $fileAlign))
+return new NativePELayoutResult($secLayout, $rdata->store, $iatRVAs, $idtOffset, $idtSize, 0, $iatSize)
 }
 
-public static func emit(NativePELayoutResult $pe, array<int>$textBytes, bool $guiSubsystem, string $arch) : array<int> {
+public static func emit(NativePELayoutResult $pe, NativeByteStore $textBytes, bool $guiSubsystem, string $arch) : NativeByteStore {
     int $headersFileSize = 512
     int $fileAlign = 512
     int $secAlign = 4096
     int $peImageBase = 5368709120
-    int $rdataLen = count($pe->rdataBytes)
-    int $textRawSize = nativeAlignUp(count($textBytes), $fileAlign)
+    int $rdataLen = $pe->rdataBytes->len()
+    int $textLen = $textBytes->len()
+    int $textRawSize = nativeAlignUp($textLen, $fileAlign)
     int $rdataRawSize = nativeAlignUp($rdataLen, $fileAlign)
     int $dataRawSize = nativeAlignUp($pe->layout->dataSize, $fileAlign)
 
@@ -119,7 +120,7 @@ public static func emit(NativePELayoutResult $pe, array<int>$textBytes, bool $gu
     int $rdataFileOff = $textFileOff + $textRawSize
     int $dataFileOff = $rdataFileOff + $rdataRawSize
     int $sizeOfImage = nativeAlignUp($pe->layout->dataRVA + $pe->layout->dataSize, $secAlign)
-    int $rdataSectionRVA = nativeAlignUp($pe->layout->textRVA + count($textBytes), $secAlign)
+    int $rdataSectionRVA = nativeAlignUp($pe->layout->textRVA + $textLen, $secAlign)
 
     NativeByteBuffer $out = new NativeByteBuffer()
 
@@ -163,17 +164,17 @@ public static func emit(NativePELayoutResult $pe, array<int>$textBytes, bool $gu
     }
 
     // 4. Section Headers (.text, .rdata, .data)
-    NativePEGenerator::writeSectionHeader($out, ".text", count($textBytes), $pe->layout->textRVA, $textRawSize, $textFileOff, 1610612768)
+    NativePEGenerator::writeSectionHeader($out, ".text", $textLen, $pe->layout->textRVA, $textRawSize, $textFileOff, 1610612768)
     NativePEGenerator::writeSectionHeader($out, ".rdata", $rdataLen, $rdataSectionRVA, $rdataRawSize, $rdataFileOff, 1073741888)
     NativePEGenerator::writeSectionHeader($out, ".data", $pe->layout->dataSize, $pe->layout->dataRVA, $dataRawSize, $dataFileOff, 3221225536)
 
     $out->padTo($headersFileSize, 0)
-    $out->appendBytes($textBytes)
-    $out->pad($textRawSize - count($textBytes), 0)
-    $out->appendBytes($pe->rdataBytes)
+    $out->appendStore($textBytes)
+    $out->pad($textRawSize - $textLen, 0)
+    $out->appendStore($pe->rdataBytes)
     $out->pad($rdataRawSize - $rdataLen, 0)
     $out->pad($dataRawSize, 0)
-    return $out->bytes
+    return $out->store
 }
 
 private static func writeSectionHeader(NativeByteBuffer $out, string $name, int $virtualSize, int $virtualAddr, int $rawSize, int $rawPtr, int $characteristics) : void {

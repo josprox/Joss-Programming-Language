@@ -8,21 +8,21 @@ public class NativeImageLinker {
 
         NativeDeclarativeEncoder $encoder = new NativeDeclarativeEncoder($abi->arch, $abi->usesWinAPI)
         $encoder->encodeProgram($machineFunctions)
-        array<int> $textBytes = $encoder->text->bytes
-        array<int> $roBytes = $rodataPool->buf->bytes
+        NativeByteStore $textBytes = $encoder->text->store
+        NativeByteStore $roBytes = $rodataPool->buf->store
         int $effectiveData = ($dataBytes < 4096) ? 4096 : nativeAlignUp($dataBytes, 16)
 
         map<string, int> $iatOffsets = {
     }
-    NativeSectionLayout $layout = NativeLayoutCalculator::computeForJIT($abi, count($textBytes), count($roBytes), $effectiveData)
-    NativePELayoutResult $peLayout = new NativePELayoutResult($layout, [], {
+    NativeSectionLayout $layout = NativeLayoutCalculator::computeForJIT($abi, $textBytes->len(), $roBytes->len(), $effectiveData)
+    NativePELayoutResult $peLayout = new NativePELayoutResult($layout, new NativeByteStore(), {
 }, 0, 0, 0, 0)
 NativeELFLayoutResult $elfLayout = new NativeELFLayoutResult($layout, {
-}, [], 0, [], 0, [])
+}, new NativeByteStore(), 0, new NativeByteStore(), 0, new NativeByteStore())
 
 (!$isJIT) ? {
     ($abi->format == "pe") ? {
-        $peLayout = NativePEGenerator::prepareLayout(count($textBytes), $roBytes, $imports, $effectiveData)
+        $peLayout = NativePEGenerator::prepareLayout($textBytes->len(), $roBytes, $imports, $effectiveData)
         $layout = $peLayout->layout
         $iatOffsets = $peLayout->iatRVAs
     } : {
@@ -30,9 +30,9 @@ NativeELFLayoutResult $elfLayout = new NativeELFLayoutResult($layout, {
         ($abi->format == "macho") ? {
             $segmentBytes = $segmentBytes + count($imports) * 8
         }
-        $layout = NativeLayoutCalculator::computeForAOT($abi, count($textBytes), count($roBytes), $segmentBytes)
+        $layout = NativeLayoutCalculator::computeForAOT($abi, $textBytes->len(), $roBytes->len(), $segmentBytes)
         ($abi->format == "elf" && count($imports) > 0) ? {
-            $elfLayout = NativeELFGenerator::prepareDynamic($layout, count($roBytes), $effectiveData, $imports, $abi->os, $abi->arch)
+            $elfLayout = NativeELFGenerator::prepareDynamic($layout, $roBytes->len(), $effectiveData, $imports, $abi->os, $abi->arch)
             $layout = $elfLayout->layout
             $iatOffsets = $elfLayout->slots
         }
@@ -59,8 +59,8 @@ NativeELFLayoutResult $elfLayout = new NativeELFLayoutResult($layout, {
     $encoder->relocs = []
 }
 
-array<int> $finalText = $encoder->text->bytes
-array<int> $exeBytes = []
+NativeByteStore $finalText = $encoder->text->store
+NativeByteStore $exeBytes = new NativeByteStore()
 (!$isJIT) ? {
     ($abi->format == "elf") ? {
         (count($imports) > 0) ? {

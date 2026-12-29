@@ -29,6 +29,16 @@ public class NativeMachineVerifier {
     "mach.mul": 1,
     "mach.div": 1,
     "mach.mod": 1,
+    "mach.add_imm": 1,
+    "mach.sub_imm": 1,
+    "mach.mul_imm": 1,
+    "mach.and_imm": 1,
+    "mach.or_imm": 1,
+    "mach.xor_imm": 1,
+    "mach.shl_imm": 1,
+    "mach.shr_imm": 1,
+    "mach.ushr_imm": 1,
+    "mach.smulh": 1,
     "mach.neg": 1,
     "mach.not": 1,
     "mach.and": 1,
@@ -47,6 +57,7 @@ public class NativeMachineVerifier {
     "mach.f64_to_i64": 1,
     "mach.jmp": 2,
     "mach.jcc": 2,
+    "mach.cmp_jcc": 2,
     "mach.cmp_imm_jcc": 2,
     "mach.call_label": 2,
     "mach.call_reg": 1,
@@ -59,7 +70,11 @@ public class NativeMachineVerifier {
     "mach.atomic_load_i32_arg": 2,
     "mach.atomic_store_i32_arg": 2,
     "mach.atomic_xchg": 1,
-    "mach.atomic_store_rel": 1
+    "mach.atomic_store_rel": 1,
+    "mach.pause": 1,
+    "mach.rep_zero": 1,
+    "mach.rep_copy_fwd": 1,
+    "mach.rep_copy_bwd": 1
 }
 
 public func isValidOp(string $op): bool {
@@ -188,6 +203,15 @@ private func verifyInstruction(string $arch, NativeMachineFunction $fn, string $
             throw "JOSS-MACH-VER-016: salto sin destino simbólico en " . $fn->name
         }
         string $target = $inst->operands [0]->symbol
+        guard (isset($labels [$target]) || isset($definedFuncs [$target])) : {
+            throw "JOSS-MACH-VER-017: salto a etiqueta inexistente '" . $target . "' en " . $fn->name
+        }
+    }
+    ($inst->op == "mach.cmp_jcc") ? {
+        guard (count($inst->operands) == 3 && $inst->operands [0]->kind == 1 && $inst->operands [1]->kind == 1 && $inst->operands [2]->kind == 5) : {
+            throw "JOSS-MACH-VER-018: cmp_jcc mal formado en " . $fn->name
+        }
+        string $target = $inst->operands [2]->symbol
         guard (isset($labels [$target]) || isset($definedFuncs [$target])) : {
             throw "JOSS-MACH-VER-017: salto a etiqueta inexistente '" . $target . "' en " . $fn->name
         }

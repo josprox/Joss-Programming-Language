@@ -3,19 +3,19 @@
 struct NativeELFLayoutResult {
     NativeSectionLayout layout,
     map<string, int> slots,
-    array<int> headers,
+    NativeByteStore headers,
     int interpRVA,
-    array<int> metadata,
+    NativeByteStore metadata,
     int dynamicRVA,
-    array<int> dynamicBytes
+    NativeByteStore dynamicBytes
 }
 
 public class NativeELFGenerator {
-    public static func emitStatic(NativeSectionLayout $layout, array<int> $textBytes, array<int> $rodataBytes, int $dataSize, string $arch): array<int> {
+    public static func emitStatic(NativeSectionLayout $layout, NativeByteStore $textBytes, NativeByteStore $rodataBytes, int $dataSize, string $arch): NativeByteStore {
         int $eMachine = ($arch == "arm64") ? 183 : 62
         int $pageAlign = 4096
         int $elfBaseAddr = 4194304
-        int $roLen = count($rodataBytes)
+        int $roLen = $rodataBytes->len()
         int $codeSegmentFileSize = $layout->rodataRVA + (($roLen == 0) ? 1 : $roLen)
         int $dataFileOffset = $layout->dataRVA
 
@@ -58,23 +58,23 @@ public class NativeELFGenerator {
         $out->u64($pageAlign)
 
         $out->padTo($layout->textRVA, 0)
-        $out->appendBytes($textBytes)
+        $out->appendStore($textBytes)
         $out->padTo($layout->rodataRVA, 0)
         ($roLen == 0) ? {
             $out->u8(0)
         } : {
-            $out->appendBytes($rodataBytes)
+            $out->appendStore($rodataBytes)
         }
         $out->padTo($dataFileOffset, 0)
         $out->pad($dataSize, 0)
-        return $out->bytes
+        return $out->store
     }
 
-    public static func emitDynamic(NativeSectionLayout $layout, array<int> $textBytes, array<int> $rodataBytes, int $dataSize, array<NativeImportEntry> $imports, string $os, string $arch): array<int> {
+    public static func emitDynamic(NativeSectionLayout $layout, NativeByteStore $textBytes, NativeByteStore $rodataBytes, int $dataSize, array<NativeImportEntry> $imports, string $os, string $arch): NativeByteStore {
         (count($imports) == 0) ? {
             return NativeELFGenerator::emitStatic($layout, $textBytes, $rodataBytes, $dataSize, $arch)
         }
-        NativeELFLayoutResult $plan = NativeELFGenerator::prepareDynamic($layout, count($rodataBytes), $dataSize, $imports, $os, $arch)
+        NativeELFLayoutResult $plan = NativeELFGenerator::prepareDynamic($layout, $rodataBytes->len(), $dataSize, $imports, $os, $arch)
         return NativeELFGenerator::emitPrepared($plan, $textBytes, $rodataBytes)
     }
 
@@ -217,20 +217,20 @@ $out->u32(2)->u32(6)->u64($dynamicRVA)->u64($elfBaseAddr + $dynamicRVA)->u64($el
 
 NativeByteBuffer $meta = new NativeByteBuffer()
 $meta->writeASCII($interpStr, true)
-$meta->padTo($dynstrRVA - $interpRVA, 0)->appendBytes($dynstr->bytes)
-$meta->padTo($dynsymRVA - $interpRVA, 0)->appendBytes($dynsym->bytes)
-$meta->padTo($hashRVA - $interpRVA, 0)->appendBytes($elfHash->bytes)
-$meta->padTo($relaRVA - $interpRVA, 0)->appendBytes($rela->bytes)
-return new NativeELFLayoutResult($resolved, $slots, $out->bytes, $interpRVA, $meta->bytes, $dynamicRVA, $dynamic->bytes)
+$meta->padTo($dynstrRVA - $interpRVA, 0)->appendStore($dynstr->store)
+$meta->padTo($dynsymRVA - $interpRVA, 0)->appendStore($dynsym->store)
+$meta->padTo($hashRVA - $interpRVA, 0)->appendStore($elfHash->store)
+$meta->padTo($relaRVA - $interpRVA, 0)->appendStore($rela->store)
+return new NativeELFLayoutResult($resolved, $slots, $out->store, $interpRVA, $meta->store, $dynamicRVA, $dynamic->store)
 }
 
-public static func emitPrepared(NativeELFLayoutResult $plan, array<int> $textBytes, array<int> $rodataBytes) : array<int> {
+public static func emitPrepared(NativeELFLayoutResult $plan, NativeByteStore $textBytes, NativeByteStore $rodataBytes) : NativeByteStore {
     NativeByteBuffer $out = new NativeByteBuffer()
-    $out->appendBytes($plan->headers)
-    $out->padTo($plan->layout->textRVA, 0)->appendBytes($textBytes)
-    $out->padTo($plan->layout->rodataRVA, 0)->appendBytes($rodataBytes)
-    $out->padTo($plan->interpRVA, 0)->appendBytes($plan->metadata)
-    $out->padTo($plan->dynamicRVA, 0)->appendBytes($plan->dynamicBytes)
-    return $out->bytes
+    $out->appendStore($plan->headers)
+    $out->padTo($plan->layout->textRVA, 0)->appendStore($textBytes)
+    $out->padTo($plan->layout->rodataRVA, 0)->appendStore($rodataBytes)
+    $out->padTo($plan->interpRVA, 0)->appendStore($plan->metadata)
+    $out->padTo($plan->dynamicRVA, 0)->appendStore($plan->dynamicBytes)
+    return $out->store
 }
 }
