@@ -218,11 +218,19 @@ func encodeJossBackendRequest(prog *ir.Program, target Target, sinkMode string, 
 			writeWireString(&buf, p.ValueType.String())
 		}
 
-		flatBlocks, err := flattenBlocksForWire(prog, fn, fn.Blocks, "", "", trackExc, aliasToCanonical)
+		// OS thread entry, TLS bootstrap, and TLS-less detached reaper functions run
+		// before TLS is bound (or without TLS). Emitting check_exc here would read
+		// or cache the main thread's fallback __rt_exc_active slot and race with
+		// concurrent throw/catch on the main thread.
+		fnTrackExc := trackExc &&
+			fn.Name != "__joss_timer_service" &&
+			fn.Name != "__joss_pool_bind" &&
+			fn.Name != "__joss_process_reap"
+		flatBlocks, err := flattenBlocksForWire(prog, fn, fn.Blocks, "", "", fnTrackExc, aliasToCanonical)
 		if err != nil {
 			return nil, err
 		}
-		if trackExc && len(flatBlocks) != 0 && fn.SourceFile != "" {
+		if fnTrackExc && len(flatBlocks) != 0 && fn.SourceFile != "" {
 			// Pass source metadata only. The Joss selector constructs the frame
 			// and emits it exclusively on the exceptional path.
 			file := fn.SourceFile

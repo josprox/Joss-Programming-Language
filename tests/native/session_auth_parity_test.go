@@ -505,6 +505,9 @@ public class Main {
 
 	t.Run("auth_fluent_closures_2fa_and_oauth_sqlite", func(t *testing.T) {
 		mockOAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil {
+				_, _ = io.Copy(io.Discard, r.Body)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/token" {
 				_, _ = io.WriteString(w, `{"access_token":"gh_mock_tok_123"}`)

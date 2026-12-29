@@ -124,14 +124,26 @@ string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nCo
     $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
 }
 $req = $req . "\r\n"
-(__joss_tcp_write($sock, $req) < 0) ? {
-    return {"status" : 0, "body" : "", "headers" : {
-    }, "error": "HTTP request write failed"
+($bodySize > 0 && $bodySize <= 65536) ? {
+    int $reqSize = __joss_view_size($req)
+    own<JossBuffer> $wire = new JossBuffer($reqSize + $bodySize)
+    $wire->appendSlice($req, 0, $reqSize)
+    $wire->appendSlice($body, 0, $bodySize)
+    (__joss_tcp_write($sock, $wire->toString()) < 0) ? {
+        return {"status" : 0, "body" : "", "headers" : {
+        }, "error": "HTTP request write failed"
+    }
 }
+} : {
+    (__joss_tcp_write($sock, $req) < 0) ? {
+        return {"status" : 0, "body": "", "headers" : {
+        }, "error": "HTTP request write failed"
+    }
 }
 ($bodySize > 0 && __joss_tcp_write($sock, $body) < 0) ? {
     return {"status" : 0, "body": "", "headers" : {
     }, "error": "HTTP request body write failed"
+}
 }
 }
 Socket $socket = $sock
