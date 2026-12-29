@@ -1,5 +1,5 @@
 // Pure Joss RSA-SHA256 PKCS#1 v1.5 signing (RFC 8017 section 9.2).
-// Zero external crypto dependencies (no OpenSSL, no CryptoAPI, no extern "C").
+// All arithmetic and key handling are implemented in Joss.
 // Supports both PKCS#1 (RSA PRIVATE KEY) and PKCS#8 (PRIVATE KEY) PEM keys.
 private func __joss_rsa_wipe(array<int> $buf): void {
     int $i = 0

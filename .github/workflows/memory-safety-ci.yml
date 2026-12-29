@@ -203,6 +203,10 @@ jobs:
         if: "!cancelled()"
         run: go test -count=3 -v ./tests/native -run '^TestDifferential_Parked(StackHomes|ExceptionLifetime)$'
 
+      - name: Verify pure SQLite interoperability and bounded RSS
+        if: "!cancelled()"
+        run: go test -count=1 -v ./tests/native -run '^TestNativeSQLitePure(Interop|BoundedRSSSoak)$'
+
       - name: Run Native Memory::* Diagnostics & Leak Growth Guard
         if: "!cancelled()"
         run: go test -v ./tests/native -run 'TestNative_(Memory|RuntimeGC|GCReleases|AsyncRetainsRequestCapture|AsyncAfterClosedRequest|ConcurrentAwait|SlabsReleasedMetricNonZero)|TestDifferential_Native(Channel|Future|GCPauseMetrics)|TestWhiteBoxAudit_07_WebSocketsCronSitemapIndexNowSMTP/websocket|TestSocketTLS(LifecycleTrace|SharedContextAndHandleCache)|TestNativeTLSRepeatedHandshakeBoundedRSS|TestUnsafeAudit|TestNativeMixedWorkloadSoakBoundedRSS|TestNativeNonArenaStringParsingBoundedRSS|TestNativeHTTPSoakMultiWaveMemoryStats|TestNativeLongMultiWorkloadSoak|TestNativeRSAPureParity|TestNativeTLSPureZeroOpenSSLSoak|TestNativeX509Store|TestNativeTLSPureHTTPS|TestNative_CacheReclaimsExpiredScopesOnUnrelatedRead|TestFileReaderShortReadAndCleanup'

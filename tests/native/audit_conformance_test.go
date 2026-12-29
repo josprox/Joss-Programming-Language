@@ -470,8 +470,6 @@ echo helper(8);
 		"ExitProcess:KERNEL32.dll":    true,
 		"GetProcessHeap:KERNEL32.dll": true,
 		"HeapAlloc:KERNEL32.dll":      true,
-		"LoadLibraryA:KERNEL32.dll":   true,
-		"GetProcAddress:KERNEL32.dll": true,
 		"VirtualAlloc:KERNEL32.dll":   true,
 		"VirtualFree:KERNEL32.dll":    true,
 	}

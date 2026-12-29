@@ -13,13 +13,13 @@ import (
 	"github.com/jossecurity/joss/pkg/parser"
 )
 
-func TestPhase52WindowsSQLiteSystemImport(t *testing.T) {
-	p := ir.NewProgram("sqlite_import")
+func TestPhase52WindowsExplicitSystemImport(t *testing.T) {
+	p := ir.NewProgram("desktop_import")
 	main := ir.NewFunction("main", ir.TypeI64)
 	p.AddFunction(main)
-	version := &ir.TempValue{ID: 1, ValueType: ir.TypeI64}
-	main.EntryBlock.AddInstruction(&ir.ExternCallInst{Dest: version, Symbol: "sqlite3_libversion_number", LibraryPath: "sqlite3", CallingConv: "C", RetType: ir.TypeI64})
-	main.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: version})
+	window := &ir.TempValue{ID: 1, ValueType: ir.TypeI64}
+	main.EntryBlock.AddInstruction(&ir.ExternCallInst{Dest: window, Symbol: "GetDesktopWindow", LibraryPath: "USER32.dll", CallingConv: "win64", RetType: ir.TypeI64})
+	main.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: window})
 	for _, arch := range []string{"amd64", "arm64"} {
 		target := backend.Target{OS: "windows", Arch: arch}
 		data, _, err := backend.NewJossNativeBackend(target, false).Compile(p)
@@ -34,7 +34,7 @@ func TestPhase52WindowsSQLiteSystemImport(t *testing.T) {
 		file.Close()
 		found := false
 		for _, name := range names {
-			if name == "sqlite3_libversion_number:winsqlite3.dll" {
+			if name == "GetDesktopWindow:user32.dll" {
 				found = true
 			}
 		}
@@ -67,7 +67,8 @@ print($pe->iatRVAs ["Kernel32.DLL::ExitProcess"])
 print($pe->iatRVAs ["USER32.DLL::MessageBoxA"])
 print($pe->layout->rodataRVA % 8)
 `
-	if got, want := runFormatProbe(t, src), "65536\n131072\n65536\n131072\n16384\n32768\n8192\n12288\n8192\n12288\n16384\n16384\n8224\n8256\n0\n"; got != want {
+	// The second DLL starts after five kernel imports and a null thunk (6 × 8 bytes).
+	if got, want := runFormatProbe(t, src), "65536\n131072\n65536\n131072\n16384\n32768\n8192\n12288\n8192\n12288\n16384\n16384\n8224\n8240\n0\n"; got != want {
 		t.Fatalf("layout probe = %q, want %q", got, want)
 	}
 }

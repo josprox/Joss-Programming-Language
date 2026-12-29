@@ -18096,6 +18096,7 @@
         "std/strings/utf8.joss:__joss_utf8_substr",
         "std/sys/environment.posix.joss:__joss_process_environment",
         "std/sys/file_reader.joss:__joss_read_contents",
+        "std/sys/os.joss:JossOS_installFileNew",
         "std/sys/os.joss:JossOS_systemRaw",
         "std/system/io_streams.joss:__joss_stream_byte_length",
         "std/system/redis_host.joss:__joss_redis_header",

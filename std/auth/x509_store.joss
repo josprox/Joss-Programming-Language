@@ -1,4 +1,4 @@
-// Multi-certificate PEM trust store for X.509 RSA/ECDSA P-256 anchors without OpenSSL.
+// Multi-certificate PEM trust store for X.509 RSA/ECDSA P-256 anchors.
 public class JossX509Store {
     private static int $cacheLock = 0
     private static string $cachedKey = ""

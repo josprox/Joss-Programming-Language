@@ -4,6 +4,10 @@
 
 ## Continuidad
 
+**Siguiente trabajo propuesto** · El [plan de rendimiento y eliminación de código muerto](PLAN_RENDIMIENTO_Y_CODIGO_MUERTO.md) empieza con una referencia reproducible. No se atribuyen mejoras de velocidad a la retirada de adaptadores sin medirlas.
+
+**29 de diciembre de 2026 UTC · Cero FFI de terceros.** En `8b9c33b5` pasaron Joss CI (11/11) y Memory Safety (7/7), incluidos los dos casos que fallaron en Windows ARM64. Después se retiraron los adaptadores residuales del compilador y las importaciones dinámicas predeterminadas de PE. La referencia fijada reprodujo las seis semillas en Windows amd64. La [auditoría por fase](PLAN_CERO_FFI_SOLO_KERNEL.md) recoge el alcance y la evidencia. Queda ejecutar la nueva revisión y el paso de SQLite en los seis equipos de CI.
+
 **Fase 5.2 verificada en escritorio, 25 de diciembre de 2026 UTC.** El compilador externo verificado de `296cb7ae` reprodujo seis imágenes JBC1 y su manifiesto en una exportación sin imágenes de entrada ni emisores heredados. Se retiraron los seis `seed_backend_*_generated.go`. En `74200934` la exportación limpia completa de Windows AMD64 pasó las suites de backend, runtime, memoria, concurrencia, HTTP, WebSocket, SQLite, autenticación, plugins, tutorial web y JosSecurity, además de los ocho comandos aislados del CLI. El gate de fase 5.2, el CI general y Memory Safety pasaron en GitHub para los seis destinos de escritorio. La batería AOT Android ARM64 también pasó en un dispositivo físico API 37. Véanse los comandos y tiempos en el [registro de 5.2](PLAN_FASE_5_2.md).
 
 **Candidata v3.6.8.7-beta.1** · En Ubuntu ARM64 de una CPU se reprodujeron y corrigieron la espera de una segunda solicitud al mismo controlador y una caída al reutilizar el mapa del sitio. El compilador ARM64 ejecutó una aplicación real con HTTP, dos rutas WebSocket y SQLite aislado. `run` y treinta repeticiones AOT pasaron. Los detalles y límites están en el registro de la fase.

@@ -203,7 +203,7 @@ func lowerPureSocketTLS(t *testing.T, target Target, host, port string) *ir.Prog
 
 func TestSocketTLSEmitsDynamicAdapterAcrossAllTargets(t *testing.T) {
 	forbiddenFolded := []string{"libssl", "libcrypto", "crypt32.dll"}
-	forbiddenExact := []string{"dlopen", "SSL_connect", "SSL_read", "SSL_write"}
+	forbiddenExact := []string{"dlopen", "LoadLibraryA", "GetProcAddress", "SSL_connect", "SSL_read", "SSL_write"}
 	forbiddenIR := []string{"libssl", "libcrypto", "crypt32.dll", "dlopen", "loadlibrarya", "ssl_connect", "ssl_read", "ssl_write"}
 
 	for _, target := range []Target{
@@ -258,12 +258,6 @@ func TestSocketTLSEmitsDynamicAdapterAcrossAllTargets(t *testing.T) {
 				if bytes.Contains(binary, []byte(sym)) {
 					t.Errorf("%s Socket::tls binary unexpectedly contains %q", target, sym)
 				}
-			}
-			// Frozen seed emitter std/compiler/native/formats/pe.joss:21 always
-			// emits LoadLibraryA in the base kernel32.dll import table for PE32+;
-			// IR checks above prove Socket::tls never imports or calls it.
-			if target.OS != "windows" && bytes.Contains(binary, []byte("LoadLibraryA")) {
-				t.Errorf("%s Socket::tls binary unexpectedly contains %q", target, "LoadLibraryA")
 			}
 		})
 	}

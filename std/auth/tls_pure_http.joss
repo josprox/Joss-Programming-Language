@@ -1,4 +1,4 @@
-// Pure-Joss HTTPS HTTP/1.1 client request over JossPureTLSSession (no OpenSSL).
+// Pure-Joss HTTPS HTTP/1.1 client request over JossPureTLSSession.
 public func __joss_http_request_tls_pure(string $verb, string $host, int $port, string $path, string $authority, string $headerLines, string $body, bool $hasContentLength): map {
     try {
         JossX509Store $store = JossX509Store::defaultStore()

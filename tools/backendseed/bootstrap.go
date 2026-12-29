@@ -84,6 +84,13 @@ func externalBootstrap(compiler string, req []byte) ([]byte, error) {
 	run := func(program string, args ...string) ([]byte, []byte, error) {
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
+		// The pinned CLI prints cached update notices to stdout. Keep each
+		// invocation independent of the user's profile and earlier probes.
+		home, err := os.MkdirTemp(dir, "home-")
+		if err != nil {
+			return nil, nil, err
+		}
+		cmd.Env = append(cmd.Environ(), "HOME="+home, "USERPROFILE="+home)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {

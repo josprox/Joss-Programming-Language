@@ -18,7 +18,7 @@ public class NativePEGenerator {
         int $rdataRVA = nativeAlignUp($textRVA + $textLen, $secAlign)
 
         // Las DLL no distinguen mayúsculas. Los nombres exportados sí.
-        array<string> $kernel = ["GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "ExitProcess", "LoadLibraryA", "GetProcAddress"]
+        array<string> $kernel = ["GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "ExitProcess"]
         array<string> $dlls = ["kernel32.dll"]
         map<string, array<string >> $byDLL = {
     }

@@ -1558,23 +1558,6 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             $out [] = mInst("mach.call_label", [mOpLabel("fn___joss_task_cancel_release")])
             return
         }
-        // Trusted library owners resolve fixed symbols before dispatch.
-        // EVP and SQLite use five register arguments, TLS uses four.
-        ($inst->extra == "" && ($inst->callee == "__joss_ssl_invoke" || $inst->callee == "__joss_crypto_invoke" || $inst->callee == "__joss_sqlite_invoke")) ? {
-            int $words = $inst->callee == "__joss_ssl_invoke" ? 4 : 5
-            guard (count($inst->args) == $words + 1 && $words <= count($this->abi->argRegs)) : {
-                throw "JOSS-SEL-009: invalid library callback ABI"
-            }
-            int $index = 0
-            while ($index < $words) {
-                $this->loadOperandInto($out, $inst->args [$index + 1], $this->abi->argRegs [$index])
-                $index++
-            }
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchB)
-            $out [] = mInst("mach.call_reg", [mOpReg($this->scratchB)])
-            $this->storeRegIntoDest($out, $inst->dest, $this->abi->returnReg)
-            return
-        }
         ($inst->extra == "" && $inst->callee == "joss_desktop_mode_raw") ? {
             int $dst = $this->resolveDestReg($inst->dest)
             $out [] = mInst("mach.mov_imm", [mOpReg($dst), mOpImm($this->desktopMode ? 1 : 0)])
@@ -1711,8 +1694,7 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
                 $this->storeRegIntoDest($out, $inst->dest, $this->abi->returnReg)
                 return
             }
-            // A synchronous image has no current Future. SQLite must leave
-            // the connection's existing progress handler untouched.
+            // A synchronous image has no current Future.
             int $dst = $this->resolveDestReg($inst->dest)
             $out [] = mInst("mach.mov_imm", [mOpReg($dst), mOpImm(0)])
             $this->storeRegIntoDest($out, $inst->dest, $dst)
@@ -1723,38 +1705,6 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             int $dst = $this->resolveDestReg($inst->dest)
             $out [] = mInst("mach.lea_label", [mOpReg($dst), mOpLabel("__joss_atomic_i32_load_callback")])
             $this->storeRegIntoDest($out, $inst->dest, $dst)
-            return
-        }
-        // Synchronous transports use the SSL session and its bound OpenSSL
-        // functions. Cancellable tasks require the scheduler's wait adapter.
-        bool $syncTLS =!isset($this->definedFuncs ["__joss_sched_submit"]) && ($inst->callee == "joss_socket_tls_read" || $inst->callee == "joss_socket_tls_send" || $inst->callee == "joss_tls_connect")
-        ($inst->extra == "" && ($syncTLS || $inst->callee == "joss_tls_try_read" || $inst->callee == "joss_tls_try_write" || $inst->callee == "joss_tls_try_connect" || $inst->callee == "joss_tls_error")) ? {
-            int $slot = ($inst->callee == "joss_socket_tls_read" || $inst->callee == "joss_tls_try_read") ? 32 : (($inst->callee == "joss_socket_tls_send" || $inst->callee == "joss_tls_try_write") ? 40 : ($inst->callee == "joss_tls_error" ? 72 : 88))
-            ($slot != 88) ? {
-                $this->loadOperandInto($out, $inst->args [1], $this->abi->argRegs [1])
-                ($slot != 72) ? {
-                    $this->loadOperandInto($out, $inst->args [2], $this->abi->argRegs [2])
-                }
-            }
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchA)
-            $out [] = mInst("mach.load_mem", [mOpReg($this->scratchB), mOpReg($this->scratchA), mOpImm($slot)])
-            $out [] = mInst("mach.load_mem", [mOpReg($this->abi->argRegs [0]), mOpReg($this->scratchA), mOpImm(24)])
-            $out [] = mInst("mach.call_reg", [mOpReg($this->scratchB)])
-            int $rc = $this->abi->returnReg
-            $out [] = mInst("mach.mov_imm", [mOpReg($this->scratchA), mOpImm(32)])
-            $out [] = mInst("mach.shl", [mOpReg($rc), mOpReg($rc), mOpReg($this->scratchA)])
-            $out [] = mInst("mach.shr", [mOpReg($rc), mOpReg($rc), mOpReg($this->scratchA)])
-            $this->storeRegIntoDest($out, $inst->dest, $rc)
-            return
-        }
-        // The socket owner clears the session before disposal. Use the
-        // detached handle and the callback bound for this socket.
-        ($inst->extra == "" && ($inst->callee == "joss_tls_shutdown" || $inst->callee == "joss_tls_free" || $inst->callee == "joss_tls_free_context")) ? {
-            int $offset = $inst->callee == "joss_tls_shutdown" ? 48 : ($inst->callee == "joss_tls_free" ? 56 : 64)
-            $this->loadOperandInto($out, $inst->args [1], $this->abi->argRegs [0])
-            $this->loadOperandInto($out, $inst->args [0], $this->scratchA)
-            $out [] = mInst("mach.load_mem", [mOpReg($this->scratchB), mOpReg($this->scratchA), mOpImm($offset)])
-            $out [] = mInst("mach.call_reg", [mOpReg($this->scratchB)])
             return
         }
         ($inst->extra == "" && $inst->callee == "joss_timer_wait" && $this->abi->usesWinAPI) ? {
@@ -2308,17 +2258,6 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             throw "JOSS-SEL-006: primitiva interna no soportada: " . $inst->callee
         }
         string $library = $inst->extra
-        ($library == "sqlite3") ? {
-            ($this->abi->usesWinAPI) ? {
-                $library = "winsqlite3.dll"
-            }
-            : ($this->abi->os == "linux") ? {
-                $library = "libsqlite3.so.0"
-            }
-            : ($this->abi->os == "darwin") ? {
-                $library = "/usr/lib/libsqlite3.dylib"
-            }
-        }
         $this->ensureImport($library, $inst->callee)
         $this->emitImportedCall($out, $inst, $library)
         return

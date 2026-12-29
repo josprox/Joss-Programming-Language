@@ -307,7 +307,22 @@ public class JossOS {
         guard ($path != "" && __joss_binary_length($path) < 0) : {
             throw "File publication requires a nonempty text path"
         }
-        string $stage = $path . ".joss-" . __joss_csprng_hex()
+        string $suffix = ".joss-" . __joss_csprng_hex()
+        string $stage = $path . $suffix
+        // A valid destination can exceed the OS name limit after appending
+        // the nonce. Keep the full nonce and the same directory for publication.
+        (__joss_view_size($stage) > 255) ? {
+            string $normalized = __joss_directory_normalize($path)
+            int $end = __joss_view_size($normalized)
+            JossByteView $bytesView = new JossByteView($normalized, 0, $end)
+            while ($end > 0 && $bytesView->get($end - 1) != 47) {
+                $end--
+            }
+            ($end == 0 && substr($path, 1, 1) == ":" && __joss_directory_normalize("\\") == "/") ? {
+                $end = 2
+            }
+            $stage = substr($normalized, 0, $end) . $suffix
+        }
         int $stream = 0
         unsafe {
             $stream = joss_stream_open($stage, 4)

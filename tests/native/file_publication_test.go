@@ -44,6 +44,41 @@ print(unlink("published.bin") ? "removed" : "missing")
 	}
 }
 
+func TestNativeExclusivePublicationLongDestination(t *testing.T) {
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "nested")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A 235-byte destination fits Win32, but appending the 38-byte nonce does not.
+	path := filepath.Join(parent, strings.Repeat("x", max(1, 235-len(parent)-1)))
+	t.Setenv("JOSS_PUBLICATION_PATH", path)
+	const src = `
+string $path = strval(env("JOSS_PUBLICATION_PATH", ""))
+var $image = new JossBytes()
+$image->writeU8(65)
+JossOS::installFileNew($path, $image)
+try {
+    JossOS::installFileNew($path, $image)
+    print("replaced")
+} catch ($err) {
+    print("exists")
+}
+print(file_get_contents($path))
+print(unlink($path) ? "removed" : "missing")
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr := jitAndAOTStreams(t, wbBuildJossCLI(t), dir)
+	if out != "exists\nA\nremoved\n" || stderr != "" {
+		t.Fatalf("publication stdout=%q stderr=%q", out, stderr)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected staging files %v: %v", entries, err)
+	}
+}
+
 func checkIOEventOwners(t *testing.T, listing string, target backend.Target, cancellable bool) {
 	t.Helper()
 	for name, enabled := range map[string]bool{

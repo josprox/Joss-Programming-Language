@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jossecurity/joss/pkg/parser"
 )
 
 // parseNeedsRawMemoryAllowlist extracts the module paths authorized in
@@ -810,7 +812,7 @@ func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 }
 
 // TestArchitecture_ZeroOpenSSLInStd verifies that no file in std/**/*.joss
-// (excluding std/compiler/ and comments) references OpenSSL/crypt32 symbols,
+// (excluding comments) references OpenSSL/crypt32 symbols,
 // and that no file in std/auth/**/*.joss references dlopen or LoadLibrary.
 func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
@@ -827,9 +829,6 @@ func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
-				return filepath.SkipDir
-			}
 			return nil
 		}
 		if !strings.HasSuffix(d.Name(), ".joss") {
@@ -874,7 +873,7 @@ func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 		t.Fatalf("walk std/: %v", err)
 	}
 
-	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, %d in std/auth/) for OpenSSL/crypt32 and std/auth dynamic-loader references", scanned, authScanned)
+	t.Logf("scanned %d std/**/*.joss files (%d in std/auth/) for OpenSSL/crypt32 and std/auth dynamic-loader references", scanned, authScanned)
 
 	if len(violations) > 0 {
 		t.Fatalf("zero OpenSSL in std check failed (%d violation(s)):\n  %s",
@@ -882,8 +881,36 @@ func TestArchitecture_ZeroOpenSSLInStd(t *testing.T) {
 	}
 }
 
-// TestArchitecture_OnlyOSKernelExterns enforces the Phase 4 zero-FFI policy
-// across std/**/*.joss (excluding std/compiler/):
+// Use the language lexer so either quote style, escapes and comments follow
+// the same rules as the compiler. Fail closed if the declaration changes.
+func externLibraries(t *testing.T, path, source string) []parser.Token {
+	t.Helper()
+	lexer := parser.NewLexer(source)
+	var libs []parser.Token
+	for tok := lexer.NextToken(); tok.Type != parser.EOF; tok = lexer.NextToken() {
+		if tok.Type != parser.EXTERN {
+			continue
+		}
+		abi, keyword, lib := lexer.NextToken(), lexer.NextToken(), lexer.NextToken()
+		if abi.Type != parser.STRING || keyword.Literal != "library" || lib.Type != parser.STRING {
+			t.Fatalf("%s:%d: unrecognized extern declaration", path, tok.Line)
+		}
+		libs = append(libs, lib)
+	}
+	return libs
+}
+
+func TestExternLibrariesUsesJossQuotesAndComments(t *testing.T) {
+	libs := externLibraries(t, "fixture", `// extern "C" library "ignored" {}
+echo("extern 'C' library 'ignored' {}")
+extern 'C' /* ABI */ library 'third.so' {}
+extern "C" library "" {}`)
+	if len(libs) != 2 || libs[0].Literal != "third.so" || libs[0].Line != 3 || libs[1].Literal != "" {
+		t.Fatalf("unexpected extern libraries: %+v", libs)
+	}
+}
+
+// Check extern declarations throughout std, including the pinned compiler.
 //   - extern declarations may only target OS kernel/base libraries or runtime
 //     intrinsics ("KERNEL32.dll", "ws2_32.dll", "bcrypt.dll", "USER32.dll",
 //     "SHELL32.dll", "/usr/lib/libSystem.B.dylib", "c", and "").
@@ -906,9 +933,8 @@ func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
 		"":                           true,
 	}
 
-	reExternLib := regexp.MustCompile(`\bextern\s+"[^"]+"\s+library\s+"([^"]*)"`)
 	reBannedLoader := regexp.MustCompile(`\b(dlopen|dlsym|dlclose|LoadLibrary[A-Za-z0-9_]*|GetProcAddress|FreeLibrary)\b`)
-	reBannedLibRef := regexp.MustCompile(`(?i)\b(libsqlite3|winsqlite3|libssl|libcrypto|crypt32\.dll)\b`)
+	reBannedLibRef := regexp.MustCompile(`(?i)\b(libsqlite3|winsqlite3|libssl|libcrypto|crypt32\.dll|malloc_trim|__joss_(ssl|crypto|sqlite)_invoke|joss_tls_(try_read|try_write|try_connect|connect|error|shutdown|free|free_context)|joss_socket_tls_(read|send))\b`)
 	reBannedSQLiteSym := regexp.MustCompile(`\bsqlite3_[A-Za-z0-9_]+\b`)
 	reSharedLibExt := regexp.MustCompile(`(?i)\.(so|dll|dylib)(\.\d+)*$`)
 
@@ -921,9 +947,6 @@ func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if filepath.ToSlash(strings.TrimPrefix(path, stdDir)) == "/compiler" {
-				return filepath.SkipDir
-			}
 			return nil
 		}
 		if !strings.HasSuffix(d.Name(), ".joss") {
@@ -945,11 +968,11 @@ func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
 		noComments := stripJossCommentsOnly(raw)
 		codeOnly := stripJossCommentsAndStrings(raw)
 
-		for _, m := range reExternLib.FindAllStringSubmatchIndex(noComments, -1) {
+		for _, tok := range externLibraries(t, relSlash, raw) {
 			externCount++
-			lib := noComments[m[2]:m[3]]
+			lib := tok.Literal
 			if !allowedLibs[lib] {
-				line := lineOfOffset(noComments, m[0])
+				line := tok.Line
 				reason := "not in the OS kernel extern allowlist"
 				lower := strings.ToLower(lib)
 				if lower == "sqlite3" || strings.Contains(lower, "sqlite3") || strings.Contains(lower, "libssl") || strings.Contains(lower, "libcrypto") || lower == "crypt32.dll" {
@@ -964,11 +987,11 @@ func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
 			}
 		}
 
-		for _, m := range reBannedLoader.FindAllStringIndex(codeOnly, -1) {
-			line := lineOfOffset(codeOnly, m[0])
+		for _, m := range reBannedLoader.FindAllStringIndex(noComments, -1) {
+			line := lineOfOffset(noComments, m[0])
 			violations = append(violations, fmt.Sprintf(
 				"%s:%d: forbidden dynamic loader symbol %q",
-				relSlash, line, codeOnly[m[0]:m[1]],
+				relSlash, line, noComments[m[0]:m[1]],
 			))
 		}
 
@@ -994,7 +1017,7 @@ func TestArchitecture_OnlyOSKernelExterns(t *testing.T) {
 		t.Fatalf("walk std/: %v", err)
 	}
 
-	t.Logf("scanned %d std/**/*.joss files (excluding std/compiler/, %d extern library declarations checked)", scanned, externCount)
+	t.Logf("scanned %d std/**/*.joss files (%d extern library declarations checked)", scanned, externCount)
 
 	if len(violations) > 0 {
 		t.Fatalf("OS-kernel-only extern audit failed (%d violation(s)):\n  %s",
