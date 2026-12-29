@@ -27,6 +27,15 @@ type sample struct {
 	Scalar, Indexed                int64
 	ScalarMS, IndexedMS, ProcessMS float64
 	RSSAfterBytes                  int64 `json:",omitempty"`
+	PeakRSSBytes                   int64 `json:",omitempty"`
+}
+
+// ratio records median(Joss) / median(Control); values > 1.0 mean Joss is slower or larger.
+type ratio struct {
+	Control                       string
+	ScalarMSRatio, IndexedMSRatio float64
+	ProcessMSRatio                float64
+	PeakRSSRatio                  float64 `json:",omitempty"`
 }
 
 type build struct {
@@ -43,6 +52,7 @@ type report struct {
 	Warmups, Rounds, Iterations                              int
 	Builds                                                   []build
 	Samples                                                  []sample
+	Ratios                                                   []ratio `json:",omitempty"`
 	Comparisons                                              []comparison
 }
 
@@ -71,6 +81,11 @@ func digest(path string) (string, error) {
 }
 
 func command(dir string, env []string, args ...string) ([]byte, time.Duration, error) {
+	out, elapsed, _, err := commandWithUsage(dir, env, args...)
+	return out, elapsed, err
+}
+
+func commandWithUsage(dir string, env []string, args ...string) ([]byte, time.Duration, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
@@ -82,9 +97,9 @@ func command(dir string, env []string, args ...string) ([]byte, time.Duration, e
 	out, err := cmd.Output()
 	elapsed := time.Since(start)
 	if err != nil || (env != nil && stderr.Len() != 0) {
-		return nil, 0, fmt.Errorf("%v failed (%v): %s %s", args, err, stderr.String(), out)
+		return nil, 0, 0, fmt.Errorf("%v failed (%v): %s %s", args, err, stderr.String(), out)
 	}
-	return out, elapsed, nil
+	return out, elapsed, peakRSSBytes(cmd.ProcessState), nil
 }
 
 func info(args ...string) (string, error) {
@@ -204,10 +219,66 @@ func stats(values []float64) string {
 	return fmt.Sprintf("%.3f (MAD %.3f)", m, mad)
 }
 
+func safeRatio(num, den []float64) float64 {
+	if len(num) == 0 || len(den) == 0 {
+		return 0
+	}
+	d := median(den)
+	if d <= 0 {
+		return 0
+	}
+	return median(num) / d
+}
+
+func computeRatios(samples []sample, controls []string) []ratio {
+	type series struct {
+		scalar, indexed, process, peakRSS []float64
+	}
+	byLang := map[string]*series{}
+	for _, s := range samples {
+		if s.Round < 1 {
+			continue
+		}
+		ser := byLang[s.Language]
+		if ser == nil {
+			ser = &series{}
+			byLang[s.Language] = ser
+		}
+		ser.scalar = append(ser.scalar, s.ScalarMS)
+		ser.indexed = append(ser.indexed, s.IndexedMS)
+		ser.process = append(ser.process, s.ProcessMS)
+		if s.PeakRSSBytes > 0 {
+			ser.peakRSS = append(ser.peakRSS, float64(s.PeakRSSBytes))
+		}
+	}
+	joss := byLang["Joss"]
+	if joss == nil || len(joss.scalar) == 0 {
+		return nil
+	}
+	var ratios []ratio
+	for _, control := range controls {
+		ctrl := byLang[control]
+		if ctrl == nil || len(ctrl.scalar) == 0 {
+			continue
+		}
+		r := ratio{
+			Control:        control,
+			ScalarMSRatio:  safeRatio(joss.scalar, ctrl.scalar),
+			IndexedMSRatio: safeRatio(joss.indexed, ctrl.indexed),
+			ProcessMSRatio: safeRatio(joss.process, ctrl.process),
+		}
+		if len(joss.peakRSS) == len(joss.scalar) && len(ctrl.peakRSS) == len(ctrl.scalar) {
+			r.PeakRSSRatio = safeRatio(joss.peakRSS, ctrl.peakRSS)
+		}
+		ratios = append(ratios, r)
+	}
+	return ratios
+}
+
 func (r *runner) summary(names []string) {
 	for _, name := range names {
 		var a, b, p []float64
-		var rss int64
+		var rssAfter, peakRSS int64
 		for _, s := range r.Samples {
 			if s.Round < 1 || s.Language != name {
 				continue
@@ -215,11 +286,22 @@ func (r *runner) summary(names []string) {
 			a = append(a, s.ScalarMS)
 			b = append(b, s.IndexedMS)
 			p = append(p, s.ProcessMS)
-			rss = max(rss, s.RSSAfterBytes)
+			rssAfter = max(rssAfter, s.RSSAfterBytes)
+			peakRSS = max(peakRSS, s.PeakRSSBytes)
 		}
 		fmt.Printf("%s ms scalar %s indexed %s process %s", name, stats(a), stats(b), stats(p))
-		if rss > 0 {
-			fmt.Printf(" max RSS after %d B", rss)
+		if rssAfter > 0 {
+			fmt.Printf(" max RSS after %d B", rssAfter)
+		}
+		if peakRSS > 0 {
+			fmt.Printf(" peak RSS %d B", peakRSS)
+		}
+		fmt.Println()
+	}
+	for _, rt := range r.Ratios {
+		fmt.Printf("ratio Joss/%s: ScalarMS %.3fx IndexedMS %.3fx ProcessMS %.3fx", rt.Control, rt.ScalarMSRatio, rt.IndexedMSRatio, rt.ProcessMSRatio)
+		if rt.PeakRSSRatio > 0 {
+			fmt.Printf(" PeakRSS %.3fx", rt.PeakRSSRatio)
 		}
 		fmt.Println()
 	}
@@ -365,17 +447,18 @@ func run(ref string, n int, gate bool) error {
 				idx = len(names) - 1 - i
 			}
 			name := names[idx]
-			out, d, err := command(dir, env, bins[name])
+			out, d, peakRSS, err := commandWithUsage(dir, env, bins[name])
 			if err != nil {
 				return err
 			}
-			s, err := parse(out, sample{Round: round, Seed: seed, Language: name, Scalar: a, Indexed: b, ProcessMS: d.Seconds() * 1000}, clis[name] != "")
+			s, err := parse(out, sample{Round: round, Seed: seed, Language: name, Scalar: a, Indexed: b, ProcessMS: d.Seconds() * 1000, PeakRSSBytes: peakRSS}, clis[name] != "")
 			if err != nil {
 				return fmt.Errorf("%s round %d: %w", name, round, err)
 			}
 			r.Samples = append(r.Samples, s)
 		}
 	}
+	r.Ratios = computeRatios(r.Samples, []string{"Go", "Rust", "C"})
 	if ref != "" {
 		r.Comparisons = compare(r.Samples)
 	}

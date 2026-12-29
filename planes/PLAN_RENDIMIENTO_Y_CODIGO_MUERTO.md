@@ -241,3 +241,54 @@ Las 26 firmas se verificaron con una clave pública generada para la prueba y la
 - La primera comparación del selector con el CLI anterior a este cambio tuvo carga externa alta. El bucle de índices pasó de 376,25 ms (MAD 61,95) a 310,45 ms (MAD 20,95), el ejecutable aumentó de 222.720 a 223.232 bytes y el RSS final permaneció igual. Los tres tiempos quedaron marcados para repetición por dispersión. Repetir con el equipo libre antes de aceptar la optimización. No se ha demostrado paridad con C ni Go.
 - [Joss CI de de203c9e en macOS Intel](https://github.com/josprox/Joss-Programming-Language/actions/runs/52465632440/job/162304815873) terminó el quinto proceso de 256 tareas tras imprimir 256. En Windows, una comprobación adicional de la cola reprodujo un retorno al bucle de trabajo durante el cierre. Se vuelve a comprobar si hay trabajo pendiente al despertar bajo el bloqueo. Pasaron el caso antes fallido de la cola, las cinco ejecuciones de 256 tareas, el ensayo de interrupción de Darwin y la compilación para seis destinos. Falta confirmar el cierre en el equipo afectado. El tiempo límite se mantiene.
 - La fase 0 permanece abierta hasta repetir las series ruidosas y completar las mediciones de escritura y la validación transversal. El resumen de CPU por ruta disponible hoy no implementa todavía el perfilador por función de la fase 1. Las fases 2 a 8 requieren sus propias pruebas de salida.
+
+### Linux AMD64 · 29 de diciembre de 2026 (línea base)
+
+Intel Xeon Platinum 8581C @ 2,10 GHz, 4 núcleos lógicos, 16.787.316.736 B RAM, Linux 6.18.65 x86_64, Go 1.27.3 (`GOAMD64=v1`), Rust 1.100.0, GCC 13.3.0. Base `57e0ce905ce3aecaf963d39f45b7cb81bc01b574` con la instrumentación de escritura física SQLite y `PeakRSSBytes`/ratios en `perfbench`. Semillas verificadas con huella de fuentes `7f90b28df1544915b140f7948dc0832612d46f49857009ceffc89a706a94c229`. Ejecución secuencial sin carga paralela; registros crudos en `build/perf/phase0-linux-amd64/` y `build/perf/_compute-4222652614/report.json`.
+
+| Carga | Mediana | MAD | Alcance |
+|---|---:|---:|---|
+| IR, lowering y verificación (`n=10`) | 64.023,5 ns/op | 1.980,0 ns/op | 33.227 B/op y 543 allocs/op |
+| Volcado textual de IR (`n=10`) | 12.697,5 ns/op | 209,5 ns/op | 8.730 B/op y 167 allocs/op |
+| `tutorial-web`, carga / análisis / lowering / emisión (1 lote) | 1,27 / 408,43 / 857,43 / 2.824,26 ms | n/a | binario `2.748.664 B` |
+| `tutorial-web`, primer 200 (1 lote) | 22,79 ms | n/a | RSS puntual `4.218.880 B`, `VmHWM` `4.399.104 B` |
+| `tutorial-web`, tráfico sostenido / p95 (1.000 req, 1 lote) | 598,26 req/s | n/a | p50 `1,625 ms`, p95 `2,121 ms`, max `3,483 ms` |
+| `Compute_Fib28` (Go interp / Native / Auto) | 263,51 / 2,14 / 2,03 ms | n/a | binarios nativos `49.152 B` |
+| `Phase4OptimizerGains` | compilación `212,04 ms` / ejec. `6,87 ms` | n/a | binario `73.728 B` |
+| `TestBenchmark_JosSecurityHost` | omitida | n/a | `ejemplos/Joss-Red-JosSecurity` ausente en este checkout |
+
+#### Cómputo compilado (`tools/perfbench`, 3.000.000 iteraciones, `n=10` rondas `1..10`)
+
+Build único del CLI: `7.299,49 ms` (`45.655.048 B`). Builds únicos: Joss `864,03 ms`, Go `152,29 ms`, Rust `337,34 ms`, C `57,29 ms`.
+
+| Ejecutable | Enteros (ms) | Índices y escrituras (ms) | Proceso (ms) | Bytes | RSS puntual final (B) |
+|---|---:|---:|---:|---:|---:|
+| Joss | 21,350 (0,450) | 72,450 (2,800) | 96,029 (4,060) | 229.552 | 833.536 |
+| Go | 13,127 (0,085) | 20,782 (0,276) | 36,240 (0,467) | 2.358.172 | n/d |
+| Rust | 14,660 (0,768) | 20,932 (1,449) | 37,828 (2,381) | 4.530.768 | n/d |
+| C | 13,155 (0,545) | 20,715 (0,541) | 35,765 (0,662) | 16.272 | n/d |
+
+Razones de medianas Joss / control: **Go** `1,626×` / `3,486×` / `2,650×`; **Rust** `1,456×` / `3,461×` / `2,539×`; **C** `1,623×` / `3,497×` / `2,685×` (Enteros / Índices / Proceso). Nota técnica: en Linux `wait4` `ru_maxrss` hereda el `hiwater_rss` del proceso padre (`~97 MiB` en `go run`), por lo que `tools/perfbench/rusage_unix.go` no reporta ese valor en Linux como pico del hijo; la medición de pico real en Linux usa `VmHWM` de `/proc/<pid>/status`.
+
+#### SQLite y tareas (`n=10`, rondas `1..10`)
+
+| Medida por proceso | Mediana | MAD |
+|---|---:|---:|
+| 40 ciclos SQLite (80 transacciones de escritura) | 2.441,70 ms | 64,55 ms |
+| 2.000 tareas (`async`/`await`) | 91,00 ms | 2,75 ms |
+| Pausas acumuladas del GC | 145,52 ms | 3,46 ms |
+| Archivo final `bench.sqlite` | 8.192 B | 0 B |
+| `bytes_written` / `journal_bytes_written` / total físico | 663.360 / 984.320 / 1.647.680 B | 0 B (**201,1×** el tamaño final) |
+| `pages_modified` / `sync_calls` | 160 páginas / 320 llamadas | 0 (2 págs y 4 sync por tx) |
+| RSS puntual antes / después / tras GC | 2.224.128 / 2.891.776 / 2.371.584 B | 0 / 6.144 / 6.144 B |
+
+#### Imágenes y firma (`n=10`, rondas `1..10`, binario `827.584 B`)
+
+| Carga | Mediana | MAD |
+|---|---:|---:|
+| Firma RSA-2048 | 300,95 ms | 5,85 ms |
+| HTTPS local, 512 KiB (incluye intento TLS 1.3 rechazado) | 1.374,75 ms | 39,70 ms |
+| RSS puntual tras la descarga | 115.290.112 B (109,95 MiB) | 4.096 B |
+
+Las pruebas nativas de verificación (`TestNativeSQLitePureInterop`, `TestNativeSQLitePureBoundedRSSSoak`, `TestNativeTLSPureHTTPS`, `TestNativeTLSPureHTTPSBinaryDownload` y `TestNativeWebApp_TutorialWeb_LiveHTTP`) pasaron al 100 %. La línea base Linux AMD64 de fase 0 queda registrada; los objetivos exploratorios (<10 ms RSA, <100 ms HTTPS 512 KiB, <30 MiB RSS) y la paridad con C/Go se abordan en las fases 1 a 7.
+

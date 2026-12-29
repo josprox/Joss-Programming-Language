@@ -22,21 +22,30 @@ import (
 )
 
 func readProcessRSSKB(pid int) int64 {
+	rssKB, _ := readProcessMemoryKB(pid)
+	return rssKB
+}
+
+func readProcessMemoryKB(pid int) (rssKB, peakKB int64) {
+	rssKB, peakKB = -1, -1
 	if runtime.GOOS != "linux" {
-		return -1
+		return rssKB, peakKB
 	}
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
-		return -1
+		return rssKB, peakKB
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.HasPrefix(line, "VmRSS:") {
-			var kb int64
-			_, _ = fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "VmRSS:")), "%d", &kb)
-			return kb
+			_, _ = fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "VmRSS:")), "%d", &rssKB)
+		} else if strings.HasPrefix(line, "VmHWM:") {
+			_, _ = fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "VmHWM:")), "%d", &peakKB)
+		}
+		if rssKB >= 0 && peakKB >= 0 {
+			break
 		}
 	}
-	return -1
+	return rssKB, peakKB
 }
 
 func TestBenchmark_NativeVsGo_ComputeAndWeb(t *testing.T) {
@@ -189,7 +198,7 @@ print(fib(28));
 		}
 		latency := make([]int64, numReqs)
 		var metrics bytes.Buffer
-		benchServer := func(label, binPath, port string) (coldStart time.Duration, reqTotal time.Duration, rssKB int64) {
+		benchServer := func(label, binPath, port string) (coldStart time.Duration, reqTotal time.Duration, rssKB int64, peakRSSKB int64) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binPath)
@@ -244,11 +253,11 @@ print(fib(28));
 				bodies[path] = body
 			}
 			reqTotal = time.Since(tReq)
-			rssKB = readProcessRSSKB(cmd.Process.Pid)
-			return coldStart, reqTotal, rssKB
+			rssKB, peakRSSKB = readProcessMemoryKB(cmd.Process.Pid)
+			return coldStart, reqTotal, rssKB, peakRSSKB
 		}
 
-		natCold, natTotal, natRSS := benchServer("Native-AOT", nativeWebBin, strconv.Itoa(allocFreePort(t)))
+		natCold, natTotal, natRSS, natPeakRSS := benchServer("Native-AOT", nativeWebBin, strconv.Itoa(allocFreePort(t)))
 		natRPS := float64(numReqs) / natTotal.Seconds()
 		if metricsCLI != "" {
 			// Reuse the CLI parser so only aggregates leave the test process.
@@ -266,7 +275,11 @@ print(fib(28));
 		if natRSS >= 0 {
 			rss = fmt.Sprintf("%d KiB", natRSS)
 		}
-		t.Logf("web binary=%d cold_ns=%d requests=%d total_ns=%d rps=%.2f RSS=%s", resNat.ExecutableSize, natCold, numReqs, natTotal, natRPS, rss)
+		peakRSS := "unavailable"
+		if natPeakRSS >= 0 {
+			peakRSS = fmt.Sprintf("%d KiB", natPeakRSS)
+		}
+		t.Logf("web binary=%d cold_ns=%d requests=%d total_ns=%d rps=%.2f RSS=%s PeakRSS(VmHWM)=%s", resNat.ExecutableSize, natCold, numReqs, natTotal, natRPS, rss, peakRSS)
 		if numReqs >= 1000 {
 			t.Logf("latency_ns=%v", latency)
 			slices.Sort(latency)
