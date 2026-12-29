@@ -24,6 +24,12 @@ Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejora
   4. **Semillas reproducibles:** todo cambio en `std/compiler/native/**` exige regenerar y comprobar las 6 semillas (`backendseed --generate`, `--check`, `--reproduce`).
   5. **Validación transversal:** `AGENTS.md` §7, `nativeinventory --check`, `TestArchitecture_OnlyOSKernelExterns` y **6/6 runners** en `Joss CI` y `Memory Safety & Sanitizers CI`.
 
+### Alcance de las mejoras inspiradas en Blood
+
+Las propuestas de las fases 4–8 toman como referencia el diseño de Blood en `d756d1afc`. Quedan pendientes de implementación y medición en Joss. Se conserva la evidencia de las fases 0–3. Cada ampliación sigue la misma espiral y se compara por separado con la revisión anterior en verde.
+
+Mantener la política de optimización compartida en Joss Native. Aprovechar los contratos del IR, el verificador y el enlazador propios. El compilador, el JIT y los ejecutables AOT deben seguir funcionando sin Blood, LLVM, Clang, enlazadores externos ni nuevas bibliotecas de terceros. Los compiladores de referencia se usan exclusivamente en el laboratorio. Conservar el Mini-GC, la sintaxis y la semántica observable de Joss.
+
 ---
 
 ## 2. Diagnóstico Actual y Metas Cuantitativas
@@ -59,6 +65,22 @@ Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejora
 
 ---
 
+### 2.3 Objetivos experimentales de tamaño y velocidad
+
+Medir los bytes del ejecutable autónomo completo con las mismas funcionalidades, destino, datos y opciones de distribución. Registrar por separado código, constantes, datos, metadatos, importaciones y relleno. El peso en disco, el RSS máximo del programa y el pico de memoria del compilador son métricas distintas.
+
+| Carga | Meta experimental | Control |
+|---|---:|---|
+| Programa mínimo | ≤ 32 KiB | Misma entrada de la prueba de entorno limpio. Conservar el límite vigente de 64 KiB durante la evaluación. |
+| Cómputo de `tools/perfbench` | ≤ 128 KiB | Mismo programa y resultados para las dos series de 3 millones de iteraciones. |
+| Medios | ≤ 650 KiB | `TestBenchmark_MediaBaseline` completo, con firma, TLS y validaciones activas. |
+| `tutorial-web` | ≤ 2 MiB | Aplicación MVC completa con las mismas rutas y recursos. |
+| Cómputo frente a C | 1–1,2× | Aspiración por bucle. Se mantienen ≤ 18 ms escalar, ≤ 30 ms indexado y el criterio de fase 4 de ≤ 1,5× frente a C y Go. |
+
+Estas metas orientan los experimentos y se informan por perfil y destino. Mantener los criterios de salida existentes, incluido el RSS de medios < 30 MiB. Evitar compensar una regresión de una carga con la mejora de otra.
+
+---
+
 ## 3. Tablero Maestro de Fases
 
 | Fase | Nombre | Estado | Estimación | Métrica clave de salida |
@@ -74,6 +96,14 @@ Todo programa escrito en Joss debe beneficiarse automáticamente de estas mejora
 | 8 | Validación transversal en los 6 destinos | ⬜ Pendiente | 1 sesión | §7 completo + `Joss CI` y `Memory Safety` 6/6 en verde |
 
 ---
+
+| Fase | Ampliaciones pendientes inspiradas en Blood |
+|---|---|
+| 4 | 4.1–4.5 · Coste de inlining, límites y alias, funciones idénticas, frecuencia e incrementalidad |
+| 5 | Especializaciones por CPU con control del coste de duplicación |
+| 6 | Reutilización de buffers y copias masivas para E/S y datos |
+| 7 | 7.1–7.4 · Propiedad, presupuestos de memoria, perfiles y poda final |
+| 8 | Comparación por perfil, carga y destino con evidencia reproducible |
 
 ## 4. Fases Detalladas (Formato Espiral)
 
@@ -194,6 +224,32 @@ Other                     4.1%        892
 - **4B (`self`):** mejorar selección y asignación de registros en `std/compiler/native/selector.joss` y `regalloc.joss` respetando vidas, llamadas, alineación, ABI y registros preservados para x86-64 y AArch64.
 - **4C (`self`):** regenerar y reproducir las 6 semillas (`backendseed --generate`, `--check`, `--reproduce`), ampliar pruebas de presión alta/baja de registros, llamadas anidadas y ramas.
 
+**Punto de partida** · Revalidar primero las correcciones de registros, llamadas de espera y caché de plantillas, incluida la política de desalojo de `ff29d548`. La serie Linux de 1,987× C en indexado es anterior a estos últimos cambios. En Windows, entre `57e0ce90` y `a35d59ba`, cómputo bajó de 223.232 a 194.560 B y medios subió de 823.808 a 967.168 B. Atribuir el crecimiento a funciones y secciones antes de escoger una optimización.
+
+#### 4.1 Inlining con presupuesto ponderado
+
+Partir de los límites por función y por llamador de `pkg/ir/optimizer.go`. Estimar el crecimiento neto en bytes según operaciones, número de sitios, frecuencia, presión de registros y posibilidad de retirar el cuerpo original. Priorizar llamadas pequeñas dentro de bucles y limitar la duplicación en rutas de error. Conservar las exclusiones de plugins, el origen de los diagnósticos y los límites de recursión. Contrastar la estimación con bytes emitidos, derrames y tiempos de cómputo, medios y web.
+
+#### 4.2 Límites de arrays y análisis de alias
+
+Extender las pruebas de rango y dominancia de `pkg/ir/verifier_bounds.go`. Tras un acceso comprobado con éxito, reutilizar la relación `0 ≤ índice < longitud` en accesos dominados al mismo almacenamiento mientras siga siendo válida. Distinguir la validez del índice de la estabilidad del puntero. Invalidar los hechos afectados por alias mutables, `ref`, redimensionamiento, llamadas desconocidas o cambios de propietario.
+
+En `compute.joss`, medir si la lectura y la escritura de `$a[$j]` comparten la comprobación. Exigir prueba de signo antes de deducir el rango de un resto. Cubrir índices negativos, vacío, último elemento, desbordamiento, ramas, excepciones y mutaciones por alias. Conservar la comprobación original cuando falte evidencia.
+
+#### 4.3 Compartir cuerpos de funciones idénticas
+
+En `std/compiler/native/linker.joss`, agrupar candidatos privados tras la selección y antes de fijar direcciones. Confirmar igualdad de instrucciones, ABI, destinos de reubicación, datos referenciados y metadatos de GC, excepciones y depuración. Una huella solo sirve para buscar candidatos. Excluir direcciones observables, exportaciones, callbacks, plugins y cualquier caso con identidad o trazas distinguibles. Probar cuerpos iguales y cuerpos con los mismos bytes pero referencias distintas. Informar cuerpos y bytes ahorrados por formato.
+
+#### 4.4 Optimización por frecuencia
+
+Usar información estática de bucles y ramas, contrastada con el perfilador de fase 1. Favorecer registros y continuidad de ejecución en rutas frecuentes, compartir bloques poco frecuentes compatibles y limitar la expansión de errores. Conservar el orden de efectos y las trazas. La compilación ordinaria debe ser determinista sin perfiles externos. Comparar rutas normales y excepcionales, incluidos p95, tamaño y coste de compilación.
+
+#### 4.5 Compilación incremental sobre las cachés de fase 3
+
+Reutilizar únicamente unidades inmutables con dependencias verificadas. Incluir en la clave fuentes, firmas y cuerpos incorporados, dependencias transitivas relevantes, versión del compilador, semilla, destino, ABI, opciones y perfil. Invalidar consumidores afectados por cambios de tipos, constantes, métodos, plugins o configuración. Mantener fuera de la caché compartida los secretos y el estado de ejecución.
+
+Comparar compilación limpia, repetida, edición local y cambio de firma pública en JosSecurity y `tutorial-web`. Exigir igualdad de diagnósticos, IR verificado y artefactos reproducibles con caché fría y caliente, también al invertir el orden de destinos. Medir tiempo, memoria, espacio en disco y unidades recompiladas. Ante entradas corruptas, descartar y reconstruir.
+
 **Gate de salida:** comparativa de desensamblado, bytes y tiempos frente a Go/Rust/C; 6/6 semillas verificadas y `nativeinventory --check` en verde.
 
 ---
@@ -213,6 +269,10 @@ Other                     4.1%        892
 - **5B (`self`):** agregar soporte de primitivas físicas aisladas por ISA para AMD64 y AArch64 manteniendo una única implementación lógica en `std/auth/`.
 - **5C (`self`):** pruebas con vectores conocidos (NIST/RFC), paridad exacta ruta acelerada vs portable, etiquetas GCM inválidas, bloques parciales, resistencia a accesos dependientes de secretos y ejecución sin extensión.
 
+#### 5.1 Especialización por CPU con presupuesto de tamaño
+
+Aplicar los criterios de 4.1 y 4.4 a las variantes aceleradas. Compartir en Joss la lógica del algoritmo y aislar únicamente las operaciones físicas por ISA. Seleccionar una ruta compatible con la CPU en ejecución, incluida la alternativa portable. Evitar duplicar módulos completos para especializar un bucle. Medir bytes añadidos, coste de selección y ganancia por operación. Verificar las mismas entradas con y sin extensiones, sin ejecutar instrucciones incompatibles ni omitir validaciones.
+
 **Gate de salida:** firma RSA-2048 `< 10 ms` (sin OpenSSL), paridad 100 % con ruta portable y `TestArchitecture_OnlyOSKernelExterns` en verde.
 
 ---
@@ -225,6 +285,12 @@ Other                     4.1%        892
 - **6A (`self`):** implementar HTTP keep-alive y connection pooling acotado por origen en `std/http/client_host.joss` y `std/auth/tls_pure_http.joss`, sin duplicar `Content-Length` y sin reintentar escrituras ante respuestas ambiguas.
 - **6B (`self`):** optimizar negociación TLS (`tls13_connection.joss`, `tls12_connection.joss`): reanudación de sesiones compatible y evitar negociación TLS 1.3 fallida innecesaria cuando haya preferencia/caché de versión.
 - **6C (`self`):** optimizar reutilización de conexiones y sentencias preparadas SQL por sesión en `std/database/`, y medir páginas/escrituras reales de SQLite.
+
+#### 6.1 Reutilización de buffers y copias masivas
+
+Medir asignaciones, bytes copiados y capacidad retenida por petición, conexión y consulta. Reutilizar buffers de lectura, escritura y serialización dentro de su ámbito de propiedad, con capacidad máxima y liberación al cancelar o cerrar. Evitar que una vista sobreviva a su almacenamiento o que datos de una sesión queden accesibles desde otra. Limpiar material sensible antes de reutilizarlo.
+
+Extender las primitivas de copia en bloque de fase 4 a rangos contiguos de bytes y elementos triviales con longitud y desplazamiento verificados. Admitir solapamiento con semántica de movimiento seguro. Para objetos gestionados conservar barreras, raíces y la ruta por elemento cuando corresponda. Probar tamaños cero y de frontera, lecturas parciales, cancelación, contenido binario y accesos concurrentes. Comparar con la ruta anterior en HTTP, TLS, SQLite y arrays.
 
 **Hipótesis de seguridad obligatorias:**
 
@@ -248,11 +314,40 @@ Other                     4.1%        892
 - **7B (`self`):** retirar una familia por cambio (adaptadores FFI retirados, callbacks sin consumidores, banderas redundantes y rutas duplicadas), añadiendo prueba positiva del contrato conservado y negativa que impida la reaparición del símbolo.
 - **7C (`self`):** optimizar picos y reposo de arenas/buffers tras oleadas de peticiones y tareas; medir tamaño de binarios (CLI mínimo, web, SQLite, TLS).
 
+#### 7.1 Transferencia automática de propiedad
+
+Detectar el último uso en todas las rutas y demostrar exclusividad antes de transferir el almacenamiento de strings, arrays o buffers. Empezar por temporales internos cuyo consumidor ya realiza una copia completa. Conservar la semántica de valor y el Mini-GC. Ante alias, capturas, `ref`, escapes, tareas pendientes o efectos desconocidos, mantener la copia. Limitar las variantes especializadas con el presupuesto de 4.1.
+
+Probar uso posterior, excepciones, retorno anticipado, cancelación y liberación única. Medir copias evitadas, asignaciones, capacidad retenida y RSS en JSON, medios y cargas web.
+
+#### 7.2 Presupuestos de memoria para estructuras frecuentes
+
+Inventariar tamaño, alineación, cantidad de instancias y coste acumulado de nodos de IR, bloques, operandos, intervalos de registros, cabeceras de colecciones y celdas del runtime. Fijar límites por ABI a partir de mediciones de Joss. Añadir pruebas que detecten crecimiento y exigir evidencia para ajustar cada límite. Contrastar el pico de memoria al compilar JosSecurity con el RSS y las estadísticas del Mini-GC de las aplicaciones.
+
+#### 7.3 Perfiles de optimización propuestos
+
+| Interfaz prevista | Política compartida |
+|---|---|
+| `joss build` | Equilibrio automático según frecuencia y crecimiento estimado. |
+| `joss build --optimize=speed` | Priorizar rutas frecuentes dentro de presupuestos medidos de expansión. |
+| `joss build --optimize=size` | Reducir duplicación y favorecer cuerpos compartidos. |
+| `joss build --optimize=tiny` | Minimizar bytes mediante poda y límites de especialización más estrictos. |
+
+Centralizar la política en Joss Native y transmitir la opción desde la CLI. Conservar ABI, diagnósticos, validaciones, seguridad, autonomía y funcionalidad alcanzable en todos los perfiles. Rechazar opciones inválidas explícitamente. Cubrir ayuda, internacionalización, cachés y compatibilidad con `--target`. Los comandos de la tabla describen el diseño pendiente.
+
+#### 7.4 Poda final de código y datos
+
+Tras inlining, especialización y unificación de cuerpos, recalcular la alcanzabilidad desde los puntos de entrada, inicializadores, tablas de despacho, callbacks, plugins, cierres y raíces del runtime. Retirar funciones, constantes, tablas, importaciones y reubicaciones sin referencias demostradas. Comprobar que cada capacidad aparece al usarla y desaparece al retirarla, incluidas llamadas indirectas y rutas excepcionales. Conciliar los bytes ahorrados con el tamaño final por sección y evitar contar dos veces el ahorro de 4.3.
+
 **Gate de salida:** prueba de medios `< 30 MiB` RSS, tabla de símbolos/bytes antes y después por destino, y verificación de semillas si tocó `std/compiler/native/**`.
 
 ---
 
 ### Fase 8 — Validación Transversal y Cierre
+
+**Matriz de comparación** · Para cada destino y perfil de 7.3, registrar revisión, huella de semillas, opciones, carga y estado de caché. Comparar programa mínimo, cómputo, medios, `tutorial-web` y JosSecurity con la referencia y con el perfil predeterminado. Separar tamaño del ejecutable, tiempo de compilación limpia e incremental, pico de RAM del compilador, tiempo de ejecución, p95, asignaciones y RSS final y máximo. Marcar explícitamente las combinaciones sin ejecución real.
+
+**Atribución de resultados** · Aislar cada optimización y repetir la serie con todas activas. Publicar medianas, MAD, diferencias en bytes por sección y resultados de paridad JIT/AOT. Contrastar cada objetivo de 2.3 con la medición correspondiente. Documentar los compromisos entre tamaño y velocidad, las regresiones y los casos descartados antes del cierre.
 
 **Criterios de decisión:**
 - Mejora ≥ **5 %** en la métrica principal y > **2× MAD**.

@@ -39,6 +39,7 @@ public class NativeMachineVerifier {
     "mach.shr_imm": 1,
     "mach.ushr_imm": 1,
     "mach.smulh": 1,
+    "mach.umulh": 1,
     "mach.neg": 1,
     "mach.not": 1,
     "mach.and": 1,

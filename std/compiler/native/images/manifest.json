@@ -1,36 +1,36 @@
 {
   "format": "JBC1",
-  "source_sha256": "42f5da640f080c78518ac6e24868b071d368aa3db0edb47f3d7a6d61b900177b",
+  "source_sha256": "b86a47cbfbbe00ae59c7987e95c09ea638c150476a6943311ac77f9ced9429fe",
   "images": [
     {
       "os": "linux",
       "arch": "amd64",
-      "sha256": "8ab73742e0dbff6ef813114dfe4a776f9b46ab6d3b3c6caa472963ae97f0780c"
+      "sha256": "81b743db593c5aae15b389f2d475d8fbf35b248a5bff065cb9ea8a74f1f4af5d"
     },
     {
       "os": "linux",
       "arch": "arm64",
-      "sha256": "3aa87a8e21fb084d055dcf7edf5a7ac6736fe3582ed1ee87d95dff2719580175"
+      "sha256": "1a2334b67a1c98be897dfa983a82287d79e1080b72ba2e0c199333826b1325e7"
     },
     {
       "os": "windows",
       "arch": "amd64",
-      "sha256": "ca81e67baed0e154678dcb141a67cfefea1d02a5729f7e3b72020fc13865eb22"
+      "sha256": "7b0d1e46279c78ac2f3a0ed3c4839b687b6b33cbe60975833e3ebb17c5c1a14e"
     },
     {
       "os": "windows",
       "arch": "arm64",
-      "sha256": "4da0dd9bbac6f192b7f1bcba4e5b10846b8a55ea0641b0fce8743c03207d835a"
+      "sha256": "e65e2fe47b3ae9ba0714631b7f3632ab2f16e6760a928a45ae717217ec00c3e5"
     },
     {
       "os": "darwin",
       "arch": "amd64",
-      "sha256": "89290d06566e6ba1da9ba736f239f3cbbac253615604146ad56b133dbcf39a8e"
+      "sha256": "0509d9d080da5955aaf3e7322760c2c77be4fa4e2d86b62cc85418ec83685c92"
     },
     {
       "os": "darwin",
       "arch": "arm64",
-      "sha256": "addf66c69f89fd876b228ea43162ecc977f34952c9336e3dd9ce0f934de536b7"
+      "sha256": "82210ecb7b0f7ce09df6c7de3d9eaaf522eeea9a318b239fd472a488f97c88fb"
     }
   ]
 }

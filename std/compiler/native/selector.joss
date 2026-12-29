@@ -3224,6 +3224,14 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             $this->storeRegIntoDest($out, $inst->dest, $dst)
             return
         }
+        ($inst->callee == "__joss_umulh" && count($inst->args) == 2) ? {
+            int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
+            int $right = $this->readOperandReg($out, $inst->args [1], $this->scratchB)
+            int $dst = $this->resolveDestReg($inst->dest)
+            $out [] = mInst("mach.umulh", [mOpReg($dst), mOpReg($left), mOpReg($right)])
+            $this->storeRegIntoDest($out, $inst->dest, $dst)
+            return
+        }
         ($inst->callee == "__joss_bit_not") ? {
             int $left = $this->readOperandReg($out, $inst->args [0], $this->scratchA)
             int $dst = $this->resolveDestReg($inst->dest)

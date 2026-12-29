@@ -499,7 +499,7 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         $this->emit2("amd64.Multiply", $dst, $tmp)
         return
     }
-    ($op == "mach.smulh") ? {
+    ($op == "mach.smulh" || $op == "mach.umulh") ? {
         int $dst = $inst->operands [0]->reg
         int $left = $inst->operands [1]->reg
         int $right = $inst->operands [2]->reg
@@ -522,7 +522,11 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
                 }
             }
         }
-        $this->emit1("amd64.MultiplySigned", 11)
+        ($op == "mach.umulh") ? {
+            $this->emit1("amd64.MultiplyUnsigned", 11)
+        } : {
+            $this->emit1("amd64.MultiplySigned", 11)
+        }
         ($dst != 2) ? {
             $this->emit2("amd64.Mov", $dst, 2)
         }
@@ -1217,6 +1221,10 @@ private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void 
     }
     ($op == "mach.smulh") ? {
         $this->emit3("arm64.Smulh", $inst->operands [0]->reg, $inst->operands [1]->reg, $inst->operands [2]->reg)
+        return
+    }
+    ($op == "mach.umulh") ? {
+        $this->emit3("arm64.Umulh", $inst->operands [0]->reg, $inst->operands [1]->reg, $inst->operands [2]->reg)
         return
     }
     ($op == "mach.shl_imm") ? {
