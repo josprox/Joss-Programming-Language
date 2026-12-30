@@ -74,9 +74,6 @@ private class JossHTTPSOrigin {
             $choice->busy = true
             return $choice
         }
-        guard (count($this->slots) < 4) : {
-            return null
-        }
         JossHTTPSLease $next = new JossHTTPSLease($this->cache)
         $next->busy = true
         $this->slots[] = $next
@@ -111,17 +108,14 @@ public class JossHTTPSPool {
             $i++
         }
         JossHTTPSOrigin $next = new JossHTTPSOrigin($key)
-        ($i < 16) ? {
-            JossHTTPSPool::$origins[] = $next
-        } : {
-            guard ($oldest >= 0) : {
-                return null
-            }
+        ($oldest >= 0 && $i >= 16) ? {
             JossHTTPSOrigin $previous = JossHTTPSPool::$origins[$oldest]
             foreach ($previous->slots as $item) {
                 $retired[] = $item
             }
             JossHTTPSPool::$origins[$oldest] = $next
+        } : {
+            JossHTTPSPool::$origins[] = $next
         }
         return $next->checkout($now)
     }
@@ -179,7 +173,7 @@ public class JossHTTPSPool {
         }
     }
 
-    public static func shutdown(): void {
+    public static func shutdown() : void {
         bool $previous = joss_req_arena_pause()
         defer joss_req_arena_resume($previous)
         array<JossHTTPSLease> $close = self::detach()
@@ -188,7 +182,7 @@ public class JossHTTPSPool {
         }
     }
 
-    private static func detach(): array<JossHTTPSLease> {
+    private static func detach() : array<JossHTTPSLease> {
         int $lock = JossX509Store::poolMutex()
         fn_Mutex_lock($lock)
         defer fn_Mutex_unlock($lock)

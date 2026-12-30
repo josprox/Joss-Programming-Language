@@ -19368,7 +19368,6 @@
         "std/auth/tls13_socket.joss:JossTLS13Socket_readHandshake",
         "std/auth/tls13_socket.joss:JossTLS13Socket_readServerHello",
         "std/auth/tls13_socket.joss:JossTLS13Socket_writeAll",
-        "std/auth/tls_pure_http.joss:JossHTTPSOrigin_checkout",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_request",
         "std/auth/tls_pure_session.joss:JossPureTLSSession_writeBytes",
         "std/auth/tls_resume.joss:JossTLS13Ticket_Init",
