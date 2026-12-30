@@ -1,0 +1,55 @@
+// Framing for encrypted application records. The five-byte header is
+// separate from the binary payload, including for fragmented TCP reads.
+public record JossTLSPayload(int $type, string $content)
+
+public class JossTLSWire {
+    public static func read(mixed $socket, int $limit): JossTLSPayload {
+        array<int> $header = __joss_tcp_read_byte_array($socket, 5)
+        guard (count($header) == 5 && $header[1] == 3 && $header[2] == 3) : {
+            throw "Invalid or incomplete encrypted TLS header"
+        }
+        int $size = ($header[3] << 8) + $header[4]
+        guard ($size > 0 && $size <= $limit) : {
+            throw "Invalid TLS record length"
+        }
+        Socket $sock = $socket
+        string $chunk = __joss_tcp_read_plain($sock, $size)
+        int $got = __joss_view_size($chunk)
+        ($got == $size) ? {
+            return new JossTLSPayload($header[0], $chunk)
+        }
+        guard ($got > 0 && $got < $size) : {
+            throw "TLS connection ended in a record"
+        }
+        own<JossBuffer> $wire = new JossBuffer($size)
+        $wire->appendString($chunk)
+        while ($got < $size) {
+            $chunk = __joss_tcp_read_plain($sock, $size - $got)
+            int $part = __joss_view_size($chunk)
+            guard ($part > 0 && $part <= $size - $got) : {
+                throw "TLS connection ended in a record"
+            }
+            $wire->appendString($chunk)
+            $got += $part
+        }
+        return new JossTLSPayload($header[0], $wire->toString())
+    }
+
+    public static func unpack(array<int> $record, int $limit): JossTLSPayload {
+        int $size = count($record) - 5
+        guard ($size > 0 && $size <= $limit && $record[1] == 3 && $record[2] == 3) : {
+            throw "Invalid TLS encrypted record header"
+        }
+        foreach ($record as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid TLS record byte"
+            }
+        }
+        guard ($size == ($record[3] << 8) + $record[4]) : {
+            throw "Invalid TLS encrypted record length"
+        }
+        own<JossBuffer> $packed = new JossBuffer(count($record))
+        $packed->appendBytes($record)
+        return new JossTLSPayload($record[0], JossBuffer::byteSlice($packed->toString(), 5, $size))
+    }
+}

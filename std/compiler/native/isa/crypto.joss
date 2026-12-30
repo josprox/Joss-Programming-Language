@@ -1,0 +1,22 @@
+// Las formas AES de registro no imponen alineación al bloque o a la clave.
+// Se reutilizan las transferencias vectoriales del cambio de contexto.
+public func nativeAMD64CryptoForms(): array<NativeRegisterForm> {
+    return [
+    new NativeRegisterForm("amd64.CpuId", 2, 41487, []),
+    new NativeRegisterForm("amd64.AesEnc", 5, 828328382310, [new NativeRegisterField(0, 0, 3, 35), new NativeRegisterField(1, 0, 3, 32)]),
+    new NativeRegisterForm("amd64.AesEncLast", 5, 828345159526, [new NativeRegisterField(0, 0, 3, 35), new NativeRegisterField(1, 0, 3, 32)]),
+    new NativeRegisterForm("amd64.PclmulLow", 6, 825778376550, [new NativeRegisterField(0, 0, 3, 35), new NativeRegisterField(1, 0, 3, 32)])
+    ]
+}
+
+// El desplazamiento de las transferencias Q se mide en bloques de 16 bytes.
+public func nativeARM64CryptoForms(): array<NativeRegisterForm> {
+    return [
+    new NativeRegisterForm("arm64.LoadQ", 4, 1035993088, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5), new NativeRegisterField(2, 0, 12, 10)]),
+    new NativeRegisterForm("arm64.StoreQ", 4, 1031798784, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5), new NativeRegisterField(2, 0, 12, 10)]),
+    new NativeRegisterForm("arm64.Aese", 4, 1311262720, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5)]),
+    new NativeRegisterForm("arm64.Aesmc", 4, 1311270912, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5)]),
+    new NativeRegisterForm("arm64.EorQ", 4, 1847598080, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5), new NativeRegisterField(2, 0, 5, 16)]),
+    new NativeRegisterForm("arm64.PmullLow", 4, 249618432, [new NativeRegisterField(0, 0, 5, 0), new NativeRegisterField(1, 0, 5, 5), new NativeRegisterField(2, 0, 5, 16)])
+    ]
+}

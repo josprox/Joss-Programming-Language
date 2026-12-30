@@ -16,7 +16,33 @@ import (
 	"time"
 
 	backend "github.com/jossecurity/joss/pkg/backend/native"
+	"github.com/jossecurity/joss/pkg/ir"
 )
+
+func TestNativeHTTPCollectionLowering(t *testing.T) {
+	// The client reaches the registry indirectly, without a user Socket::tls call.
+	program := lowerTestProgram(t, `print(Http::request("GET", "https://localhost/")["status"])`, "http_collection_owner", backend.HostTarget(), true)
+	var found bool
+	for name, fn := range program.Functions {
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instructions {
+				switch op := inst.(type) {
+				case *ir.CallBuiltinInst:
+					if op.BuiltinID == "map_delete" {
+						t.Fatalf("map_delete reached native selection as a builtin in %s", name)
+					}
+				case *ir.MapDeleteInst:
+					if strings.HasSuffix(name, "JossPureTLSRegistry_take") {
+						found = true
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing canonical deletion from TLS registry")
+	}
+}
 
 func extractJossFunc(t *testing.T, src, startMarker, label string) string {
 	t.Helper()
@@ -116,10 +142,18 @@ public class ProbeTLSSocketHooks {
     public static mixed $receive = null
     public static mixed $close = null
 }
+public class ProbeStore {
+    private static int $lock = 0
+    public static func registryMutex(): int {
+        (ProbeStore::$lock == 0) ? { ProbeStore::$lock = probe_mutex_new() }
+        return ProbeStore::$lock
+    }
+}
+public class ProbeResumeCache {}
 public class ProbePureTLSSession {
     private mixed $sock = null
     public func Init(mixed $sock): void { $this->sock = $sock }
-    public static func dial(string $host, int $port, mixed $store = null): ProbePureTLSSession {
+    public static func dial(string $host, int $port, mixed $store = null, mixed $cache = null): ProbePureTLSSession {
         (ProbeTrace::$lockDepth != 0) ? { ProbeTrace::$lockHeldDuringIO = true }
         ProbeTrace::$dialCalls = ProbeTrace::$dialCalls + 1
         ($host == "cancel_exact") ? { throw "ExecutionCancelled: task cancelled" }
@@ -221,6 +255,9 @@ echo "LIFECYCLE_OK"
 
 	fixture := strings.NewReplacer(
 		"JossPureTLSRegistry", "ProbePureTLSRegistry",
+		"JossX509Store", "ProbeStore",
+		"JossTLSResumeCache", "ProbeResumeCache",
+		"__joss_open_tls_transport", "probe_open_tls_transport",
 		"JossPureTLSSession", "ProbePureTLSSession",
 		"JossTLSSocketHooks", "ProbeTLSSocketHooks",
 		"fn_Mutex_", "probe_mutex_",
@@ -284,17 +321,18 @@ func TestSocketTLSSharedContextAndHandleCache(t *testing.T) {
 	if !ok {
 		t.Fatal("unterminated defaultStore() in std/auth/x509_store.joss")
 	}
-	_, mutexTail, ok := strings.Cut(storeSrc, "private static func cacheMutex(): int {")
+	_, mutexTail, ok := strings.Cut(storeSrc, "private static func publishMutex(")
 	if !ok {
-		t.Fatal("missing cacheMutex() in std/auth/x509_store.joss")
+		t.Fatal("missing publishMutex in X.509 store")
 	}
-	mutexBody, _, ok := strings.Cut(mutexTail, "\n    }")
-	if !ok {
-		t.Fatal("unterminated cacheMutex() in std/auth/x509_store.joss")
+	mutexBody, _, ok := strings.Cut(mutexTail, "public static func poolMutex(")
+	if !ok || !strings.Contains(mutexBody, "private static func cacheMutex(") {
+		t.Fatal("missing cacheMutex in X.509 store")
 	}
 
 	x509Replacer := strings.NewReplacer(
 		"JossX509Store", "ProbeX509Store",
+		"joss_sched_event_", "probe_event_",
 		"fn_Mutex_", "probe_mutex_",
 		"joss_req_arena_", "probe_arena_",
 		"env(", "probe_env(",
@@ -304,6 +342,7 @@ func TestSocketTLSSharedContextAndHandleCache(t *testing.T) {
 
 	probeTemplate := `
 public class ProbeStoreTrace {
+    public static bool $publishing = false
     public static string $jossCA = "/ca/a.pem"
     public static string $sslCert = ""
     public static string $curlCA = ""
@@ -312,6 +351,14 @@ public class ProbeStoreTrace {
     public static int $lockDepth = 0
     public static int $arenaDepth = 0
 }
+private func probe_event_lock(): void {
+    guard (!ProbeStoreTrace::$publishing) : { throw "nested publication lock" }
+    ProbeStoreTrace::$publishing = true
+}
+private func probe_event_unlock(): void {
+    guard (ProbeStoreTrace::$publishing) : { throw "unbalanced publication lock" }
+    ProbeStoreTrace::$publishing = false
+}
 private func probe_env(string $name, string $fallback): string {
     ($name == "JOSS_CA_BUNDLE") ? { return ProbeStoreTrace::$jossCA }
     ($name == "SSL_CERT_FILE") ? { return ProbeStoreTrace::$sslCert }
@@ -319,6 +366,7 @@ private func probe_env(string $name, string $fallback): string {
     return $fallback
 }
 private func probe_mutex_new(): int {
+    guard (!ProbeStoreTrace::$publishing && ProbeStoreTrace::$arenaDepth > 0) : { throw "mutex allocation inside lock or request arena" }
     ProbeStoreTrace::$mutexCreates = ProbeStoreTrace::$mutexCreates + 1
     return 700 + ProbeStoreTrace::$mutexCreates
 }
@@ -344,6 +392,8 @@ private func ProbeTraceOk(bool $prev): bool {
 }
 public class ProbeX509Store {
     private static int $cacheLock = 0
+    private static int $poolLock = 0
+    private static int $registryLock = 0
     private static string $cachedKey = ""
     private static ProbeX509Store|null $cachedStore = null
     public int $gen = 0
@@ -383,14 +433,14 @@ ProbeStoreTrace::$curlCA = "/ca/curl.pem"
 ProbeX509Store $reloaded3 = ProbeX509Store::defaultStore()
 guard ($reloaded3->gen == 4 && $reloaded2->gen == 3 && ProbeStoreTrace::$loadCalls == 4) : { throw "store did not reload on CURL_CA_BUNDLE change" }
 
-guard (ProbeStoreTrace::$lockDepth == 0 && ProbeStoreTrace::$arenaDepth == 0 && ProbeStoreTrace::$mutexCreates == 1) : { throw "cache lock/arena imbalance" }
+guard (!ProbeStoreTrace::$publishing && ProbeStoreTrace::$lockDepth == 0 && ProbeStoreTrace::$arenaDepth == 0 && ProbeStoreTrace::$mutexCreates == 1) : { throw "cache lock/arena imbalance" }
 echo ProbeStoreTrace::$loadCalls
 echo ProbeStoreTrace::$mutexCreates
 `
 	fixture := strings.Replace(
 		probeTemplate,
 		"private static func cacheMutex(): int {\n        return 0\n    }",
-		"private static func cacheMutex(): int {"+adaptedMutexBody+"\n    }",
+		"private static func publishMutex("+adaptedMutexBody,
 		1,
 	)
 	fixture = strings.Replace(

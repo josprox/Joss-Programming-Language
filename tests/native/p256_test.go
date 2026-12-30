@@ -1,16 +1,36 @@
 package native_test
 
 import (
+	"crypto/ecdh"
+	"crypto/elliptic"
+	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestDifferential_P256(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p256.joss")
-	const source = `
+	source := `
+private func checkPoint(array<int> $scalar, array<int> $peer, array<int> $expectedPublic, array<int> $expectedSecret): void {
+    array<int> $public = JossP256::publicKey($scalar)
+    array<int> $secret = JossP256::sharedSecret($scalar, $peer)
+    guard (count($public) == 65 && count($secret) == 32) : { throw "P-256 length mismatch" }
+    int $i = 0
+    while ($i < 65) {
+        guard ($public[$i] == $expectedPublic[$i]) : { throw "P-256 public key mismatch" }
+        $i++
+    }
+    $i = 0
+    while ($i < 32) {
+        guard ($secret[$i] == $expectedSecret[$i]) : { throw "P-256 agreement mismatch" }
+        $i++
+    }
+}
 array<int> $scalar = [200, 143, 1, 245, 16, 217, 172, 63, 112, 162, 146, 218, 162, 49, 109, 229, 68, 233, 170, 184, 175, 232, 64, 73, 198, 42, 156, 87, 134, 45, 20, 51]
 array<int> $public = [4, 218, 208, 182, 83, 148, 34, 28, 249, 176, 81, 225, 254, 202, 87, 135, 208, 152, 223, 230, 55, 252, 144, 185, 239, 148, 93, 12, 55, 114, 88, 17, 128, 82, 113, 160, 70, 28, 219, 130, 82, 214, 31, 28, 69, 111, 163, 229, 154, 177, 244, 91, 51, 172, 207, 95, 88, 56, 158, 5, 119, 184, 153, 11, 179]
 array<int> $peer = [4, 209, 45, 251, 82, 137, 200, 212, 248, 18, 8, 183, 2, 112, 57, 140, 52, 34, 150, 151, 10, 11, 204, 183, 76, 115, 111, 199, 85, 68, 148, 191, 99, 86, 251, 243, 202, 54, 108, 194, 62, 129, 87, 133, 76, 19, 197, 141, 106, 172, 35, 240, 70, 173, 163, 15, 131, 83, 231, 79, 51, 3, 152, 114, 171]
@@ -41,8 +61,27 @@ try {
 guard ($rejected) : {
     throw "P-256 accepted an invalid peer point"
 }
-print("P256_OK")
 `
+	// Exercise leading zeroes, consecutive carries and the final valid scalar.
+	// Reuse the same public peer across calls to catch workspace aliasing.
+	one := big.NewInt(1)
+	peer, err := ecdh.P256().NewPrivateKey(big.NewInt(7).FillBytes(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal := func(b []byte) string { return strings.ReplaceAll(fmt.Sprint(b), " ", ",") }
+	for _, scalar := range []*big.Int{one, big.NewInt(2), new(big.Int).Sub(new(big.Int).Lsh(one, 255), one), new(big.Int).Sub(elliptic.P256().Params().N, one)} {
+		k, err := ecdh.P256().NewPrivateKey(scalar.FillBytes(make([]byte, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, err := k.ECDH(peer.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		source += fmt.Sprintf("checkPoint(%s, %s, %s, %s)\n", literal(k.Bytes()), literal(peer.PublicKey().Bytes()), literal(k.PublicKey().Bytes()), literal(shared))
+	}
+	source += "print(\"P256_OK\")\n"
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}

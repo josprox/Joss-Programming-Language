@@ -1,4 +1,4 @@
-// AES-128 and AES-256 block encryption. SubBytes is computed without a secret-indexed table.
+// AES-128 and AES-256 block encryption. Four byte lanes per row.
 public class JossAES128 {
     private JossAESBlock $block
 
@@ -15,10 +15,10 @@ public class JossAES128 {
 }
 
 public class JossAESBlock {
+    private JossCryptoHardware $hardware
     private int $rounds
     private array<int> $keys
     private array<int> $sbox
-    private array<int> $mul2
 
     private static func xtime(int $a): int {
         return __joss_bit_xor(__joss_bit_and($a << 1, 255), __joss_bit_and(27, 0 - ($a >> 7)))
@@ -67,22 +67,20 @@ public class JossAESBlock {
         return $result
     }
 
-    public func Init(array<int> $key): void {
+    public func Init(array<int> $key, bool $forcePortable = false): void {
+        $this->hardware = new JossCryptoHardware($forcePortable)
         int $width = count($key)
         guard ($width == 16 || $width == 32) : {
             throw "AES requires a 16-byte or 32-byte key"
         }
         $this->rounds = ($width == 16) ? 10 : 14
         array<int> $sbox = []
-        array<int> $mul2 = []
         int $idx = 0
         while ($idx < 256) {
             $sbox[] = self::subByte($idx)
-            $mul2[] = self::xtime($idx)
             $idx++
         }
         $this->sbox = $sbox
-        $this->mul2 = $mul2
         int $expanded = 16 * ($this->rounds + 1)
         array<int> $keys = []
         foreach ($key as $byte) {
@@ -104,7 +102,7 @@ public class JossAESBlock {
                 $b = $sbox[$c]
                 $c = $sbox[$d]
                 $d = $sbox[$previous]
-                $roundConstant = $mul2[$roundConstant]
+                $roundConstant = self::xtime($roundConstant)
             }
             ($width == 32 && $offset % 32 == 16) ? {
                 $a = $sbox[$a]
@@ -119,22 +117,66 @@ public class JossAESBlock {
             $keys[] = __joss_bit_xor($keys[$back + 3], $d)
             $offset += 4
         }
-        $this->keys = $keys
+        // Preserve the standard byte order for native AES rounds. Each pair
+        // of words is a complete round key on both little-endian targets.
+        ($this->hardware->hasAES()) ? {
+            array<int> $packed = []
+            $offset = 0
+            while ($offset < $expanded) {
+                $packed[] = self::pack($keys, $offset)
+                $offset += 8
+            }
+            $this->keys = $packed
+            return
+        }
+        // Transpose expanded round keys into the row layout used by encryptInto.
+        array<int> $rows = []
+        int $base = 0
+        while ($base < $expanded) {
+            int $row = 0
+            while ($row < 4) {
+                $rows[] = self::row($keys, $base + $row)
+                $row++
+            }
+            $base += 16
+        }
+        $this->keys = $rows
     }
 
-    public func encrypt(array<int> $input) : array<int> {
+    public func accelerated() : bool {
+        return $this->hardware->hasAES()
+    }
+
+    public static func pack(array<int> $bytes, int $i) : int {
+        int $lo = $bytes[$i] + ($bytes[$i + 1] << 8) + ($bytes[$i + 2] << 16) + ($bytes[$i + 3] << 24)
+        int $hi = $bytes[$i + 4] + ($bytes[$i + 5] << 8) + ($bytes[$i + 6] << 16) + ($bytes[$i + 7] << 24)
+        return __joss_bit_or($lo, $hi << 32)
+    }
+
+    public func cryptCounters(array<int> $counter, string $source, int $start, int $length) : string {
+        return $this->hardware->ctr($this->keys, self::pack($counter, 0), self::pack($counter, 8), $source, $start, $length)
+    }
+
+    private func encryptWords(array<int> $words): void {
+        $this->hardware->encrypt($this->keys, $words)
+    }
+
+    private static func row(array<int> $bytes, int $i): int {
+        return $bytes[$i] + ($bytes[$i + 4] << 8) + ($bytes[$i + 8] << 16) + ($bytes[$i + 12] << 24)
+    }
+
+    public func encrypt(array<int> $input): array<int> {
         array<int> $out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         $this->encryptInto($input, $out)
         return $out
     }
 
-    public func encryptInto(array<int> $input, array<int> $out) : void {
+    public func encryptInto(array<int> $input, array<int> $out): void {
         guard (count($input) == 16) : {
             throw "AES encryption requires a 16-byte block"
         }
         array<int> $keys = $this->keys
         array<int> $sbox = $this->sbox
-        array<int> $mul2 = $this->mul2
         int $i = 0
         while ($i < 16) {
             int $byte = $input[$i]
@@ -143,115 +185,55 @@ public class JossAESBlock {
             }
             $i++
         }
-        int $s0 = __joss_bit_xor($input[0], $keys[0])
-        int $s1 = __joss_bit_xor($input[1], $keys[1])
-        int $s2 = __joss_bit_xor($input[2], $keys[2])
-        int $s3 = __joss_bit_xor($input[3], $keys[3])
-        int $s4 = __joss_bit_xor($input[4], $keys[4])
-        int $s5 = __joss_bit_xor($input[5], $keys[5])
-        int $s6 = __joss_bit_xor($input[6], $keys[6])
-        int $s7 = __joss_bit_xor($input[7], $keys[7])
-        int $s8 = __joss_bit_xor($input[8], $keys[8])
-        int $s9 = __joss_bit_xor($input[9], $keys[9])
-        int $s10 = __joss_bit_xor($input[10], $keys[10])
-        int $s11 = __joss_bit_xor($input[11], $keys[11])
-        int $s12 = __joss_bit_xor($input[12], $keys[12])
-        int $s13 = __joss_bit_xor($input[13], $keys[13])
-        int $s14 = __joss_bit_xor($input[14], $keys[14])
-        int $s15 = __joss_bit_xor($input[15], $keys[15])
-        int $round = 1
-        while ($round <= $this->rounds) {
-            int $t0 = $sbox[$s0]
-            int $t1 = $sbox[$s5]
-            int $t2 = $sbox[$s10]
-            int $t3 = $sbox[$s15]
-            int $t4 = $sbox[$s4]
-            int $t5 = $sbox[$s9]
-            int $t6 = $sbox[$s14]
-            int $t7 = $sbox[$s3]
-            int $t8 = $sbox[$s8]
-            int $t9 = $sbox[$s13]
-            int $t10 = $sbox[$s2]
-            int $t11 = $sbox[$s7]
-            int $t12 = $sbox[$s12]
-            int $t13 = $sbox[$s1]
-            int $t14 = $sbox[$s6]
-            int $t15 = $sbox[$s11]
-            ($round < $this->rounds) ? {
-                int $tot0 = __joss_bit_xor(__joss_bit_xor($t0, $t1), __joss_bit_xor($t2, $t3))
-                int $u0 = __joss_bit_xor(__joss_bit_xor($t0, $tot0), $mul2[__joss_bit_xor($t0, $t1)])
-                int $u1 = __joss_bit_xor(__joss_bit_xor($t1, $tot0), $mul2[__joss_bit_xor($t1, $t2)])
-                int $u2 = __joss_bit_xor(__joss_bit_xor($t2, $tot0), $mul2[__joss_bit_xor($t2, $t3)])
-                int $u3 = __joss_bit_xor(__joss_bit_xor($t3, $tot0), $mul2[__joss_bit_xor($t3, $t0)])
-                $t0 = $u0
-                $t1 = $u1
-                $t2 = $u2
-                $t3 = $u3
-
-                int $tot1 = __joss_bit_xor(__joss_bit_xor($t4, $t5), __joss_bit_xor($t6, $t7))
-                int $u4 = __joss_bit_xor(__joss_bit_xor($t4, $tot1), $mul2[__joss_bit_xor($t4, $t5)])
-                int $u5 = __joss_bit_xor(__joss_bit_xor($t5, $tot1), $mul2[__joss_bit_xor($t5, $t6)])
-                int $u6 = __joss_bit_xor(__joss_bit_xor($t6, $tot1), $mul2[__joss_bit_xor($t6, $t7)])
-                int $u7 = __joss_bit_xor(__joss_bit_xor($t7, $tot1), $mul2[__joss_bit_xor($t7, $t4)])
-                $t4 = $u4
-                $t5 = $u5
-                $t6 = $u6
-                $t7 = $u7
-
-                int $tot2 = __joss_bit_xor(__joss_bit_xor($t8, $t9), __joss_bit_xor($t10, $t11))
-                int $u8 = __joss_bit_xor(__joss_bit_xor($t8, $tot2), $mul2[__joss_bit_xor($t8, $t9)])
-                int $u9 = __joss_bit_xor(__joss_bit_xor($t9, $tot2), $mul2[__joss_bit_xor($t9, $t10)])
-                int $u10 = __joss_bit_xor(__joss_bit_xor($t10, $tot2), $mul2[__joss_bit_xor($t10, $t11)])
-                int $u11 = __joss_bit_xor(__joss_bit_xor($t11, $tot2), $mul2[__joss_bit_xor($t11, $t8)])
-                $t8 = $u8
-                $t9 = $u9
-                $t10 = $u10
-                $t11 = $u11
-
-                int $tot3 = __joss_bit_xor(__joss_bit_xor($t12, $t13), __joss_bit_xor($t14, $t15))
-                int $u12 = __joss_bit_xor(__joss_bit_xor($t12, $tot3), $mul2[__joss_bit_xor($t12, $t13)])
-                int $u13 = __joss_bit_xor(__joss_bit_xor($t13, $tot3), $mul2[__joss_bit_xor($t13, $t14)])
-                int $u14 = __joss_bit_xor(__joss_bit_xor($t14, $tot3), $mul2[__joss_bit_xor($t14, $t15)])
-                int $u15 = __joss_bit_xor(__joss_bit_xor($t15, $tot3), $mul2[__joss_bit_xor($t15, $t12)])
-                $t12 = $u12
-                $t13 = $u13
-                $t14 = $u14
-                $t15 = $u15
+        ($this->accelerated()) ? {
+            array<int> $words = [self::pack($input, 0), self::pack($input, 8)]
+            $this->encryptWords($words)
+            $i = 0
+            while ($i < 8) {
+                $out[$i] = __joss_bit_and($words[0] >> ($i * 8), 255)
+                $out[$i + 8] = __joss_bit_and($words[1] >> ($i * 8), 255)
+                $i++
             }
-            int $k = $round * 16
-            $s0 = __joss_bit_xor($t0, $keys[$k])
-            $s1 = __joss_bit_xor($t1, $keys[$k + 1])
-            $s2 = __joss_bit_xor($t2, $keys[$k + 2])
-            $s3 = __joss_bit_xor($t3, $keys[$k + 3])
-            $s4 = __joss_bit_xor($t4, $keys[$k + 4])
-            $s5 = __joss_bit_xor($t5, $keys[$k + 5])
-            $s6 = __joss_bit_xor($t6, $keys[$k + 6])
-            $s7 = __joss_bit_xor($t7, $keys[$k + 7])
-            $s8 = __joss_bit_xor($t8, $keys[$k + 8])
-            $s9 = __joss_bit_xor($t9, $keys[$k + 9])
-            $s10 = __joss_bit_xor($t10, $keys[$k + 10])
-            $s11 = __joss_bit_xor($t11, $keys[$k + 11])
-            $s12 = __joss_bit_xor($t12, $keys[$k + 12])
-            $s13 = __joss_bit_xor($t13, $keys[$k + 13])
-            $s14 = __joss_bit_xor($t14, $keys[$k + 14])
-            $s15 = __joss_bit_xor($t15, $keys[$k + 15])
-            $round++
+            return
         }
-        $out[0] = $s0
-        $out[1] = $s1
-        $out[2] = $s2
-        $out[3] = $s3
-        $out[4] = $s4
-        $out[5] = $s5
-        $out[6] = $s6
-        $out[7] = $s7
-        $out[8] = $s8
-        $out[9] = $s9
-        $out[10] = $s10
-        $out[11] = $s11
-        $out[12] = $s12
-        $out[13] = $s13
-        $out[14] = $s14
-        $out[15] = $s15
+        int $a = __joss_bit_xor(self::row($input, 0), $keys[0])
+        int $b = __joss_bit_xor(self::row($input, 1), $keys[1])
+        int $c = __joss_bit_xor(self::row($input, 2), $keys[2])
+        int $d = __joss_bit_xor(self::row($input, 3), $keys[3])
+        int $limit = $this->rounds * 4
+        int $k = 4
+        while ($k <= $limit) {
+            // SubBytes and ShiftRows. Each row starts at its rotated column.
+            int $t0 = $sbox[__joss_bit_and($a, 255)] + ($sbox[__joss_bit_and($a >> 8, 255)] << 8) + ($sbox[__joss_bit_and($a >> 16, 255)] << 16) + ($sbox[$a >> 24] << 24)
+            int $t1 = $sbox[__joss_bit_and($b >> 8, 255)] + ($sbox[__joss_bit_and($b >> 16, 255)] << 8) + ($sbox[$b >> 24] << 16) + ($sbox[__joss_bit_and($b, 255)] << 24)
+            int $t2 = $sbox[__joss_bit_and($c >> 16, 255)] + ($sbox[$c >> 24] << 8) + ($sbox[__joss_bit_and($c, 255)] << 16) + ($sbox[__joss_bit_and($c >> 8, 255)] << 24)
+            int $t3 = $sbox[$d >> 24] + ($sbox[__joss_bit_and($d, 255)] << 8) + ($sbox[__joss_bit_and($d >> 8, 255)] << 16) + ($sbox[__joss_bit_and($d >> 16, 255)] << 24)
+            ($k < $limit) ? {
+                // MixColumns in parallel, masking carry between adjacent bytes.
+                int $x = __joss_bit_xor($t0, $t1)
+                int $y = __joss_bit_xor($t1, $t2)
+                int $z = __joss_bit_xor($t2, $t3)
+                int $w = __joss_bit_xor($t3, $t0)
+                int $sum = __joss_bit_xor($x, $z)
+                $t0 = __joss_bit_xor(__joss_bit_xor($t0, $sum), __joss_bit_xor(__joss_bit_and($x << 1, 4278124286), __joss_bit_and($x >> 7, 16843009) * 27))
+                $t1 = __joss_bit_xor(__joss_bit_xor($t1, $sum), __joss_bit_xor(__joss_bit_and($y << 1, 4278124286), __joss_bit_and($y >> 7, 16843009) * 27))
+                $t2 = __joss_bit_xor(__joss_bit_xor($t2, $sum), __joss_bit_xor(__joss_bit_and($z << 1, 4278124286), __joss_bit_and($z >> 7, 16843009) * 27))
+                $t3 = __joss_bit_xor(__joss_bit_xor($t3, $sum), __joss_bit_xor(__joss_bit_and($w << 1, 4278124286), __joss_bit_and($w >> 7, 16843009) * 27))
+            }
+            $a = __joss_bit_xor($t0, $keys[$k])
+            $b = __joss_bit_xor($t1, $keys[$k + 1])
+            $c = __joss_bit_xor($t2, $keys[$k + 2])
+            $d = __joss_bit_xor($t3, $keys[$k + 3])
+            $k += 4
+        }
+        $i = 0
+        while ($i < 16) {
+            int $shift = $i * 2
+            $out[$i] = __joss_bit_and($a >> $shift, 255)
+            $out[$i + 1] = __joss_bit_and($b >> $shift, 255)
+            $out[$i + 2] = __joss_bit_and($c >> $shift, 255)
+            $out[$i + 3] = __joss_bit_and($d >> $shift, 255)
+            $i += 4
+        }
     }
 }

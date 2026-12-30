@@ -80,6 +80,34 @@ while ($i < 16) {
     guard ($block256[$i] == $expected256[$i]) : { throw "AES-256 block mismatch" }
     $i++
 }
+$aad[0] = 8
+JossAESGCM $compact = new JossAESGCM($longKey)
+array<int> $packedWire = [%s]
+own<JossBuffer> $wire = new JossBuffer(count($packedWire) + 1)
+$wire->appendByte(255)
+$wire->appendBytes($packedWire)
+string $payload = $compact->openBytes($nonce, $aad, $wire->toString(), 1)
+array<int> $unpacked = __joss_view_bytes($payload)
+guard (count($unpacked) == count($message)) : {
+    throw "Packed AES-256-GCM length mismatch"
+}
+$i = 0
+while ($i < count($message)) {
+    guard ($unpacked[$i] == $message[$i]) : {
+        throw "Packed AES-256-GCM plaintext mismatch"
+    }
+    $i++
+}
+$wire->set(1, __joss_bit_xor($wire->get(1), 1))
+$rejected = false
+try {
+    $compact->openBytes($nonce, $aad, $wire->toString(), 1)
+} catch ($error) {
+    $rejected = strval($error) == "AES-GCM authentication failed"
+}
+guard ($rejected) : {
+    throw "Packed AES-256-GCM accepted altered ciphertext"
+}
 print("AES128_OK")
 `
 	var key [16]byte
@@ -104,7 +132,23 @@ print("AES128_OK")
 	for _, value := range gcm.Seal(nil, nonce, message[:], aad) {
 		expected = append(expected, fmt.Sprint(value))
 	}
-	source := fmt.Sprintf(fixture, strings.Join(expected, ", "))
+	var longKey [32]byte
+	for i := range longKey {
+		longKey[i] = byte(i)
+	}
+	block256, err := aes.NewCipher(longKey[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm256, err := cipher.NewGCM(block256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []string
+	for _, b := range gcm256.Seal(nil, nonce, message[:], aad) {
+		wire = append(wire, fmt.Sprint(b))
+	}
+	source := fmt.Sprintf(fixture, strings.Join(expected, ", "), strings.Join(wire, ", "))
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}

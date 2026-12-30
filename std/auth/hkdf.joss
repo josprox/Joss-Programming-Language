@@ -1,13 +1,16 @@
-// RFC 5869 HKDF-SHA256. TLS uses the length-prefixed label from RFC 8446.
+// RFC 5869 HKDF-SHA256/SHA384. TLS uses the length-prefixed label from RFC 8446.
 public class JossHKDF {
-    public static func extract(array<int> $salt, array<int> $input): array<int> {
+    public static func extract(array<int> $salt, array<int> $input, int $hashLen = 32): array<int> {
         // An empty HMAC key pads to the same block as Hash.length zero bytes.
-        return __joss_hmac_sha256_bytes($salt, $input)
+        guard ($hashLen == 32 || $hashLen == 48) : {
+            throw "Unsupported HKDF hash length"
+        }
+        return ($hashLen == 48) ? __joss_hmac_sha384_bytes($salt, $input) : __joss_hmac_sha256_bytes($salt, $input)
     }
 
-    public static func expand(array<int> $key, array<int> $info, int $length): array<int> {
-        guard (count($key) >= 32 && $length >= 0 && $length <= 255 * 32) : {
-            throw "HKDF-SHA256 requires a valid pseudorandom key and output length"
+    public static func expand(array<int> $key, array<int> $info, int $length, int $hashLen = 32): array<int> {
+        guard (($hashLen == 32 || $hashLen == 48) && count($key) >= $hashLen && $length >= 0 && $length <= 255 * $hashLen) : {
+            throw "HKDF requires a valid pseudorandom key and output length"
         }
         array<int> $output = []
         array<int> $previous = []
@@ -21,9 +24,9 @@ public class JossHKDF {
                 $message[] = $byte
             }
             $message[] = $counter
-            $previous = __joss_hmac_sha256_bytes($key, $message)
+            $previous = self::extract($key, $message, $hashLen)
             int $index = 0
-            while ($index < 32 && count($output) < $length) {
+            while ($index < $hashLen && count($output) < $length) {
                 $output[] = $previous[$index]
                 $index++
             }
@@ -32,11 +35,11 @@ public class JossHKDF {
         return $output
     }
 
-    public static func expandTLS13Label(array<int> $key, string $label, array<int> $context, int $length): array<int> {
+    public static func expandTLS13Label(array<int> $key, string $label, array<int> $context, int $length, int $hashLen = 32): array<int> {
         string $full = "tls13 " . $label
         int $labelLength = strlen($full)
         int $contextLength = count($context)
-        guard ($labelLength >= 7 && $labelLength <= 255 && $contextLength <= 255 && $length >= 0 && $length <= 255 * 32) : {
+        guard ($labelLength >= 7 && $labelLength <= 255 && $contextLength <= 255 && $length >= 0 && $length <= 255 * $hashLen) : {
             throw "Invalid TLS 1.3 HKDF label, context, or length"
         }
         array<int> $info = [$length >> 8, __joss_bit_and($length, 255), $labelLength]
@@ -49,6 +52,6 @@ public class JossHKDF {
         foreach ($context as $byte) {
             $info[] = $byte
         }
-        return self::expand($key, $info, $length)
+        return self::expand($key, $info, $length, $hashLen)
     }
 }

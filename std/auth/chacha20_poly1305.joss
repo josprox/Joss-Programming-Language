@@ -1,20 +1,6 @@
 // RFC 8439 authenticated encryption. A nonce is single-use per key.
 public class JossChaCha20Poly1305 {
-    private static func appendPadded(array<int> $output, array<int> $input): void {
-        foreach ($input as $byte) {
-            $output[] = $byte
-        }
-        int $remainder = count($input) % 16
-        ($remainder != 0) ? {
-            int $padding = 16 - $remainder
-            while ($padding > 0) {
-                $output[] = 0
-                $padding--
-            }
-        }
-    }
-
-    private static func appendLength(array<int> $output, int $length) : void {
+    private static func appendLength(array<int> $output, int $length): void {
         int $index = 0
         while ($index < 8) {
             $output[] = __joss_bit_and($length, 255)
@@ -23,7 +9,7 @@ public class JossChaCha20Poly1305 {
         }
     }
 
-    private static func tag(array<int> $key, array<int> $nonce, array<int> $aad, array<int> $ciphertext): array<int> {
+    private static func tag(array<int> $key, array<int> $nonce, array<int> $aad, string $ciphertext, int $length): array<int> {
         array<int> $zero = []
         int $index = 0
         while ($index < 32) {
@@ -31,17 +17,32 @@ public class JossChaCha20Poly1305 {
             $index++
         }
         array<int> $polyKey = JossChaCha20::apply($key, $nonce, 0, $zero)
-        array<int> $message = []
-        self::appendPadded($message, $aad)
-        self::appendPadded($message, $ciphertext)
-        self::appendLength($message, count($aad))
-        self::appendLength($message, count($ciphertext))
-        return JossPoly1305::tag($polyKey, $message)
+        foreach ($aad as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid Poly1305 message byte"
+            }
+        }
+        own<JossBuffer> $message = new JossBuffer(count($aad) + $length + 48)
+        $message->appendBytes($aad)
+        while ($message->len() % 16 != 0) {
+            $message->appendByte(0)
+        }
+        $message->appendSlice($ciphertext, 0, $length)
+        while ($message->len() % 16 != 0) {
+            $message->appendByte(0)
+        }
+        array<int> $lengths = []
+        self::appendLength($lengths, count($aad))
+        self::appendLength($lengths, $length)
+        $message->appendBytes($lengths)
+        return JossPoly1305::tagBytes($polyKey, $message->toString())
     }
 
     public static func seal(array<int> $key, array<int> $nonce, array<int> $aad, array<int> $plaintext): array<int> {
         array<int> $ciphertext = JossChaCha20::apply($key, $nonce, 1, $plaintext)
-        array<int> $tag = self::tag($key, $nonce, $aad, $ciphertext)
+        own<JossBuffer> $packed = new JossBuffer(count($ciphertext))
+        $packed->appendBytes($ciphertext)
+        array<int> $tag = self::tag($key, $nonce, $aad, $packed->toString(), count($ciphertext))
         foreach ($tag as $byte) {
             $ciphertext[] = $byte
         }
@@ -49,26 +50,31 @@ public class JossChaCha20Poly1305 {
     }
 
     public static func open(array<int> $key, array<int> $nonce, array<int> $aad, array<int> $sealed): array<int> {
-        int $length = count($sealed) - 16
+        foreach ($sealed as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "ChaCha20-Poly1305 authentication failed"
+            }
+        }
+        own<JossBuffer> $wire = new JossBuffer(count($sealed))
+        $wire->appendBytes($sealed)
+        return __joss_view_bytes(self::openBytes($key, $nonce, $aad, $wire->toString()))
+    }
+
+    public static func openBytes(array<int> $key, array<int> $nonce, array<int> $aad, string $sealed): string {
+        int $length = __joss_view_size($sealed) - 16
         guard ($length >= 0) : {
             throw "ChaCha20-Poly1305 authentication failed"
         }
-        array<int> $ciphertext = []
-        int $index = 0
-        while ($index < $length) {
-            $ciphertext[] = $sealed[$index]
-            $index++
-        }
-        array<int> $tag = self::tag($key, $nonce, $aad, $ciphertext)
+        array<int> $tag = self::tag($key, $nonce, $aad, $sealed, $length)
+        slice<u8> $view = new JossByteView($sealed, $length, 16)
+        $view->xorBlock($tag, 0, 16)
         int $difference = 0
-        $index = 0
-        while ($index < 16) {
-            $difference = __joss_bit_or($difference, __joss_bit_xor($tag[$index], $sealed[$length + $index]))
-            $index++
+        foreach ($tag as $byte) {
+            $difference = __joss_bit_or($difference, $byte)
         }
         guard ($difference == 0) : {
             throw "ChaCha20-Poly1305 authentication failed"
         }
-        return JossChaCha20::apply($key, $nonce, 1, $ciphertext)
+        return JossChaCha20::applyBytes($key, $nonce, 1, $sealed, $length)
     }
 }

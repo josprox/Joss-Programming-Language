@@ -1,16 +1,25 @@
 extern "C" library "/usr/lib/libSystem.B.dylib" {
-private func sysctlbyname(string $name, explicit * int $result, explicit * int $size, int $newValue, int $newSize): int
+public func sysctlbyname(string $name, explicit * int $result, explicit * int $size, int $newValue, int $newSize): int
 }
 
-public func __joss_worker_query(int $page): int {
-    int $active = 0
-    int $size = 4
+public func __joss_darwin_cpu_value(string $name): int {
+    int $present = 0
+    int $bytes = 4
+    int $status = - 1
     unsafe {
-        explicit * int $value = & $active
-        explicit * int $length = & $size
-        guard (sysctlbyname("hw.activecpu", $value, $length, 0, 0) == 0 && $size == 4) : {
-            throw "Unable to read hw.activecpu"
-        }
+        explicit * int $value = & $present
+        explicit * int $size = & $bytes
+        $status = sysctlbyname($name, $value, $size, 0, 0)
+    }
+    return ($status == 0 && $bytes == 4) ? $present : - 1
+}
+
+// Keep the platform's private sysctlbyname declaration unique. Older systems
+// without these optional keys take the portable path.
+public func __joss_worker_query(int $page): int {
+    int $active = __joss_darwin_cpu_value("hw.activecpu")
+    guard ($active >= 0) : {
+        throw "Unable to read hw.activecpu"
     }
     return $active
 }

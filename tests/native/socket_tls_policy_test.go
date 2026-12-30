@@ -42,26 +42,34 @@ public class TLSFallbackTrace {
 public class ProbeX509Store {
     public func Init(): void {}
     public static func defaultStore(): ProbeX509Store { return new ProbeX509Store() }
+    public func tlsOrigin(string $host, int $port): string { return $host . ":" . strval($port) }
     public static func isTLS12Preferred(string $key): bool { return false }
     public static func markTLS12Preferred(string $key): void {}
 }
 public class ProbeTLS13Connection {
-    public func Init(mixed $sock, string $host, mixed $ignored, ProbeX509Store $store): void {
+    public func Init(mixed $sock, string $host, mixed $ignored, ProbeX509Store $store, int $suite, int $port, mixed $cache, bool $offer12): void {
+        guard ($offer12) : { throw "dual version offer missing" }
         TLSFallbackTrace::$tls13Attempts = TLSFallbackTrace::$tls13Attempts + 1
         (TLSFallbackTrace::$tls13Error != "") ? {
             throw TLSFallbackTrace::$tls13Error
         }
     }
+    public func identity(): JossTLSIdentity? { return null }
     public func write(array<int> $bytes): void {}
     public func readAtMost(int $limit): array<int> { return [] }
+    public func readStringAtMost(int $limit): string { return "" }
     public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
+    public func negotiated12(): ProbeTLS12Connection? { return null }
 }
 public class ProbeTLS12Connection {
-    public func Init(mixed $sock, string $host, mixed $ignored, bool $flag, ProbeX509Store $store): void {
+    public func Init(mixed $sock, string $host, mixed $ignored, bool $flag, ProbeX509Store $store, int $port, mixed $cache, bool $fallback): void {
+        guard ($fallback) : { throw "fallback SCSV missing" }
         TLSFallbackTrace::$tls12Attempts = TLSFallbackTrace::$tls12Attempts + 1
     }
+    public func identity(): JossTLSIdentity? { return null }
     public func write(array<int> $bytes): void {}
     public func readAtMost(int $limit): array<int> { return [] }
+    public func readStringAtMost(int $limit): string { return "" }
     public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
 }
 private func probe_tcp_connect(string $host, string $port): mixed {
@@ -118,6 +126,13 @@ print(checkBlocked("BASICCONSTRAINTS violation"))
 print(checkBlocked("KeyUsage missing digitalSignature"))
 print(checkBlocked("Invalid TLS server reference name: bad"))
 
+print(checkBlocked("TLS PSK negotiation failed"))
+print(checkBlocked("TLS Finished verification failed"))
+print(checkBlocked("TLS record authentication failed"))
+print(checkBlocked("invalid binder"))
+print(checkBlocked("unknown TLS failure"))
+print(checkAllowed("TLS peer rejected ClientHello with alert 70"))
+
 // Protocol/version errors may safely fall back from TLS 1.3 to TLS 1.2.
 print(checkAllowed("TLS 1.3 not supported by server"))
 print(checkAllowed("protocol_version alert received"))
@@ -130,7 +145,7 @@ print(checkAllowed("EOF during ServerHello"))
 func TestNativeSocketTLSPolicy(t *testing.T) {
 	source := buildPureTLSFallbackProbeSource(t)
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/auth/tls_pure_session.joss>", source)
-	want := strings.TrimSpace(strings.Repeat("true ", 21))
+	want := strings.TrimSpace(strings.Repeat("true ", 27))
 	if strings.Join(strings.Fields(out), " ") != want || stderr != "" {
 		t.Fatalf("pure TLS fallback policy stdout=%q stderr=%q (want %q)", out, stderr, want)
 	}

@@ -1,0 +1,34 @@
+// AT_HWCAP is the kernel's process-wide feature set, including on Android.
+// Read whole Elf64_auxv_t entries only. A denied or short read stays portable.
+public func joss_crypto_arm_features(): int {
+    guard (joss_abi_arm64()) : {
+        return 0
+    }
+    int $fd = __joss_syscall(56, - 100, "/proc/self/auxv", 524288, 0)
+    guard ($fd >= 0) : {
+        return 0
+    }
+    int $entry = JossOS::allocRaw(16)
+    int $flags = 0
+    ($entry != 0) ? {
+        int $left = 128
+        while ($left > 0 && __joss_syscall(63, $fd, $entry, 16) == 16) {
+            int $kind = __joss_mem_read_word($entry)
+            ($kind == 0) ? {
+                break
+            }
+            ($kind == 16) ? {
+                int $hwcap = __joss_mem_read_word($entry + 8)
+                // HWCAP_ASIMD is required for the vector loads and stores.
+                (__joss_bit_and($hwcap, 2) != 0) ? {
+                    $flags = __joss_bit_and($hwcap >> 3, 3)
+                }
+                break
+            }
+            $left--
+        }
+        JossOS::freeRaw($entry)
+    }
+    __joss_syscall(57, $fd)
+    return $flags
+}

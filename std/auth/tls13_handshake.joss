@@ -153,7 +153,7 @@ public class JossTLS13Handshake {
         }
         int $scheme = $message->readU16BE(4)
         int $sigLen = $message->readU16BE(6)
-        guard ($message->len() == 8 + $sigLen && $sigLen > 0 && ($scheme == 2052 || $scheme == 1027)) : {
+        guard ($message->len() == 8 + $sigLen && $sigLen > 0 && ($scheme == 2052 || $scheme == 2053 || $scheme == 1027 || $scheme == 1283)) : {
             throw "Unsupported TLS CertificateVerify signature scheme"
         }
         return new JossTLS13CertVerify($scheme, $message->slice(8, $sigLen)->data)
@@ -167,7 +167,7 @@ public class JossTLS13Handshake {
     }
 
     public static func finished(array<int> $secret, array<int> $hash): array<int> {
-        array<int> $message = [20, 0, 0, 32]
+        array<int> $message = [20, 0, 0, count($secret)]
         foreach (JossTLS13KeySchedule::finished($secret, $hash) as $byte) {
             $message[] = $byte
         }

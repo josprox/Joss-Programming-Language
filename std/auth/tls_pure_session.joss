@@ -24,32 +24,26 @@ public class JossPureTLSSession {
 
     private static func isNoFallbackError(string $err): bool {
         string $lower = strtolower($err)
-        return strpos($lower, "executioncancelled") !== false
-        || strpos($lower, "task cancelled") !== false
-        || strpos($lower, "x.509") !== false
-        || strpos($lower, "certificate") !== false
-        || strpos($lower, "san") !== false
-        || strpos($lower, "expired") !== false
-        || strpos($lower, "not yet valid") !== false
-        || strpos($lower, "anchor") !== false
-        || strpos($lower, "trust") !== false
-        || strpos($lower, "signature") !== false
-        || strpos($lower, "hostname") !== false
-        || strpos($lower, "issuer") !== false
-        || strpos($lower, "basicconstraints") !== false
-        || strpos($lower, "keyusage") !== false
-        || strpos($lower, "invalid tls server reference name") !== false
+        // Only retry explicit negotiation failures. Unknown failures,
+        // including record authentication and PSK errors, stay terminal.
+        ($lower == "tls peer rejected clienthello with alert 70" || $lower == "protocol_version alert received") ? {
+            return false
+        }
+        ($lower == "tls 1.3 not supported by server" || $lower == "serverhello legacy version mismatch") ? {
+            return false
+        }
+        return $lower != "unexpected handshake message" && $lower != "eof during serverhello"
     }
 
-    public static func dial(string $host, int $port, JossX509Store? $store = null): JossPureTLSSession {
+    public static func dial(string $host, int $port, JossX509Store? $store = null, JossTLSResumeCache? $cache = null) : JossPureTLSSession {
         JossX509Store $trust = ($store != null) ? $store : JossX509Store::defaultStore()
-        string $cacheKey = strtolower($host) . ":" . strval($port)
+        string $cacheKey = $trust->tlsOrigin($host, $port)
         (JossX509Store::isTLS12Preferred($cacheKey)) ? {
             var $sock = Socket::tcp($host, strval($port))
             guard ($sock != null) : {
                 throw "connect failed for " . $host . ":" . strval($port)
             }
-            JossTLS12Connection $conn12 = new JossTLS12Connection($sock, $host, null, false, $trust)
+            JossTLS12Connection $conn12 = new JossTLS12Connection($sock, $host, null, false, $trust, $port, $cache, true)
             return new JossPureTLSSession($sock, null, $conn12)
         }
         var $sock1 = Socket::tcp($host, strval($port))
@@ -58,7 +52,7 @@ public class JossPureTLSSession {
         }
         JossTLS13Connection|null $conn13 = null
         try {
-            $conn13 = new JossTLS13Connection($sock1, $host, null, $trust)
+            $conn13 = new JossTLS13Connection($sock1, $host, null, $trust, 0, $port, $cache, true)
         }  catch ($err) {
             string $msg = strval($err)
             (self::isNoFallbackError($msg)) ? {
@@ -66,13 +60,17 @@ public class JossPureTLSSession {
             }
         }
         ($conn13 != null) ? {
+            JossTLS12Connection? $legacy = $conn13->negotiated12()
+            ($legacy != null) ? {
+                return new JossPureTLSSession($sock1, null, $legacy)
+            }
             return new JossPureTLSSession($sock1, $conn13, null)
         }
         var $sock2 = Socket::tcp($host, strval($port))
         guard ($sock2 != null) : {
             throw "connect failed for " . $host . ":" . strval($port)
         }
-        JossTLS12Connection $conn12 = new JossTLS12Connection($sock2, $host, null, false, $trust)
+        JossTLS12Connection $conn12 = new JossTLS12Connection($sock2, $host, null, false, $trust, $port, $cache, true)
         JossX509Store::markTLS12Preferred($cacheKey)
         return new JossPureTLSSession($sock2, null, $conn12)
     }
@@ -81,7 +79,7 @@ public class JossPureTLSSession {
         return $this->socket
     }
 
-    public func writeBytes(array<int> $bytes): int {
+    public func writeBytes(array<int> $bytes) : int {
         guard (!$this->closed) : {
             throw "TLS connection is closed"
         }
@@ -130,18 +128,31 @@ public class JossPureTLSSession {
     }
 
     public func readAvailableString(int $maxBytes) : string {
-        array<int> $bytes = $this->readAvailableBytes($maxBytes)
-        int $len = count($bytes)
-        ($len == 0) ? {
+        ($this->closed) ? {
             return ""
         }
-        own<JossBuffer> $buf = new JossBuffer($len)
-        int $i = 0
-        while ($i < $len) {
-            $buf->appendByte($bytes[$i])
-            $i++
+        int $limit = ($maxBytes <= 0) ? 4096 : $maxBytes
+        JossTLS13Connection|null $c13 = $this->tls13
+        ($c13 != null) ? {
+            return $c13->readStringAtMost($limit)
         }
-        return $buf->toString()
+        JossTLS12Connection|null $c12 = $this->tls12
+        ($c12 != null) ? {
+            return $c12->readStringAtMost($limit)
+        }
+        return ""
+    }
+
+    public func identity() : JossTLSIdentity? {
+        JossTLS13Connection? $c13 = $this->tls13
+        ($c13 != null) ? {
+            return $c13->identity()
+        }
+        JossTLS12Connection? $c12 = $this->tls12
+        ($c12 != null) ? {
+            return $c12->identity()
+        }
+        return null
     }
 
     public func close() : void {

@@ -224,7 +224,20 @@ public class JossChaCha20 {
     }
 
     public static func apply(array<int> $key, array<int> $nonce, int $counter, array<int> $input): array<int> {
-        int $length = count($input)
+        foreach ($input as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid ChaCha20 input byte"
+            }
+        }
+        own<JossBuffer> $packed = new JossBuffer(count($input))
+        $packed->appendBytes($input)
+        return __joss_view_bytes(self::applyBytes($key, $nonce, $counter, $packed->toString(), count($input)))
+    }
+
+    public static func applyBytes(array<int> $key, array<int> $nonce, int $counter, string $input, int $length): string {
+        guard ($length >= 0 && $length <= __joss_view_size($input)) : {
+            throw "Invalid ChaCha20 input length"
+        }
         guard (count($key) == 32 && count($nonce) == 12 && $counter >= 0 && $counter < 4294967296) : {
             throw "Invalid ChaCha20 key length, nonce length, or block counter"
         }
@@ -258,22 +271,17 @@ public class JossChaCha20 {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]
-        array<int> $output = []
+        slice<u8> $view = new JossByteView($input, 0, $length)
+        own<JossBuffer> $output = new JossBuffer($length)
         $offset = 0
         while ($offset < $length) {
             self::blockInto($state, $stream)
-            int $index = 0
-            while ($index < 64 && $offset < $length) {
-                int $byte = $input[$offset]
-                guard ($byte >= 0 && $byte <= 255) : {
-                    throw "Invalid ChaCha20 input byte"
-                }
-                $output[] = __joss_bit_xor($byte, $stream[$index])
-                $index++
-                $offset++
-            }
+            int $take = ($length - $offset < 64) ? $length - $offset : 64
+            $view->xorBlock($stream, $offset, $take)
+            $output->appendBlock($stream, $take)
+            $offset += $take
             $state[12] = $state[12] + 1
         }
-        return $output
+        return $output->toString()
     }
 }

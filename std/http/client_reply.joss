@@ -1,0 +1,232 @@
+// The listener may shut down without ever reaching the HTTPS client.
+public class JossHTTPClientLifetime {
+    public static mixed $onStop = null
+}
+
+// HTTP/1.1 octet framing. Every line and chunk counts toward a single budget.
+public class JossHTTPReply {
+    private JossTCPBufferedReader $reader
+    private int $left = 8388608
+    private bool $close = false
+    private map $headers = {
+}
+public bool $reusable = false
+
+public func Init(JossTCPBufferedReader $reader): void {
+    $this->reader = $reader
+}
+
+public static func validText(string $text, bool $allowSpaces): bool {
+    int $n = __joss_view_size($text)
+    slice<u8> $view = new JossByteView($text, 0, $n)
+    int $i = 0
+    while ($i < $n) {
+        int $b = $view->get($i)
+        ($b == 127 || ($b <= 32 && !($allowSpaces && ($b == 32 || $b == 9)))) ? {
+            return false
+        }
+        $i++
+    }
+    return true
+}
+
+public static func token(string $text) : bool {
+    int $n = __joss_view_size($text)
+    slice<u8> $view = new JossByteView($text, 0, $n)
+    int $i = 0
+    while ($i < $n) {
+        int $c = $view->get($i)
+        guard (($c >= 48 && $c <= 57) || ($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || $c == 33 || ($c >= 35 && $c <= 39) || $c == 42 || $c == 43 || $c == 45 || $c == 46 || ($c >= 94 && $c <= 96) || $c == 124 || $c == 126) : {
+            return false
+        }
+        $i++
+    }
+    return $n > 0
+}
+
+private func line(): string {
+    own<JossBuffer> $out = new JossBuffer(128)
+    while ($this->left >= 2 && $out->len() <= 65536) {
+        int $byte = $this->reader->readByte()
+        $this->left = $this->left - 1
+        ($byte == 13) ? {
+            guard ($this->reader->readByte() == 10) : {
+                throw "Malformed HTTP line ending"
+            }
+            $this->left = $this->left - 1
+            return $out->toString()
+        }
+        guard (($byte >= 32 && $byte != 127) || $byte == 9) : {
+            throw "Invalid or incomplete HTTP line"
+        }
+        $out->appendByte($byte)
+    }
+    throw "Oversized HTTP line"
+}
+
+private func field(string $line, bool $trailer): void {
+    var $colon = strpos($line, ":")
+    guard ($colon !== false) : {
+        throw "Malformed HTTP field"
+    }
+    string $name = strtolower(substr($line, 0, intval($colon)))
+    guard (self::token($name)) : {
+        throw "Invalid HTTP field name"
+    }
+    string $value = trim(substr($line, intval($colon) + 1))
+    ($name == "transfer-encoding" || $name == "content-length") ? {
+        guard (!$trailer && !isset($this->headers["content-length"]) && !isset($this->headers["transfer-encoding"])) : {
+            throw "Ambiguous HTTP message length"
+        }
+        guard ($name != "transfer-encoding" || strtolower($value) == "chunked") : {
+            throw "Unsupported HTTP transfer encoding"
+        }
+    }
+    ($name == "connection") ? {
+        guard (!$trailer) : {
+            throw "Connection in HTTP trailers"
+        }
+        foreach (explode(",", strtolower($value)) as $option) {
+            (trim($option) != "keep-alive") ? {
+                $this->close = true
+            }
+        }
+    }
+    (!$trailer) ? {
+        $this->headers[$name] = $value
+    }
+}
+
+private func fields(bool $trailer) : void {
+    int $count = 0
+    while ($count < 1024) {
+        string $line = $this->line()
+        ($line == "") ? {
+            return
+        }
+        $this->field($line, $trailer)
+        $count++
+    }
+    throw "Too many HTTP fields"
+}
+
+private func status() : int {
+    string $line = $this->line()
+    guard (str_starts_with($line, "HTTP/1.1 ") || str_starts_with($line, "HTTP/1.0 ")) : {
+        throw "Invalid HTTP version"
+    }
+    (str_starts_with($line, "HTTP/1.0 ")) ? {
+        $this->close = true
+    }
+    string $code = substr($line, 9, 3)
+    int $status = intval($code)
+    guard ($status >= 100 && $status <= 599 && strval($status) == $code && (strlen($line) == 12 || substr($line, 12, 1) == " ")) : {
+        throw "Invalid HTTP status"
+    }
+    return $status
+}
+
+private func length(string $text, int $base): int {
+    int $size = __joss_view_size($text)
+    slice<u8> $view = new JossByteView($text, 0, $size)
+    int $length = 0
+    int $i = 0
+    while ($i < $size) {
+        int $c = $view->get($i)
+        ($base == 16 && $c == 59) ? {
+            break
+        }
+        int $digit = - 1
+        ($c >= 48 && $c <= 57) ? {
+            $digit = $c - 48
+        }
+        : ($c >= 65 && $c <= 70) ? {
+            $digit = $c - 55
+        }
+        : ($c >= 97 && $c <= 102) ? {
+            $digit = $c - 87
+        }
+        $length = $length * $base + $digit
+        guard ($digit >= 0 && $digit < $base && $length <= $this->left) : {
+            throw "Invalid or oversized HTTP length"
+        }
+        $i++
+    }
+    guard ($i > 0) : {
+        throw "Missing HTTP length"
+    }
+    return $length
+}
+
+private func payload(int $length): string {
+    string? $data = $this->reader->readStringExact($length)
+    guard ($data !== null) : {
+        throw "Incomplete HTTP response body"
+    }
+    $this->left = $this->left - $length
+    return $data
+}
+
+private func chunks(): string {
+    own<JossBuffer> $body = new JossBuffer(4096)
+    while ($this->left > 0) {
+        string $line = $this->line()
+        int $n = $this->length($line, 16)
+        ($n == 0) ? {
+            $this->fields(true)
+            return $body->toString()
+        }
+        $body->appendString($this->payload($n))
+        guard ($this->line() == "") : {
+            throw "Invalid HTTP chunk terminator"
+        }
+    }
+    throw "Incomplete HTTP chunked response"
+}
+
+public func receive(string $verb): map {
+    int $status = $this->status()
+    int $interim = 0
+    while ($status < 200) {
+        guard ($status != 101 && $interim < 8) : {
+            throw "Unexpected HTTP upgrade or interim response"
+        }
+        $this->fields(false)
+        guard (!isset($this->headers["content-length"]) && !isset($this->headers["transfer-encoding"])) : {
+            throw "Invalid interim HTTP response"
+        }
+        $this->headers = {
+    }
+    $interim++
+    $status = $this->status()
+}
+$this->fields(false)
+string $body = ""
+bool $hasLength = isset($this->headers["content-length"])
+bool $chunked = isset($this->headers["transfer-encoding"])
+guard ($status != 204 || (!$hasLength && !$chunked)) : {
+    throw "Invalid HTTP 204 framing"
+}
+guard ($verb != "CONNECT" || $status >= 300) : {
+    throw "HTTP tunnels are not supported"
+}
+($verb != "HEAD" && $status != 204 && $status != 304) ? {
+    ($hasLength) ? {
+        int $size = $this->length(strval($this->headers["content-length"]), 10)
+        $body = $this->payload($size)
+    }
+    : ($chunked) ? {
+        $body = $this->chunks()
+    } : {
+        $this->close = true
+        $body = $this->reader->readToEnd($this->left)
+    }
+}
+guard ($this->reader->remaining() == 0) : {
+    throw "Unexpected data after HTTP response"
+}
+$this->reusable = !$this->close
+return {"status": $status, "success": ($status >= 200 && $status < 300), "body": $body, "headers": $this->headers
+}
+}
+}

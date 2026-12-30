@@ -1,0 +1,471 @@
+// NIST SP 800-186 section 3.2.1.4. P-384 verification only, with public inputs.
+// 24 little-endian 16-bit limbs, Montgomery radix R = 2^384.
+// Curve coefficients and base coordinates are already multiplied by R mod p.
+public record JossP384Point(array<int> $x, array<int> $y, array<int> $z)
+
+public class JossP384 {
+    private static array<int> $fieldPrime = [65535, 65535, 0, 0, 0, 0, 65535, 65535, 65534, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535]
+    private static array<int> $fieldROne = [1, 0, 65535, 65535, 65535, 65535, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    private static array<int> $fieldR2 = [1, 0, 65534, 65535, 0, 0, 2, 0, 0, 0, 65534, 65535, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    private static array<int> $b = [11724, 40257, 34929, 2065, 13036, 31308, 44504, 63273, 558, 6432, 8347, 30706, 35554, 38035, 19438, 58167, 8340, 7938, 8692, 46635, 49145, 24655, 4427, 52488]
+    private static array<int> $baseX = [46376, 18880, 30054, 15824, 52792, 41174, 30946, 8419, 19822, 21531, 15100, 34716, 3839, 22947, 34436, 25684, 56875, 24910, 63267, 33071, 5395, 10654, 44482, 19770]
+    private static array<int> $baseY = [42238, 19203, 15789, 8964, 43436, 31668, 43199, 41407, 45136, 11907, 59222, 35757, 65497, 26868, 21017, 50883, 43072, 14697, 550, 56704, 50665, 23061, 43970, 11128]
+    private static array<int> $orderLimbs = [10611, 52421, 6506, 60652, 42874, 18608, 3506, 22554, 11743, 62519, 19841, 51043, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535]
+    private static array<int> $orderR = [54925, 13114, 59029, 4883, 22661, 46927, 62029, 42981, 53792, 3016, 45694, 14492, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    private static array<int> $orderR2 = [2473, 6580, 39716, 11569, 42009, 57114, 33253, 65341, 10567, 64696, 18490, 48190, 7365, 19115, 18711, 54285, 26773, 10278, 23418, 16304, 48929, 11065, 60929, 3204]
+    private static array<int> $orderNm2 = [10609, 52421, 6506, 60652, 42874, 18608, 3506, 22554, 11743, 62519, 19841, 51043, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535]
+    private static int $orderN0Inv = 56389
+
+    private static func zero(): array<int> {
+        return[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+
+    private static func validBytes(array<int> $bytes, int $expectedLen): bool {
+        guard (count($bytes) == $expectedLen) : {
+            return false
+        }
+        int $i = 0
+        while ($i < $expectedLen) {
+            int $byte = $bytes[$i]
+            guard ($byte >= 0 && $byte <= 255) : {
+                return false
+            }
+            $i++
+        }
+        return true
+    }
+
+    private static func readLimbs(array<int> $bytes, int $offset): array<int> {
+        array<int> $limbs = self::zero()
+        int $i = $offset + 46
+        int $j = 0
+        while ($j < 24) {
+            $limbs[$j] = ($bytes[$i] << 8) + $bytes[$i + 1]
+            $j++
+            $i -= 2
+        }
+        return $limbs
+    }
+
+    private static func compare(array<int> $a, array<int> $b): int {
+        int $i = 23
+        while ($i >= 0) {
+            ($a[$i] != $b[$i]) ? {
+                return $a[$i] - $b[$i]
+            }
+            $i--
+        }
+        return 0
+    }
+
+    private static func zeroMask(array<int> $a) : int {
+        int $i = 0
+        while ($i < 24) {
+            ($a[$i] != 0) ? {
+                return 0
+            }
+            $i++
+        }
+        return - 1
+    }
+
+    public static func validScalar(array<int> $bytes) : bool {
+        guard (self::validBytes($bytes, 48)) : {
+            return false
+        }
+        array<int> $a = self::readLimbs($bytes, 0)
+        return self::zeroMask($a) == 0 && self::compare($a, JossP384::$orderLimbs) < 0
+    }
+
+    // A column contains at most 48 limb products before carry propagation.
+    private static func nMulMontTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
+        array<int> $modulus = JossP384::$orderLimbs
+        array<int> $rOne = JossP384::$orderR
+        int $n0Inv = JossP384::$orderN0Inv
+        int $i = 0
+        while ($i < 48) {
+            $product[$i] = 0
+            $i++
+        }
+        $i = 0
+        while ($i < 24) {
+            int $ai = $a[$i]
+            int $j = 0
+            while ($j < 24) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $ai * $b[$j]
+                $j++
+            }
+            $i++
+        }
+        $i = 0
+        while ($i < 24) {
+            int $factor = __joss_bit_and(__joss_bit_and($product[$i], 65535) * $n0Inv, 65535)
+            int $j = 0
+            while ($j < 24) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $factor * $modulus[$j]
+                $j++
+            }
+            $product[$i + 1] = $product[$i + 1] + ($product[$i] >> 16)
+            $i++
+        }
+        int $carry = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $product[$i + 24] + $carry
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
+            $i++
+        }
+        int $addCarry = 0
+        $i = 0
+        while ($i < 24) {
+            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+    }
+
+    private static func nInvMont(array<int> $a): array<int> {
+        array<int> $exponent = JossP384::$orderNm2
+        array<int> $result = self::zero()
+        self::fCopyTo($result, JossP384::$orderR)
+        array<int> $product = self::scratch()
+        int $bit = 383
+        while ($bit >= 0) {
+            self::nMulMontTo($result, $result, $result, $product)
+            (__joss_bit_and($exponent[$bit >> 4] >> ($bit % 16), 1) == 1) ? {
+                self::nMulMontTo($result, $result, $a, $product)
+            }
+            $bit--
+        }
+        return $result
+    }
+
+    private static func fCopyTo(array<int> $dst, array<int> $src) : void {
+        int $i = 0
+        while ($i < 24) {
+            $dst[$i] = $src[$i]
+            $i++
+        }
+    }
+
+    private static func fSelectTo(array<int> $dst, array<int> $left, array<int> $right, int $mask): void {
+        int $i = 0
+        while ($i < 24) {
+            int $diff = __joss_bit_xor($left[$i], $right[$i])
+            $dst[$i] = __joss_bit_xor($left[$i], __joss_bit_and($diff, $mask))
+            $i++
+        }
+    }
+
+    private static func fAddTo(array<int> $dst, array<int> $a, array<int> $b): void {
+        array<int> $rOne = JossP384::$fieldROne
+        int $carry = 0
+        int $i = 0
+        while ($i < 24) {
+            int $value = $a[$i] + $b[$i] + $carry
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
+            $i++
+        }
+        int $addCarry = 0
+        $i = 0
+        while ($i < 24) {
+            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+    }
+
+    private static func fSubTo(array<int> $dst, array<int> $a, array<int> $b): void {
+        array<int> $modulus = JossP384::$fieldPrime
+        int $borrow = 0
+        int $i = 0
+        while ($i < 24) {
+            int $value = $a[$i] - $b[$i] + $borrow
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $borrow = $value >> 16
+            $i++
+        }
+        int $carry = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $dst[$i] + __joss_bit_and($modulus[$i], $borrow) + $carry
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
+            $i++
+        }
+    }
+
+    // p = 2^384 - 2^128 - 2^96 + 2^32 - 1. Each Montgomery step
+    // eliminates a low limb by adding just four nonzero high terms.
+    private static func reduceField(array<int> $dst, array<int> $product): void {
+        array<int> $rOne = JossP384::$fieldROne
+        int $i = 0
+        while ($i < 24) {
+            int $v = $product[$i]
+            int $factor = __joss_bit_and($v, 65535)
+            $product[$i + 1] = $product[$i + 1] + ($v >> 16)
+            $product[$i + 2] = $product[$i + 2] + $factor
+            $product[$i + 6] = $product[$i + 6] - $factor
+            $product[$i + 8] = $product[$i + 8] - $factor
+            $product[$i + 24] = $product[$i + 24] + $factor
+            $i++
+        }
+        int $carry = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $product[$i + 24] + $carry
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $carry = $value >> 16
+            $i++
+        }
+        int $addCarry = 0
+        $i = 0
+        while ($i < 24) {
+            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
+            $i++
+        }
+        int $subMask = 0 - ($carry + $addCarry)
+        int $rc = 0
+        $i = 0
+        while ($i < 24) {
+            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
+            $dst[$i] = __joss_bit_and($value, 65535)
+            $rc = $value >> 16
+            $i++
+        }
+    }
+
+    private static func fMulTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
+        int $i = 0
+        while ($i < 48) {
+            $product[$i] = 0
+            $i++
+        }
+        $i = 0
+        while ($i < 24) {
+            int $ai = $a[$i]
+            int $j = 0
+            while ($j < 24) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $ai * $b[$j]
+                $j++
+            }
+            $i++
+        }
+        self::reduceField($dst, $product)
+    }
+
+    private static func fSqTo(array<int> $dst, array<int> $a, array<int> $product): void {
+        int $i = 0
+        while ($i < 48) {
+            $product[$i] = 0
+            $i++
+        }
+        $i = 0
+        while ($i < 24) {
+            int $ai = $a[$i]
+            int $diag = $i + $i
+            $product[$diag] = $product[$diag] + $ai * $ai
+            int $twoAi = $ai + $ai
+            int $j = $i + 1
+            while ($j < 24) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $twoAi * $a[$j]
+                $j++
+            }
+            $i++
+        }
+        self::reduceField($dst, $product)
+    }
+
+    // Jacobian doubling for a = -3; safe when $dst aliases $p.
+    private static func doubledInto(JossP384Point $dst, JossP384Point $p, array<int> $delta, array<int> $gamma, array<int> $beta, array<int> $alpha, array<int> $t1, array<int> $t2, array<int> $product): void {
+        self::fSqTo($delta, $p->z, $product)
+        self::fSqTo($gamma, $p->y, $product)
+        self::fMulTo($beta, $p->x, $gamma, $product)
+        self::fSubTo($t1, $p->x, $delta)
+        self::fAddTo($t2, $p->x, $delta)
+        self::fMulTo($alpha, $t1, $t2, $product)
+        self::fAddTo($t1, $alpha, $alpha)
+        self::fAddTo($alpha, $t1, $alpha)
+        self::fAddTo($t1, $p->y, $p->z)
+        self::fSqTo($t2, $t1, $product)
+        self::fSubTo($t1, $t2, $gamma)
+        self::fSubTo($dst->z, $t1, $delta)
+        self::fAddTo($beta, $beta, $beta)
+        self::fAddTo($beta, $beta, $beta)
+        self::fAddTo($t2, $beta, $beta)
+        self::fSqTo($t1, $alpha, $product)
+        self::fSubTo($dst->x, $t1, $t2)
+        self::fSqTo($t2, $gamma, $product)
+        self::fAddTo($t2, $t2, $t2)
+        self::fAddTo($t2, $t2, $t2)
+        self::fAddTo($t2, $t2, $t2)
+        self::fSubTo($t1, $beta, $dst->x)
+        self::fMulTo($t1, $alpha, $t1, $product)
+        self::fSubTo($dst->y, $t1, $t2)
+    }
+
+    // Mixed Jacobian-affine addition; safe when $dst aliases $p.
+    private static func addAffineInto(JossP384Point $dst, JossP384Point $p, JossP384Point $affine, JossP384Point $doubledAffine, array<int> $s1, array<int> $s2, array<int> $s3, array<int> $s4, array<int> $s5, array<int> $s6, array<int> $s7, array<int> $s8, array<int> $product): void {
+        int $pZero = self::zeroMask($p->z)
+        self::fSqTo($s1, $p->z, $product)
+        self::fMulTo($s2, $affine->x, $s1, $product)
+        self::fMulTo($s7, $affine->y, $p->z, $product)
+        self::fMulTo($s3, $s7, $s1, $product)
+        self::fSubTo($s2, $s2, $p->x)
+        self::fSqTo($s4, $s2, $product)
+        self::fAddTo($s5, $s4, $s4)
+        self::fAddTo($s5, $s5, $s5)
+        self::fMulTo($s6, $s2, $s5, $product)
+        self::fSubTo($s3, $s3, $p->y)
+        self::fAddTo($s3, $s3, $s3)
+        int $equal = __joss_bit_and(self::zeroMask($s2), self::zeroMask($s3))
+        self::fMulTo($s5, $p->x, $s5, $product)
+        self::fMulTo($s7, $p->y, $s6, $product)
+        self::fAddTo($s8, $p->z, $s2)
+        self::fSqTo($s8, $s8, $product)
+        self::fSubTo($s8, $s8, $s1)
+        self::fSubTo($dst->z, $s8, $s4)
+        self::fSqTo($s8, $s3, $product)
+        self::fSubTo($s8, $s8, $s6)
+        self::fAddTo($s6, $s5, $s5)
+        self::fSubTo($dst->x, $s8, $s6)
+        self::fSubTo($s8, $s5, $dst->x)
+        self::fMulTo($s8, $s3, $s8, $product)
+        self::fAddTo($s7, $s7, $s7)
+        self::fSubTo($dst->y, $s8, $s7)
+        self::fSelectTo($dst->x, $dst->x, $doubledAffine->x, $equal)
+        self::fSelectTo($dst->y, $dst->y, $doubledAffine->y, $equal)
+        self::fSelectTo($dst->z, $dst->z, $doubledAffine->z, $equal)
+        self::fSelectTo($dst->x, $dst->x, $affine->x, $pZero)
+        self::fSelectTo($dst->y, $dst->y, $affine->y, $pZero)
+        self::fSelectTo($dst->z, $dst->z, $affine->z, $pZero)
+    }
+
+    private static func decode(array<int> $key): JossP384Point {
+        guard (self::validBytes($key, 97) && $key[0] == 4) : {
+            throw "P-384 requires an uncompressed point"
+        }
+        array<int> $x = self::readLimbs($key, 1)
+        array<int> $y = self::readLimbs($key, 49)
+        guard (self::compare($x, JossP384::$fieldPrime) < 0 && self::compare($y, JossP384::$fieldPrime) < 0) : {
+            throw "Noncanonical P-384 coordinate"
+        }
+        array<int> $product = self::scratch()
+        self::fMulTo($x, $x, JossP384::$fieldR2, $product)
+        self::fMulTo($y, $y, JossP384::$fieldR2, $product)
+        array<int> $lhs = self::zero()
+        array<int> $rhs = self::zero()
+        self::fSqTo($rhs, $x, $product)
+        self::fMulTo($rhs, $rhs, $x, $product)
+        self::fAddTo($lhs, $x, $x)
+        self::fAddTo($lhs, $lhs, $x)
+        self::fSubTo($rhs, $rhs, $lhs)
+        self::fAddTo($rhs, $rhs, JossP384::$b)
+        self::fSqTo($lhs, $y, $product)
+        guard (self::compare($lhs, $rhs) == 0) : {
+            throw "P-384 point is not on the curve"
+        }
+        return new JossP384Point($x, $y, JossP384::$fieldROne)
+    }
+
+    public static func validPublicKey(array<int> $publicKey): bool {
+        try {
+            self::decode($publicKey)
+            return true
+        }  catch ($err) {
+            return false
+        }
+    }
+
+    public static func verifyDigest(array<int> $digest, array<int> $rBytes, array<int> $sBytes, array<int> $key): bool {
+        guard (self::validBytes($digest, 48) && self::validScalar($rBytes) && self::validScalar($sBytes) && count($key) == 97) : {
+            return false
+        }
+        JossP384Point $q = new JossP384Point(self::zero(), self::zero(), self::zero())
+        try {
+            $q = self::decode($key)
+        }  catch ($err) {
+            return false
+        }
+        array<int> $z = self::readLimbs($digest, 0)
+        array<int> $r = self::readLimbs($rBytes, 0)
+        array<int> $s = self::readLimbs($sBytes, 0)
+        array<int> $product = self::scratch()
+        // Since z < R and w < n, z*w < R*n even for z >= n.
+        self::nMulMontTo($s, $s, JossP384::$orderR2, $product)
+        array<int> $w = self::nInvMont($s)
+        array<int> $u1 = self::zero()
+        array<int> $u2 = self::zero()
+        self::nMulMontTo($u1, $z, $w, $product)
+        self::nMulMontTo($u2, $r, $w, $product)
+        JossP384Point $g = new JossP384Point(JossP384::$baseX, JossP384::$baseY, JossP384::$fieldROne)
+        array<int> $s1 = self::zero()
+        array<int> $s2 = self::zero()
+        array<int> $s3 = self::zero()
+        array<int> $s4 = self::zero()
+        array<int> $s5 = self::zero()
+        array<int> $s6 = self::zero()
+        array<int> $s7 = self::zero()
+        array<int> $s8 = self::zero()
+        JossP384Point $g2 = new JossP384Point(self::zero(), self::zero(), self::zero())
+        self::doubledInto($g2, $g, $s1, $s2, $s3, $s4, $s5, $s6, $product)
+        JossP384Point $q2 = new JossP384Point(self::zero(), self::zero(), self::zero())
+        self::doubledInto($q2, $q, $s1, $s2, $s3, $s4, $s5, $s6, $product)
+        JossP384Point $point = new JossP384Point(self::zero(), self::zero(), self::zero())
+        int $bit = 383
+        while ($bit >= 0) {
+            self::doubledInto($point, $point, $s1, $s2, $s3, $s4, $s5, $s6, $product)
+            (__joss_bit_and($u1[$bit >> 4] >> ($bit % 16), 1) == 1) ? {
+                self::addAffineInto($point, $point, $g, $g2, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $product)
+            }
+            (__joss_bit_and($u2[$bit >> 4] >> ($bit % 16), 1) == 1) ? {
+                self::addAffineInto($point, $point, $q, $q2, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $product)
+            }
+            $bit--
+        }
+        guard (self::zeroMask($point->z) == 0) : {
+            return false
+        }
+        // Test X = r*Z^2 or X = (r+n)*Z^2 directly in Jacobian coordinates.
+        self::fSqTo($s1, $point->z, $product)
+        self::fMulTo($s2, $r, JossP384::$fieldR2, $product)
+        self::fMulTo($s2, $s2, $s1, $product)
+        (self::compare($point->x, $s2) == 0) ? {
+            return true
+        }
+        self::fSubTo($s3, JossP384::$fieldPrime, JossP384::$orderLimbs)
+        guard (self::compare($r, $s3) < 0) : {
+            return false
+        }
+        self::fAddTo($r, $r, JossP384::$orderLimbs)
+        self::fMulTo($s2, $r, JossP384::$fieldR2, $product)
+        self::fMulTo($s2, $s2, $s1, $product)
+        return self::compare($point->x, $s2) == 0
+    }
+
+    private static func scratch() : array<int> {
+        return[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+}

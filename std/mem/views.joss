@@ -64,6 +64,30 @@ public class JossByteView {
         return __joss_view_load($this->owner, $this->start + $index)
     }
 
+    // Validate the range once per block, without rescanning the owner for
+    // its length on every iteration when the string contains no NUL.
+    public func copyBlock(array<int> $block, int $offset, int $length): void {
+        __joss_view_range($this->length, $offset, $length)
+        __joss_view_range(count($block), 0, $length)
+        int $base = __joss_view_base($this->owner) + $this->start + $offset
+        int $i = 0
+        while ($i < $length) {
+            $block[$i] = joss_raw_byte($base + $i)
+            $i++
+        }
+    }
+
+    public func xorBlock(array<int> $block, int $offset, int $length): void {
+        __joss_view_range($this->length, $offset, $length)
+        __joss_view_range(count($block), 0, $length)
+        int $base = __joss_view_base($this->owner) + $this->start + $offset
+        int $i = 0
+        while ($i < $length) {
+            $block[$i] = __joss_bit_xor($block[$i], joss_raw_byte($base + $i))
+            $i++
+        }
+    }
+
     // Sentinel for scanners with lookahead at the end of the view.
     public func byteOrZero(int $index): int {
         ($index < 0 || $index >= $this->length) ? {

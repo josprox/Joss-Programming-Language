@@ -1,4 +1,4 @@
-// Strict ASN.1 DER parsing and verification helpers for X.509 ECDSA P-256 (SHA-256).
+// Strict ASN.1 DER parsing and verification helpers for X.509 ECDSA P-256 and P-384.
 public record JossECDSASignature(array<int> $r, array<int> $s)
 
 public class JossX509ECDSA {
@@ -30,9 +30,9 @@ public class JossX509ECDSA {
         }
     }
 
-    private static func parseInteger32(JossBytes $bytes, JossDERElement $element): array<int> {
+    private static func parseInteger(JossBytes $bytes, JossDERElement $element, int $width): array<int> {
         int $length = $element->end - $element->value
-        guard ($length >= 1 && $length <= 33) : {
+        guard ($length >= 1 && $length <= $width + 1) : {
             throw "Invalid DER ECDSA integer length"
         }
         int $first = $bytes->readU8($element->value)
@@ -47,11 +47,11 @@ public class JossX509ECDSA {
             $start = $element->value + 1
         }
         int $magLen = $element->end - $start
-        guard ($magLen >= 1 && $magLen <= 32) : {
-            throw "DER ECDSA integer exceeds 32 bytes"
+        guard ($magLen >= 1 && $magLen <= $width) : {
+            throw "DER ECDSA integer exceeds curve width"
         }
         array<int> $out = []
-        int $pad = 32 - $magLen
+        int $pad = $width - $magLen
         int $i = 0
         while ($i < $pad) {
             $out[] = 0
@@ -62,15 +62,19 @@ public class JossX509ECDSA {
             $out[] = $bytes->readU8($i)
             $i++
         }
-        guard (JossP256::validScalar($out)) : {
-            throw "DER ECDSA integer is outside P-256 curve order"
+        guard (($width == 48) ? JossP384::validScalar($out) : JossP256::validScalar($out)) : {
+            throw "DER ECDSA integer is outside curve order"
         }
         return $out
     }
 
     // Parses DER-encoded ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }.
     public static func parseSignature(array<int> $derSig): JossECDSASignature {
-        guard (count($derSig) >= 8 && count($derSig) <= 72) : {
+        return self::parseForCurve($derSig, 32)
+    }
+
+    private static func parseForCurve(array<int> $derSig, int $width): JossECDSASignature {
+        guard (count($derSig) >= 8 && count($derSig) <= 8 + 2 * $width) : {
             throw "Invalid DER ECDSA signature length"
         }
         JossBytes $bytes = self::bytesToJossBytes($derSig)
@@ -80,38 +84,67 @@ public class JossX509ECDSA {
             throw "Trailing bytes after DER ECDSA signature"
         }
         JossDERReader $fields = $outer->children($seq)
-        array<int> $r = self::parseInteger32($bytes, $fields->require(2))
-        array<int> $s = self::parseInteger32($bytes, $fields->require(2))
+        array<int> $r = self::parseInteger($bytes, $fields->require(2), $width)
+        array<int> $s = self::parseInteger($bytes, $fields->require(2), $width)
         guard ($fields->done()) : {
             throw "Trailing fields in DER ECDSA signature"
         }
         return new JossECDSASignature($r, $s)
     }
 
-    public static func verifySHA256(array<int> $message, array<int> $derSig, array<int> $pubKey65): bool {
+    public static func verifySHA256(array<int> $message, array<int> $derSig, array<int> $key): bool {
+        return self::verifyDigest(__joss_sha256_bytes($message), $derSig, $key)
+    }
+
+    public static func verifySHA384(array<int> $message, array<int> $derSig, array<int> $key): bool {
+        return self::verifyDigest(__joss_sha384_bytes($message), $derSig, $key)
+    }
+
+    // X.509 signature OIDs select a hash independently of the issuer's curve.
+    private static func verifyDigest(array<int> $digest, array<int> $derSig, array<int> $key): bool {
+        int $width = (count($key) == 97) ? 48 : 32
         array<int> $r = []
         array<int> $s = []
         try {
-            JossECDSASignature $sig = self::parseSignature($derSig)
+            JossECDSASignature $sig = self::parseForCurve($derSig, $width)
             $r = $sig->r
             $s = $sig->s
         }  catch ($err) {
             return false
         }
-        array<int> $digest = __joss_sha256_bytes($message)
-        return JossP256::verifyECDSASHA256($digest, $r, $s, $pubKey65)
+        array<int> $z = []
+        int $i = 0
+        while ($i < $width - count($digest)) {
+            $z[] = 0
+            $i++
+        }
+        $i = 0
+        while (count($z) < $width) {
+            $z[] = $digest[$i]
+            $i++
+        }
+        ($width == 48) ? {
+            return JossP384::verifyDigest($z, $r, $s, $key)
+        }
+        return JossP256::verifyECDSASHA256($z, $r, $s, $key)
     }
 
-    // Parses a SubjectPublicKeyInfo element for id-ecPublicKey with prime256v1 (no NULL parameter).
-    public static func parsePublicKeyElement(JossBytes $der, JossDERElement $spki): array<int> {
+    // id-ecPublicKey with a named curve and no additional parameters.
+    public static func parsePublicKeyElement(JossBytes $der, JossDERElement $spki) : array<int> {
         guard ($spki->tag == 48) : {
             throw "Invalid X.509 ECDSA SubjectPublicKeyInfo tag"
         }
         JossDERReader $info = new JossDERReader($der, $spki->value, $spki->end)
         JossDERReader $algorithm = $info->children($info->require(48))
-        // id-ecPublicKey (1.2.840.10045.2.1) and prime256v1 (1.2.840.10045.3.1.7), with no NULL.
         self::requireOID($der, $algorithm->require(6), [42, 134, 72, 206, 61, 2, 1])
-        self::requireOID($der, $algorithm->require(6), [42, 134, 72, 206, 61, 3, 1, 7])
+        JossDERElement $curve = $algorithm->require(6)
+        bool $p384 = $curve->end - $curve->value == 5
+        ($p384) ? {
+            self::requireOID($der, $curve, [43, 129, 4, 0, 34])
+        } : {
+            self::requireOID($der, $curve, [42, 134, 72, 206, 61, 3, 1, 7])
+        }
+        int $size = $p384 ? 97 : 65
         guard ($algorithm->done()) : {
             throw "Unexpected parameters in X.509 ECDSA algorithm identifier"
         }
@@ -119,12 +152,12 @@ public class JossX509ECDSA {
         guard ($info->done()) : {
             throw "Trailing data in X.509 ECDSA SubjectPublicKeyInfo"
         }
-        guard ($bitStr->end - $bitStr->value == 66 && $der->readU8($bitStr->value) == 0) : {
-            throw "Invalid X.509 ECDSA P-256 public key bit string"
+        guard ($bitStr->end - $bitStr->value == $size + 1 && $der->readU8($bitStr->value) == 0) : {
+            throw "Invalid X.509 ECDSA public key bit string"
         }
-        array<int> $pubKey = $der->slice($bitStr->value + 1, 65)->data
-        guard (JossP256::validPublicKey($pubKey)) : {
-            throw "X.509 ECDSA P-256 public key is not a valid curve point"
+        array<int> $pubKey = $der->slice($bitStr->value + 1, $size)->data
+        guard ($p384 ? JossP384::validPublicKey($pubKey) : JossP256::validPublicKey($pubKey)) : {
+            throw "X.509 ECDSA public key is not a valid curve point"
         }
         return $pubKey
     }
@@ -134,7 +167,7 @@ public class JossX509ECDSA {
         return self::parsePublicKeyElement($der, $body->require(48))
     }
 
-    // Parses a standalone DER-encoded ECDSA P-256 SubjectPublicKeyInfo with no trailing bytes.
+    // Parses a standalone DER-encoded ECDSA SubjectPublicKeyInfo with no trailing bytes.
     public static func parsePublicKey(JossBytes $der): array<int> {
         JossDERReader $outer = new JossDERReader($der, 0, $der->len())
         JossDERElement $spki = $outer->require(48)

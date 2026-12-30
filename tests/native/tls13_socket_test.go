@@ -77,15 +77,15 @@ JossTLS13Socket $io = new JossTLS13Socket($socket)
 JossBytes $client = JossTLS13Hello::client("localhost", $random, $session, JossX25519::publicKey($scalar))
 $io->writeClientHello($client)
 JossBytes $server = $io->readServerHello()
-array<int> $peer = JossTLS13Hello::serverKeyShare($server, $session)
-array<int> $shared = JossX25519::sharedSecret($scalar, $peer)
+JossTLS13ServerHello $hello = JossTLS13Hello::serverHello($server, $session, false)
+array<int> $shared = JossX25519::sharedSecret($scalar, $hello->key)
 array<int> $transcript = $client->data
 foreach ($server->data as $byte) {
     $transcript[] = $byte
 }
-JossTLS13KeySchedule $schedule = new JossTLS13KeySchedule($shared)
-JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic(__joss_sha256_bytes($transcript))
-JossTLS13RecordCipher $cipher = new JossTLS13RecordCipher($secrets->server)
+JossTLS13KeySchedule $schedule = new JossTLS13KeySchedule($shared, $hello->cipher)
+JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic($schedule->transcriptHash($transcript))
+JossTLS13RecordCipher $cipher = new JossTLS13RecordCipher($secrets->server, $hello->cipher)
 JossTLS13Plaintext $flight = $io->readHandshake($cipher)
 guard (count($flight->content) >= 4 && $flight->content[0] == 8) : {
     throw "Expected TLS EncryptedExtensions from the server"

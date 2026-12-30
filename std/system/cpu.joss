@@ -171,6 +171,7 @@ public class JossRequestMetrics {
     private int $decodeCPU = 0
     private int $encodeCPU = 0
 
+    private int $tlsHandshakes = 0
     private int $tlsHandshakeUs = 0
     private int $tlsRecordUs = 0
 
@@ -194,6 +195,9 @@ public class JossRequestMetrics {
     }
 
     public func recordTLS(bool $handshake, int $elapsedUs) : void {
+        ($handshake) ? {
+            $this->tlsHandshakes = $this->tlsHandshakes + 1
+        }
         guard ($elapsedUs > 0) : {
             return
         }
@@ -239,7 +243,7 @@ public class JossRequestMetrics {
         }
     }
 
-    public func recordNs(bool $http, int $startWallNs, int $startCpuNs): void {
+    public func recordNs(bool $http, int $startWallNs, int $startCpuNs) : void {
         int $endWallNs = __joss_clock_monotonic_ns()
         int $endCpuNs = __joss_clock_thread_cpu_ns()
         int $elapsed = ($startWallNs >= 0 && $endWallNs >= $startWallNs) ? intval(($endWallNs - $startWallNs) / 1000) : - 1
@@ -485,6 +489,6 @@ private func explain(int $wall, int $cpu, int $pauseNs, string $work, string $wa
 }
 
 public func report() : string {
-    return " [gc_attempts=" . strval($this->gcAttempts) . " sql_count=" . strval($this->sqlCount) . " sql_us=" . strval($this->sqlWall) . " sql_cpu_us=" . strval($this->sqlCPU) . " sql_max_us=" . strval($this->sqlMax) . " http_count=" . strval($this->httpCount) . " http_us=" . strval($this->httpWall) . " http_cpu_us=" . strval($this->httpCPU) . " http_max_us=" . strval($this->httpMax) . " json_decode_cpu_us=" . strval($this->decodeCPU) . " json_encode_cpu_us=" . strval($this->encodeCPU) . "]"
+    return " [gc_attempts=" . strval($this->gcAttempts) . " sql_count=" . strval($this->sqlCount) . " sql_us=" . strval($this->sqlWall) . " sql_cpu_us=" . strval($this->sqlCPU) . " sql_max_us=" . strval($this->sqlMax) . " http_count=" . strval($this->httpCount) . " http_us=" . strval($this->httpWall) . " http_cpu_us=" . strval($this->httpCPU) . " http_max_us=" . strval($this->httpMax) . " tls_handshakes=" . strval($this->tlsHandshakes) . " json_decode_cpu_us=" . strval($this->decodeCPU) . " json_encode_cpu_us=" . strval($this->encodeCPU) . "]"
 }
 }

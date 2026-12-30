@@ -111,6 +111,17 @@ public class JossPoly1305 {
     }
 
     public static func tag(array<int> $key, array<int> $message) : array<int> {
+        foreach ($message as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid Poly1305 message byte"
+            }
+        }
+        own<JossBuffer> $packed = new JossBuffer(count($message))
+        $packed->appendBytes($message)
+        return self::tagBytes($key, $packed->toString())
+    }
+
+    public static func tagBytes(array<int> $key, string $message): array<int> {
         guard (count($key) == 32) : {
             throw "Invalid Poly1305 key length"
         }
@@ -137,18 +148,12 @@ public class JossPoly1305 {
         array<int> $accumulator = [0, 0, 0, 0, 0]
         array<int> $block = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $offset = 0
-        int $length = count($message)
+        int $length = __joss_view_size($message)
+        slice<u8> $view = new JossByteView($message, 0, $length)
         while ($offset < $length) {
-            $index = 0
-            while ($index < 16 && $offset < $length) {
-                int $byte = $message[$offset]
-                guard ($byte >= 0 && $byte <= 255) : {
-                    throw "Invalid Poly1305 message byte"
-                }
-                $block[$index] = $byte
-                $index++
-                $offset++
-            }
+            $index = ($length - $offset < 16) ? $length - $offset : 16
+            $view->copyBlock($block, $offset, $index)
+            $offset += $index
             $block[$index] = 1
             $index++
             while ($index < 17) {

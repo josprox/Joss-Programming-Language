@@ -116,7 +116,66 @@ public class JossBuffer {
         __joss_mem_write_word($h + 8, $length + 1)
     }
 
-    public func appendString(string $value): void {
+    // Pack low octets into aligned words. Input elements occupy one word each.
+    public func appendBytes(array<int> $bytes): void {
+        int $size = count($bytes)
+        guard ($this->ensure($size)) : {
+            throw "JOSS-MEM-007: unable to append bytes"
+        }
+        int $length = $this->len()
+        int $base = __joss_mem_read_word($this->handle) + $length
+        int $i = 0
+        while ($i < $size && __joss_bit_and($base + $i, 7) != 0) {
+            $this->storeByte($length + $i, $bytes[$i])
+            $i++
+        }
+        while ($i + 8 <= $size) {
+            int $lo = __joss_bit_and($bytes[$i], 255) + (__joss_bit_and($bytes[$i + 1], 255) << 8) + (__joss_bit_and($bytes[$i + 2], 255) << 16) + (__joss_bit_and($bytes[$i + 3], 255) << 24)
+            int $hi = __joss_bit_and($bytes[$i + 4], 255) + (__joss_bit_and($bytes[$i + 5], 255) << 8) + (__joss_bit_and($bytes[$i + 6], 255) << 16) + (__joss_bit_and($bytes[$i + 7], 255) << 24)
+            __joss_mem_write_word($base + $i, __joss_bit_or($lo, $hi << 32))
+            $i = $i + 8
+        }
+        while ($i < $size) {
+            $this->storeByte($length + $i, $bytes[$i])
+            $i++
+        }
+        __joss_mem_write_word($this->handle + 8, $length + $size)
+    }
+
+    // Copy a bounded byte range without Unicode indexing or NUL truncation.
+    public static func byteSlice(string $source, int $offset, int $length): string {
+        int $size = __joss_view_size($source)
+        guard ($offset >= 0 && $length >= 0 && $offset <= $size && $length <= $size - $offset) : {
+            throw "JOSS-MEM-007: byte slice out of bounds"
+        }
+        return __joss_view_snapshot(__joss_view_base($source) + $offset, $length)
+    }
+
+    public static func lastNonZero(string $source): int {
+        int $offset = __joss_view_size($source) - 1
+        int $base = __joss_view_base($source)
+        while ($offset >= 0 && joss_raw_byte($base + $offset) == 0) {
+            $offset--
+        }
+        return $offset
+    }
+
+    public func appendBlock(array<int> $bytes, int $length): void {
+        guard ($length >= 0 && $length <= count($bytes)) : {
+            throw "JOSS-MEM-007: block length out of bounds"
+        }
+        ($length == count($bytes)) ? {
+            $this->appendBytes($bytes)
+            return
+        }
+        int $i = 0
+        while ($i < $length) {
+            $this->appendByte($bytes[$i])
+            $i++
+        }
+    }
+
+    public func appendString(string $value) : void {
         int $h = $this->handle
         guard ($h != 0) : {
             throw "JOSS-MEM-007: unable to append string"

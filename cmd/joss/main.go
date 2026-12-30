@@ -918,11 +918,17 @@ func executeScriptWithProfile(filename string, profOpts cliProfileOptions) {
 	}
 	enableGUI := strings.EqualFold(strings.TrimSpace(os.Getenv("JOSS_GUI")), "true")
 	var cachePath string
-	if nativeHotReloadEnabled() {
+	if !buildCacheDisabled() && (nativeHotReloadEnabled() || os.Getenv("JOSS_SERVER_MODE") == "1") {
 		path, viewHashes, err := prepareNativeJITCache(filename, report.Prepared, enableGUI)
 		if err == nil {
 			cachePath = path
 			if nativeJITCacheHit(path) {
+				if !nativeHotReloadEnabled() {
+					announceNativeJITCacheHit()
+					exitCode, execErr := executeLinkedNativeJIT(path)
+					finishLinkedNativeJIT(exitCode, execErr)
+					return
+				}
 				viewsRoot := filepath.Join("app", "views")
 				current, syncErr := viewtemplate.SyncProjectViewChunks(viewsRoot, filepath.Join(core.AssetCacheRoot, "views"))
 				if syncErr == nil && viewStructureMapsEqual(viewHashes, current) {

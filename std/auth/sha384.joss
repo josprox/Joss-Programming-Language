@@ -1,0 +1,188 @@
+// FIPS 180-4 sections 4.2.3, 5.3 and 6.4–6.5. Words are (high, low)
+// unsigned 32-bit halves. Even the sum of five halves fits a signed Joss int.
+public class __JossSha512Consts {
+    public static array<int> $k = [
+    1116352408, 3609767458, 1899447441, 602891725, 3049323471, 3964484399, 3921009573, 2173295548,
+    961987163, 4081628472, 1508970993, 3053834265, 2453635748, 2937671579, 2870763221, 3664609560,
+    3624381080, 2734883394, 310598401, 1164996542, 607225278, 1323610764, 1426881987, 3590304994,
+    1925078388, 4068182383, 2162078206, 991336113, 2614888103, 633803317, 3248222580, 3479774868,
+    3835390401, 2666613458, 4022224774, 944711139, 264347078, 2341262773, 604807628, 2007800933,
+    770255983, 1495990901, 1249150122, 1856431235, 1555081692, 3175218132, 1996064986, 2198950837,
+    2554220882, 3999719339, 2821834349, 766784016, 2952996808, 2566594879, 3210313671, 3203337956,
+    3336571891, 1034457026, 3584528711, 2466948901, 113926993, 3758326383, 338241895, 168717936,
+    666307205, 1188179964, 773529912, 1546045734, 1294757372, 1522805485, 1396182291, 2643833823,
+    1695183700, 2343527390, 1986661051, 1014477480, 2177026350, 1206759142, 2456956037, 344077627,
+    2730485921, 1290863460, 2820302411, 3158454273, 3259730800, 3505952657, 3345764771, 106217008,
+    3516065817, 3606008344, 3600352804, 1432725776, 4094571909, 1467031594, 275423344, 851169720,
+    430227734, 3100823752, 506948616, 1363258195, 659060556, 3750685593, 883997877, 3785050280,
+    958139571, 3318307427, 1322822218, 3812723403, 1537002063, 2003034995, 1747873779, 3602036899,
+    1955562222, 1575990012, 2024104815, 1125592928, 2227730452, 2716904306, 2361852424, 442776044,
+    2428436474, 593698344, 2756734187, 3733110249, 3204031479, 2999351573, 3329325298, 3815920427,
+    3391569614, 3928383900, 3515267271, 566280711, 3940187606, 3454069534, 4118630271, 4000239992,
+    116418474, 1914138554, 174292421, 2731055270, 289380356, 3203993006, 460393269, 320620315,
+    685471733, 587496836, 852142971, 1086792851, 1017036298, 365543100, 1126000580, 2618297676,
+    1288033470, 3409855158, 1501505948, 4234509866, 1607167915, 987167468, 1816402316, 1246189591
+    ]
+}
+
+// One output half of a 64-bit rotate right. For n > 32 swap the inputs
+// and subtract 32 from the rotation count.
+private func __joss_sha512_rot(int $x, int $other, int $n): int {
+    return __joss_bit_or($x >> $n, __joss_bit_and($other << (32 - $n), 4294967295))
+}
+
+private func __joss_sha512_compress(array<int> $state, array<int> $w): void {
+    array<int> $k = __JossSha512Consts::$k
+    int $i = 32
+    while ($i < 160) {
+        int $x = $w[$i - 30]
+        int $y = $w[$i - 29]
+        int $u = $w[$i - 4]
+        int $v = $w[$i - 3]
+        int $s0h = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($x, $y, 1), __joss_sha512_rot($x, $y, 8)), $x >> 7)
+        int $s0l = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($y, $x, 1), __joss_sha512_rot($y, $x, 8)), __joss_sha512_rot($y, $x, 7))
+        int $s1h = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($u, $v, 19), __joss_sha512_rot($v, $u, 29)), $u >> 6)
+        int $s1l = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($v, $u, 19), __joss_sha512_rot($u, $v, 29)), __joss_sha512_rot($v, $u, 6))
+        int $lo = $w[$i - 31] + $s0l + $w[$i - 13] + $s1l
+        $w[$i] = __joss_bit_and($w[$i - 32] + $s0h + $w[$i - 14] + $s1h + ($lo >> 32), 4294967295)
+        $w[$i + 1] = __joss_bit_and($lo, 4294967295)
+        $i = $i + 2
+    }
+
+    // Keep a circular window of eight words. Each round overwrites D and H.
+    array<int> $work = []
+    $i = 0
+    while ($i < 16) {
+        $work[] = $state[$i]
+        $i++
+    }
+    $i = 0
+    while ($i < 160) {
+        int $a = __joss_bit_and(160 - $i, 15)
+        int $b = __joss_bit_and($a + 2, 15)
+        int $c = __joss_bit_and($a + 4, 15)
+        int $d = __joss_bit_and($a + 6, 15)
+        int $e = __joss_bit_and($a + 8, 15)
+        int $f = __joss_bit_and($a + 10, 15)
+        int $g = __joss_bit_and($a + 12, 15)
+        int $h = __joss_bit_and($a + 14, 15)
+        int $carryD = 0
+        int $carryH = 0
+        int $j = 1
+        while ($j >= 0) {
+            int $ax = $work[$a + $j]
+            int $ay = $work[$a + 1 - $j]
+            int $ex = $work[$e + $j]
+            int $ey = $work[$e + 1 - $j]
+            int $sigma1 = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($ex, $ey, 14), __joss_sha512_rot($ex, $ey, 18)), __joss_sha512_rot($ey, $ex, 9))
+            int $ch = __joss_bit_xor($work[$g + $j], __joss_bit_and($ex, __joss_bit_xor($work[$f + $j], $work[$g + $j])))
+            int $t1 = $work[$h + $j] + $sigma1 + $ch + $k[$i + $j] + $w[$i + $j]
+            int $sigma0 = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($ax, $ay, 28), __joss_sha512_rot($ay, $ax, 2)), __joss_sha512_rot($ay, $ax, 7))
+            int $maj = __joss_bit_xor(__joss_bit_and($ax, $work[$b + $j]), __joss_bit_and($work[$c + $j], __joss_bit_xor($ax, $work[$b + $j])))
+            int $nextD = $work[$d + $j] + $t1 + $carryD
+            int $nextH = $t1 + $sigma0 + $maj + $carryH
+            $work[$d + $j] = __joss_bit_and($nextD, 4294967295)
+            $work[$h + $j] = __joss_bit_and($nextH, 4294967295)
+            $carryD = $nextD >> 32
+            $carryH = $nextH >> 32
+            $j = $j - 1
+        }
+        $i = $i + 2
+    }
+    $i = 0
+    while ($i < 16) {
+        int $sum = $state[$i + 1] + $work[$i + 1]
+        $state[$i] = __joss_bit_and($state[$i] + $work[$i] + ($sum >> 32), 4294967295)
+        $state[$i + 1] = __joss_bit_and($sum, 4294967295)
+        $i = $i + 2
+    }
+}
+
+private func __joss_sha512_digest(array<int> $msg, array<int> $state, int $words): array<int> {
+    int $size = count($msg)
+    int $total = $size + 17
+    while ($total % 128 != 0) {
+        $total++
+    }
+    array<int> $w = []
+    while (count($w) < 160) {
+        $w[] = 0
+    }
+    int $pos = 0
+    while ($pos < $total) {
+        int $i = 0
+        while ($i < 32) {
+            int $word = 0
+            int $j = 0
+            while ($j < 4) {
+                int $byte = 0
+                ($pos < $size) ? {
+                    $byte = __joss_bit_and($msg[$pos], 255)
+                }
+                : ($pos == $size) ? {
+                    $byte = 128
+                }
+                : ($pos >= $total - 8) ? {
+                    $byte = __joss_bit_and(($size << 3) >> (($total - 1 - $pos) * 8), 255)
+                }
+                $word = ($word << 8) + $byte
+                $pos++
+                $j++
+            }
+            $w[$i] = $word
+            $i++
+        }
+        __joss_sha512_compress($state, $w)
+    }
+    array<int> $out = []
+    int $index = 0
+    while ($index < $words) {
+        int $value = $state[$index]
+        $out[] = $value >> 24
+        $out[] = __joss_bit_and($value >> 16, 255)
+        $out[] = __joss_bit_and($value >> 8, 255)
+        $out[] = __joss_bit_and($value, 255)
+        $index++
+    }
+    return $out
+}
+
+public func __joss_sha384_bytes(array<int> $msg) : array<int> {
+    array<int> $state = [
+    3418070365, 3238371032, 1654270250, 914150663, 2438529370, 812702999, 355462360, 4144912697,
+    1731405415, 4290775857, 2394180231, 1750603025, 3675008525, 1694076839, 1203062813, 3204075428
+    ]
+    return __joss_sha512_digest($msg, $state, 12)
+}
+
+public func __joss_sha512_bytes(array<int> $msg): array<int> {
+    array<int> $state = [
+    1779033703, 4089235720, 3144134277, 2227873595, 1013904242, 4271175723, 2773480762, 1595750129,
+    1359893119, 2917565137, 2600822924, 725511199, 528734635, 4215389547, 1541459225, 327033209
+    ]
+    return __joss_sha512_digest($msg, $state, 16)
+}
+
+public func __joss_hmac_sha384_bytes(array<int> $key, array<int> $msg): array<int> {
+    array<int> $k = $key
+    (count($k) > 128) ? {
+        $k = __joss_sha384_bytes($key)
+    }
+    array<int> $inner = []
+    array<int> $outer = []
+    int $i = 0
+    while ($i < 128) {
+        int $byte = ($i < count($k)) ? $k[$i] : 0
+        $inner[] = __joss_bit_xor($byte, 54)
+        $outer[] = __joss_bit_xor($byte, 92)
+        $i++
+    }
+    foreach ($msg as $item) {
+        $inner[] = $item
+    }
+    array<int> $digest = __joss_sha384_bytes($inner)
+    foreach ($digest as $value) {
+        $outer[] = $value
+    }
+    return __joss_sha384_bytes($outer)
+}

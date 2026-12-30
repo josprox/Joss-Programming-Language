@@ -89,8 +89,8 @@ while ($iter < 8) {
     foreach ($server->data as $byte) {
         $transcript[] = $byte
     }
-    JossTLS13KeySchedule $schedule = new JossTLS13KeySchedule($shared)
-    JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic(__joss_sha256_bytes($transcript))
+    JossTLS13KeySchedule $schedule = new JossTLS13KeySchedule($shared, $hello->cipher)
+    JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic($schedule->transcriptHash($transcript))
     JossTLS13RecordCipher $cipher = new JossTLS13RecordCipher($secrets->server, $hello->cipher)
     JossTLS13Plaintext $flight = $io->readHandshake($cipher)
     guard (count($flight->content) >= 4 && $flight->content[0] == 8) : {

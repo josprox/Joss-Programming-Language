@@ -4,14 +4,16 @@ package std
 // Module paths from user projects and plugins never enter this switch.
 func needsRawMemory(module string) bool {
 	switch module {
+	case "auth/crypto_hw.joss", "auth/p256.joss", "sys/crypto_cpu.linux.joss", "sys/crypto_cpu.windows.joss", "sys/crypto_cpu.darwin.joss":
+		return true
 	case "sys/gc_probe.linux.joss", "sys/gc_probe.windows.joss", "sys/gc_probe.darwin.joss":
 		return true
 	case "sys/readiness.linux-amd64.joss", "sys/readiness.linux-arm64.joss", "sys/readiness.darwin-amd64.joss", "sys/readiness.darwin-arm64.joss", "sys/readiness.windows.joss",
 		"sys/cpu.linux-amd64.joss", "sys/cpu.linux-arm64.joss", "sys/cpu.darwin-amd64.joss", "sys/cpu.darwin-arm64.joss", "sys/cpu.darwin.joss", "sys/cpu.posix.joss", "sys/cpu.windows.joss",
-		"net/socket_events.posix.joss", "net/socket_events.windows.joss", "net/socket_connect.joss", "net/socket_accept.joss", "net/socket_transfer.joss", "sys/socket_io.darwin.joss", "sys/socket_io.linux-amd64.joss", "sys/socket_io.linux-arm64.joss", "net/socket_poll.joss", "net/socket_object.joss", "mem/future_io.joss", "net/dial.joss", "net/listener.joss", "math/integer_value.joss", "date/posix_clock.joss", "date/timer.joss", "date/worker_delay.joss", "date/task_timer.joss", "date/timer_queue.joss", "date/windows_clock.joss", "auth/tls12_connection.joss", "auth/tls13_connection.joss", "auth/x509_store.joss", "compiler/autodp.joss",
+		"net/socket_events.posix.joss", "net/socket_events.windows.joss", "net/socket_connect.joss", "net/socket_accept.joss", "net/socket_transfer.joss", "sys/socket_io.darwin.joss", "sys/socket_io.linux-amd64.joss", "sys/socket_io.linux-arm64.joss", "net/socket_poll.joss", "net/socket_object.joss", "mem/future_io.joss", "net/dial.joss", "net/listener.joss", "math/integer_value.joss", "date/posix_clock.joss", "date/timer.joss", "date/worker_delay.joss", "date/task_timer.joss", "date/timer_queue.joss", "date/windows_clock.joss", "auth/tls_pure_http.joss", "auth/tls_resume.joss", "auth/tls12_connection.joss", "auth/tls13_connection.joss", "auth/x509_store.joss", "compiler/autodp.joss",
 		"database/mysql_native.joss", "database/postgres_native.joss", "database/sqlserver_native.joss",
 		"sys/win32.joss",
-		"system/cron_scheduler.joss", "system/environment.joss", "auth/crypto_host.joss", "database/sqlite_pure_engine.joss",
+		"system/cron_scheduler.joss", "system/environment.joss", "auth/crypto_host.joss", "auth/rsa_private_pure.joss", "database/sqlite_pure_engine.joss",
 		"http/runtime_helpers.joss", "http/server.joss", "websocket/runtime.joss", "net/socket_native.joss", "net/socket_buffer.joss", "net/socket_tls_pure.joss",
 		"mem/pages.joss", "mem/managed_heap.joss", "mem/managed_leaf.joss", "mem/managed_object.joss", "mem/managed_string.joss", "mem/word_format.joss", "mem/value_words.joss", "mem/byte_view.joss", "mem/views.joss", "mem/arena.joss", "mem/array.joss", "mem/managed_closure.joss", "mem/managed_array.joss", "mem/managed_map.joss", "mem/box.joss", "mem/buffer.joss", "mem/collections.joss",
 		"mem/diagnostics.joss", "mem/gc.joss", "mem/map.joss", "mem/nominal.joss", "mem/raw.joss", "mem/request_arena.joss", "mem/scheduler_queue.joss", "mem/scheduler_submit.joss", "mem/future_start.joss", "mem/future_cancel.joss", "mem/future_control.joss", "mem/future_wait.joss",

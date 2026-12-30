@@ -1,32 +1,104 @@
-// Multi-certificate PEM trust store for X.509 RSA/ECDSA P-256 anchors.
+// TLS verification facts are immutable. The exclusive deadline prevents an
+// idle socket or a renewed ticket from extending the original trust window.
+public record JossTLSIdentity(string $origin, int $verifiedAt, int $expiresAt, int $verifiedNS)
+
+public record JossX509Peer(JossX509RSA $leaf, JossTLSIdentity $identity)
+
+// Each slot belongs to the store. Never publish a reference allocated in
+// the handshake arena, even when a caller has its own nested owned scope.
+private class JossX509Verification {
+    public array<int> $fingerprint
+    public int $verifiedAt = 0
+    public int $verifiedNS = 0
+    public int $expiresAt = 0
+
+    public func Init(): void {
+        $this->fingerprint = []
+        while (count($this->fingerprint) < 32) {
+            $this->fingerprint[] = 0
+        }
+    }
+}
+
+// Multi-certificate PEM trust store for X.509 RSA and ECDSA anchors.
 public class JossX509Store {
     private static int $cacheLock = 0
-    private static int $tls12CacheLock = 0
+    private static int $poolLock = 0
+    private static int $registryLock = 0
     private static array<string> $tls12PreferredHosts = []
+    private static int $tls12Next = 0
     private static string $cachedKey = ""
     private static JossX509Store|null $cachedStore = null
+    private int $embeddedCount = 0
     private array<JossX509RSA> $anchors
+    private string $policy
+    private int $verificationLock
+    private array<JossX509Verification> $verified
+    private int $next = 0
 
     public func Init(): void {
         $this->anchors = []
-    }
-
-    private static func cacheMutex(): int {
-        (JossX509Store::$cacheLock == 0) ? {
-            JossX509Store::$cacheLock = fn_Mutex_new()
+        $this->verified = []
+        while (count($this->verified) < 32) {
+            $this->verified[] = new JossX509Verification()
         }
-        return JossX509Store::$cacheLock
-    }
-
-    private static func tls12CacheMutex() : int {
-        (JossX509Store::$tls12CacheLock == 0) ? {
-            JossX509Store::$tls12CacheLock = fn_Mutex_new()
+        $this->policy = __joss_csprng_hex()
+        $this->verificationLock = fn_Mutex_new()
+        guard ($this->verificationLock != 0) : {
+            throw "X.509 mutex allocation failed"
         }
-        return JossX509Store::$tls12CacheLock
     }
 
-    public static func isTLS12Preferred(string $key) : bool {
-        int $lock = self::tls12CacheMutex()
+    // Serialize publication, never allocation or waiting, with the scheduler
+    // lock. A losing first caller drops its ordinary GC-owned candidate.
+    private static func publishMutex(int $slot, int $candidate): int {
+        int $result = 0
+        joss_sched_event_lock()
+        ($slot == 0) ? {
+            (JossX509Store::$cacheLock == 0) ? {
+                JossX509Store::$cacheLock = $candidate
+            }
+            $result = JossX509Store::$cacheLock
+        }
+        : ($slot == 1) ? {
+            (JossX509Store::$poolLock == 0) ? {
+                JossX509Store::$poolLock = $candidate
+            }
+            $result = JossX509Store::$poolLock
+        } : {
+            (JossX509Store::$registryLock == 0) ? {
+                JossX509Store::$registryLock = $candidate
+            }
+            $result = JossX509Store::$registryLock
+        }
+        joss_sched_event_unlock()
+        return $result
+    }
+
+    private static func cacheMutex(int $slot = 0) : int {
+        int $existing = self::publishMutex($slot, 0)
+        ($existing != 0) ? {
+            return $existing
+        }
+        bool $previous = joss_req_arena_pause()
+        defer joss_req_arena_resume($previous)
+        int $candidate = fn_Mutex_new()
+        guard ($candidate != 0) : {
+            throw "TLS mutex allocation failed"
+        }
+        return self::publishMutex($slot, $candidate)
+    }
+
+    public static func poolMutex() : int {
+        return self::cacheMutex(1)
+    }
+
+    public static func registryMutex() : int {
+        return self::cacheMutex(2)
+    }
+
+    public static func isTLS12Preferred(string $key): bool {
+        int $lock = self::cacheMutex()
         fn_Mutex_lock($lock)
         defer {
             fn_Mutex_unlock($lock)
@@ -43,7 +115,7 @@ public class JossX509Store {
     }
 
     public static func markTLS12Preferred(string $key) : void {
-        int $lock = self::tls12CacheMutex()
+        int $lock = self::cacheMutex()
         fn_Mutex_lock($lock)
         defer {
             fn_Mutex_unlock($lock)
@@ -60,7 +132,13 @@ public class JossX509Store {
             }
             $i = $i + 1
         }
-        JossX509Store::$tls12PreferredHosts[] = substr($key, 0, strlen($key))
+        string $copy = substr($key, 0, strlen($key))
+        ($n < 32) ? {
+            JossX509Store::$tls12PreferredHosts[] = $copy
+        } : {
+            JossX509Store::$tls12PreferredHosts[JossX509Store::$tls12Next] = $copy
+            JossX509Store::$tls12Next = (JossX509Store::$tls12Next + 1) % 32
+        }
     }
 
     public static func defaultStore() : JossX509Store {
@@ -130,6 +208,13 @@ public class JossX509Store {
         return false
     }
 
+    private func addAnchor(JossX509RSA $anchor) : void {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $this->anchors[] = $anchor
+    }
+
     public func addPEMBundle(string $pem) : int {
         string $open = "-----BEGIN CERTIFICATE-----"
         string $close = "-----END CERTIFICATE-----"
@@ -155,7 +240,7 @@ public class JossX509Store {
             $remaining = substr($remaining, $nextStart, strlen($remaining) - $nextStart)
             try {
                 JossX509RSA $anchor = JossX509Anchor::decode(self::bytesFromString($block))
-                $this->anchors[] = $anchor
+                $this->addAnchor($anchor)
                 $loaded++
             }  catch ($err) {
                 // Ignore certificates whose algorithm or constraints are not supported by JossX509RSA.
@@ -204,54 +289,262 @@ public class JossX509Store {
                 }
             }
         }
-        int $total = 0
-        foreach (__joss_embedded_ca_bundle_pems() as $pemBlock) {
-            $total += $this->addPEMBundle($pemBlock)
-        }
+        int $total = count(__joss_embedded_ca_bundle_pems())
+        $this->registerEmbedded($total)
         return $total
     }
 
+    // Only the canonical embedded bundle is indexed. External PEM files are
+    // parsed eagerly and retain their existing validation and count semantics.
+    private func registerEmbedded(int $size) : void {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $this->embeddedCount = $this->embeddedCount + $size
+    }
+
     public func count() : int {
-        return count($this->anchors)
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        return count($this->anchors) + $this->embeddedCount
+    }
+
+    private static func derKey(array<int> $der) : string {
+        own<JossBuffer> $buffer = new JossBuffer(count($der))
+        $buffer->appendBytes($der)
+        return base64_encode($buffer->toString())
+    }
+
+    // A name selects candidates, never establishes trust. Keep every duplicate
+    // and recheck both the DER name and the cryptographic chain on each match.
+    public static func matchingSubjects(array<string> $subjects, array<JossX509RSA> $chain) : array<int> {
+        array<int> $selected = []
+        int $n = count($chain)
+        ($n == 0) ? {
+            return $selected
+        }
+        JossX509RSA $last = $chain[$n - 1]
+        string $issuer = self::derKey($last->issuerBytes())
+        string $subject = self::derKey($last->subjectBytes())
+        string $previous = ($n > 1) ? self::derKey($chain[$n - 2]->issuerBytes()) : ""
+        int $i = 0
+        foreach ($subjects as $key) {
+            ($key == $issuer || $key == $subject || $key == $previous) ? {
+                $selected[] = $i
+            }
+            $i++
+        }
+        return $selected
+    }
+
+    private func explicitAnchors() : array<JossX509RSA> {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        array<JossX509RSA> $snapshot = []
+        foreach ($this->anchors as $anchor) {
+            $snapshot[] = $anchor
+        }
+        return $snapshot
+    }
+
+    private func hasEmbedded() : bool {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        return $this->embeddedCount > 0
+    }
+
+    private static func decodeCandidate(array<JossX509RSA> $out, string $pem) : void {
+        try {
+            $out[] = JossX509Anchor::decode(self::bytesFromString($pem))
+        }  catch ($err) {
+            // Same unsupported-root behavior as addPEMBundle.
+        }
+    }
+
+    private func anchorSnapshot(array<JossX509RSA> $chain, bool $exhaustive) : array<JossX509RSA> {
+        array<JossX509RSA> $snapshot = $this->explicitAnchors()
+        (!$this->hasEmbedded()) ? {
+            return $snapshot
+        }
+        array<string> $pems = __joss_embedded_ca_bundle_pems()
+        array<string> $subjects = __joss_embedded_ca_subjects()
+        (!$exhaustive && count($subjects) == count($pems)) ? {
+            array<int> $positions = self::matchingSubjects($subjects, $chain)
+            foreach ($positions as $position) {
+                self::decodeCandidate($snapshot, $pems[$position])
+            }
+            return $snapshot
+        }
+        foreach ($pems as $pem) {
+            self::decodeCandidate($snapshot, $pem)
+        }
+        return $snapshot
+    }
+
+    // The policy nonce distinguishes stores with the same number of roots.
+    // Anchors are append-only, so their count is also a generation number.
+    public func tlsOrigin(string $host, int $port) : string {
+        guard ($port > 0 && $port <= 65535) : {
+            throw "Invalid TLS origin port"
+        }
+        string $name = JossX509Identity::serverName($host)
+        ($name == "") ? {
+            $name = strtolower($host)
+        }
+        int $generation = $this->count()
+        return $this->policy . "/" . strval($generation) . "/" . $name . ":" . strval($port)
+    }
+
+    public static func usable(JossTLSIdentity? $identity, string $origin, int $now) : bool {
+        ($identity != null) ? {
+            return self::validIdentity($identity, $origin, $now)
+        }
+        return false
+    }
+
+    private static func validIdentity(JossTLSIdentity $identity, string $origin, int $now) : bool {
+        guard ($identity->origin == $origin && $now >= $identity->verifiedAt && $now < $identity->expiresAt) : {
+            return false
+        }
+        // A backward wall-clock adjustment must never prolong trust.
+        int $clock = __joss_clock_monotonic_ns()
+        int $wall = time()
+        guard ($wall >= $identity->verifiedAt && $wall < $identity->expiresAt) : {
+            return false
+        }
+        guard ($identity->verifiedNS >= 0 && $clock >= $identity->verifiedNS) : {
+            return false
+        }
+        return $clock - $identity->verifiedNS < ($identity->expiresAt - $identity->verifiedAt) * 1000000000
+    }
+
+    private func lookup(string $origin, array<int> $fingerprint, int $now) : JossTLSIdentity? {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        foreach ($this->verified as $entry) {
+            ($now >= $entry->verifiedAt && $now < $entry->expiresAt && JossX509RSA::sameBytes($entry->fingerprint, $fingerprint)) ? {
+                return new JossTLSIdentity($origin, $entry->verifiedAt, $entry->expiresAt, $entry->verifiedNS)
+            }
+        }
+        return null
+    }
+
+    private func remember(JossTLSIdentity $identity, array<int> $fingerprint) : void {
+        int $lock = $this->verificationLock
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossX509Verification $entry = $this->verified[$this->next]
+        $entry->expiresAt = 0
+        int $i = 0
+        while ($i < 32) {
+            $entry->fingerprint[$i] = $fingerprint[$i]
+            $i++
+        }
+        $entry->verifiedAt = $identity->verifiedAt
+        $entry->verifiedNS = $identity->verifiedNS
+        $entry->expiresAt = $identity->expiresAt
+        $this->next = ($this->next + 1) % count($this->verified)
+    }
+
+    // Only TLS wire input participates in caching. Parse a private copy,
+    // never a caller-supplied mutable leaf, chain or verification timestamp.
+    public func verifyTLS(JossBytes $certificate, string $host, int $port, int $version): JossX509Peer {
+        string $origin = $this->tlsOrigin($host, $port)
+        int $length = $certificate->len()
+        guard (($version == 12 || $version == 13) && $length >= 7 && $length == count($certificate->data) && $length <= 16777219) : {
+            throw "Invalid TLS certificate envelope"
+        }
+        JossBytes $message = $certificate->slice(0, $length)
+        guard ($message->readU8(0) == 11 && JossTLS13Handshake::readU24($message, 1) == $length - 4) : {
+            throw "Invalid TLS Certificate type or length"
+        }
+        array<JossX509RSA> $chain = ($version == 13) ? JossTLS13Handshake::certificates($message) : JossTLS12Handshake::certificates($message)
+        guard (count($chain) > 0) : {
+            throw "X.509 server certificate chain is empty"
+        }
+        // Fixed 32-byte digest, one protocol byte and the unambiguous origin.
+        array<int> $binding = __joss_sha256_bytes($message->data)
+        $binding[] = $version
+        foreach (__joss_view_bytes($origin) as $byte) {
+            $binding[] = $byte
+        }
+        array<int> $fingerprint = __joss_sha256_bytes($binding)
+        int $now = time()
+        int $started = __joss_clock_monotonic_ns()
+        JossTLSIdentity? $hit = $this->lookup($origin, $fingerprint, $now)
+        ($hit != null) ? {
+            (self::usable($hit, $origin, $now)) ? {
+                return new JossX509Peer($chain[0], $hit)
+            }
+        }
+        JossX509RSA $anchor = $this->verifiedAnchor($chain, $host, $now)
+        int $expiry = $now + 300
+        ($anchor->validThrough() < $expiry) ? {
+            $expiry = $anchor->validThrough() + 1
+        }
+        foreach ($chain as $cert) {
+            ($cert->validThrough() < $expiry) ? {
+                $expiry = $cert->validThrough() + 1
+            }
+        }
+        // verifiedAt is at least the latest notBefore, so it also rejects
+        // clock rollback. A hit never refreshes either end of the window.
+        JossTLSIdentity $identity = new JossTLSIdentity($origin, $now, $expiry, $started)
+        guard (self::usable($identity, $this->tlsOrigin($host, $port), time())) : {
+            throw "X.509 validity or trust policy changed during verification"
+        }
+        $this->remember($identity, $fingerprint)
+        return new JossX509Peer($chain[0], $identity)
     }
 
     public func findMatching(string $host, JossX509RSA $leaf) : bool {
-        int $now = time()
-        array<JossX509RSA> $chain = [$leaf]
+        try {
+            $this->verifiedAnchor([$leaf], $host, time())
+            return true
+        }  catch ($err) {
+            return false
+        }
+    }
+
+    public func verifyServerChain(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
+        $this->verifiedAnchor($chain, $host, $now)
+        return $chain[0]
+    }
+
+    private func verifiedAnchor(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
+        // The index is only an optimization. A miss or failed validation
+        // falls back to checking the complete authoritative PEM bundle.
+        ($this->hasEmbedded()) ? {
+            try {
+                return self::checkAnchors($this->anchorSnapshot($chain, false), $chain, $host, $now)
+            }  catch ($miss) {
+            }
+        }
+        return self::checkAnchors($this->anchorSnapshot($chain, true), $chain, $host, $now)
+    }
+
+    private static func checkAnchors(array<JossX509RSA> $anchors, array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
+        guard (count($chain) > 0) : {
+            throw "X.509 server certificate chain is empty"
+        }
+        guard (count($anchors) > 0) : {
+            throw "No X.509 anchors loaded in trust store"
+        }
+        string $lastErr = ""
         int $i = 0
-        while ($i < count($this->anchors)) {
-            JossX509RSA $anchor = $this->anchors[$i]
+        while ($i < count($anchors)) {
+            JossX509RSA $anchor = $anchors[$i]
             $i++
             (!self::candidateMatchesAnchor($chain, $anchor)) ? {
                 continue
             }
             try {
                 JossX509RSA::verifyServerChain($chain, $anchor, $host, $now)
-                return true
-            }  catch ($err) {
-                // Continue checking remaining anchors in the store.
-            }
-        }
-        return false
-    }
-
-    public func verifyServerChain(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
-        guard (count($chain) > 0) : {
-            throw "X.509 server certificate chain is empty"
-        }
-        guard (count($this->anchors) > 0) : {
-            throw "No X.509 anchors loaded in trust store"
-        }
-        string $lastErr = ""
-        int $i = 0
-        while ($i < count($this->anchors)) {
-            JossX509RSA $anchor = $this->anchors[$i]
-            $i++
-            (!self::candidateMatchesAnchor($chain, $anchor)) ? {
-                continue
-            }
-            try {
-                return JossX509RSA::verifyServerChain($chain, $anchor, $host, $now)
+                return $anchor
             }  catch ($err) {
                 $lastErr = strval($err)
             }

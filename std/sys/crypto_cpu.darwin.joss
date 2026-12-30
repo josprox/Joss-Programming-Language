@@ -1,0 +1,8 @@
+public func joss_crypto_arm_features(): int {
+    guard (joss_abi_arm64()) : {
+        return 0
+    }
+    int $aes = (__joss_darwin_cpu_value("hw.optional.arm.FEAT_AES") == 1) ? 1 : 0
+    int $pmull = (__joss_darwin_cpu_value("hw.optional.arm.FEAT_PMULL") == 1) ? 2 : 0
+    return $aes + $pmull
+}

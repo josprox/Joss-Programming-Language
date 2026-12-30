@@ -20,17 +20,32 @@ public class JossAES128GCM {
 
 public class JossAESGCM {
     private JossAESBlock $aes
+    private JossCryptoHardware $hardware
+    private int $hLow = 0
+    private int $hHigh = 0
     private array<int> $hashKey
-    private array<int> $ghashA
-    private array<int> $ghashB
-    private array<int> $ghashC
-    private array<int> $ghashD
+    private array<int> $ghashHigh
+    private array<int> $ghashLow
     private array<int> $ghashR
 
-    public func Init(array<int> $key): void {
-        $this->aes = new JossAESBlock($key)
+    public func Init(array<int> $key, bool $forcePortable = false): void {
+        $this->hardware = new JossCryptoHardware($forcePortable)
+        $this->aes = new JossAESBlock($key, $forcePortable)
         $this->hashKey = $this->aes->encrypt(self::zeroBlock())
-        $this->buildGhashTables()
+        ($this->hardware->hasCLMUL()) ? {
+            $this->hLow = JossCryptoHardware::reflectBytes(JossAESBlock::pack($this->hashKey, 0))
+            $this->hHigh = JossCryptoHardware::reflectBytes(JossAESBlock::pack($this->hashKey, 8))
+        } : {
+            $this->buildGhashTables()
+        }
+    }
+
+    public func acceleratedAES(): bool {
+        return $this->aes->accelerated()
+    }
+
+    public func acceleratedGHASH(): bool {
+        return $this->hardware->hasCLMUL()
     }
 
     private func buildGhashTables(): void {
@@ -87,10 +102,16 @@ public class JossAESGCM {
             $tr[] = $x
             $r++
         }
-        $this->ghashA = $ta
-        $this->ghashB = $tb
-        $this->ghashC = $tc
-        $this->ghashD = $td
+        // A table entry is one 128-bit field element in two native words.
+        $i = 0
+        while ($i < 16) {
+            $ta[$i] = __joss_bit_or($ta[$i] << 32, $tb[$i])
+            $tc[$i] = __joss_bit_or($tc[$i] << 32, $td[$i])
+            $tr[$i] = $tr[$i] << 32
+            $i++
+        }
+        $this->ghashHigh = $ta
+        $this->ghashLow = $tc
         $this->ghashR = $tr
     }
 
@@ -104,58 +125,63 @@ public class JossAESGCM {
 
     // GHASH 4-bit Shoup table multiplication over GF(2^128). Processes 32
     // nibbles from byte 15 down to byte 0 with zero per-block allocations.
-    private func multiply(array<int> $block): array<int> {
-        array<int> $ta = $this->ghashA
-        array<int> $tb = $this->ghashB
-        array<int> $tc = $this->ghashC
-        array<int> $td = $this->ghashD
+    private func multiply(array<int> $block, array<int> $scratch): array<int> {
+        ($this->hardware->hasCLMUL()) ? {
+            int $a = JossCryptoHardware::reflectBytes(JossAESBlock::pack($block, 0))
+            int $b = JossCryptoHardware::reflectBytes(JossAESBlock::pack($block, 8))
+            $this->hardware->multiply($a, $b, $this->hLow, $this->hHigh, $scratch)
+            self::storeState($block, $scratch)
+            return $block
+        }
+        array<int> $high = $this->ghashHigh
+        array<int> $low = $this->ghashLow
         array<int> $tr = $this->ghashR
-        int $p = 0
-        int $q = 0
-        int $r = 0
-        int $s = 0
+        int $h = 0
+        int $l = 0
         int $idx = 15
+        // The mask implements a logical shift even for negative int words.
         while ($idx >= 0) {
             int $byte = $block[$idx]
             int $lo = __joss_bit_and($byte, 15)
-            $p = __joss_bit_xor($p, $ta[$lo])
-            $q = __joss_bit_xor($q, $tb[$lo])
-            $r = __joss_bit_xor($r, $tc[$lo])
-            $s = __joss_bit_xor($s, $td[$lo])
-            int $rem = __joss_bit_and($s, 15)
-            $s = ($s >> 4) + (__joss_bit_and($r, 15) << 28)
-            $r = ($r >> 4) + (__joss_bit_and($q, 15) << 28)
-            $q = ($q >> 4) + (__joss_bit_and($p, 15) << 28)
-            $p = __joss_bit_xor($p >> 4, $tr[$rem])
-
-            int $hi = __joss_bit_and($byte >> 4, 15)
-            $p = __joss_bit_xor($p, $ta[$hi])
-            $q = __joss_bit_xor($q, $tb[$hi])
-            $r = __joss_bit_xor($r, $tc[$hi])
-            $s = __joss_bit_xor($s, $td[$hi])
+            $h = __joss_bit_xor($h, $high[$lo])
+            $l = __joss_bit_xor($l, $low[$lo])
+            int $rem = __joss_bit_and($l, 15)
+            $l = __joss_bit_or(__joss_bit_and($l >> 4, 1152921504606846975), $h << 60)
+            $h = __joss_bit_xor(__joss_bit_and($h >> 4, 1152921504606846975), $tr[$rem])
+            int $hi = $byte >> 4
+            $h = __joss_bit_xor($h, $high[$hi])
+            $l = __joss_bit_xor($l, $low[$hi])
             ($idx > 0) ? {
-                int $rem2 = __joss_bit_and($s, 15)
-                $s = ($s >> 4) + (__joss_bit_and($r, 15) << 28)
-                $r = ($r >> 4) + (__joss_bit_and($q, 15) << 28)
-                $q = ($q >> 4) + (__joss_bit_and($p, 15) << 28)
-                $p = __joss_bit_xor($p >> 4, $tr[$rem2])
+                int $rem2 = __joss_bit_and($l, 15)
+                $l = __joss_bit_or(__joss_bit_and($l >> 4, 1152921504606846975), $h << 60)
+                $h = __joss_bit_xor(__joss_bit_and($h >> 4, 1152921504606846975), $tr[$rem2])
             }
             $idx--
         }
         int $i = 0
-        while ($i < 4) {
-            int $shift = 24 - $i * 8
-            $block[$i] = __joss_bit_and($p >> $shift, 255)
-            $block[$i + 4] = __joss_bit_and($q >> $shift, 255)
-            $block[$i + 8] = __joss_bit_and($r >> $shift, 255)
-            $block[$i + 12] = __joss_bit_and($s >> $shift, 255)
+        while ($i < 8) {
+            int $shift = 56 - $i * 8
+            $block[$i] = __joss_bit_and($h >> $shift, 255)
+            $block[$i + 8] = __joss_bit_and($l >> $shift, 255)
             $i++
         }
         return $block
     }
 
+    private static func storeState(array<int> $block, array<int> $scratch) : void {
+        int $lo = JossCryptoHardware::reflectBytes($scratch[0])
+        int $hi = JossCryptoHardware::reflectBytes($scratch[1])
+        int $i = 0
+        while ($i < 8) {
+            $block[$i] = __joss_bit_and($lo >> ($i * 8), 255)
+            $block[$i + 8] = __joss_bit_and($hi >> ($i * 8), 255)
+            $i++
+        }
+    }
+
     private func hash(array<int> $previous, array<int> $bytes) : array<int> {
         int $offset = 0
+        array<int> $scratch = [0, 0]
         while ($offset < count($bytes)) {
             int $i = 0
             while ($i < 16 && $offset < count($bytes)) {
@@ -163,7 +189,7 @@ public class JossAESGCM {
                 $offset++
                 $i++
             }
-            $previous = $this->multiply($previous)
+            $previous = $this->multiply($previous, $scratch)
         }
         return $previous
     }
@@ -190,40 +216,28 @@ public class JossAESGCM {
         guard (count($input) <= 68719476704) : {
             throw "AES-GCM block counter exhausted"
         }
-        array<int> $counter = self::counter($nonce)
-        array<int> $stream = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        array<int> $output = []
-        int $offset = 0
-        while ($offset < count($input)) {
-            int $i = 15
-            while ($counter[$i] == 255) {
-                $counter[$i] = 0
-                $i--
-            }
-            $counter[$i] = $counter[$i] + 1
-            $this->aes->encryptInto($counter, $stream)
-            $i = 0
-            while ($i < 16 && $offset < count($input)) {
-                int $byte = $input[$offset]
-                guard ($byte >= 0 && $byte <= 255) : {
-                    throw "Invalid AES-GCM input byte"
-                }
-                $output[] = __joss_bit_xor($byte, $stream[$i])
-                $offset++
-                $i++
+        foreach ($input as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid AES-GCM input byte"
             }
         }
-        return $output
+        own<JossBuffer> $wire = new JossBuffer(count($input))
+        $wire->appendBytes($input)
+        return __joss_view_bytes($this->cryptBytes($nonce, $wire->toString(), 0, count($input)))
     }
 
-    private func cryptInPlace(array<int> $nonce, array<int> $buffer): array<int> {
-        guard (count($buffer) <= 68719476704) : {
+    private func cryptBytes(array<int> $nonce, string $buffer, int $start, int $length): string {
+        guard ($length <= 68719476704) : {
             throw "AES-GCM block counter exhausted"
         }
         array<int> $counter = self::counter($nonce)
+        ($this->aes->accelerated() && $length > 0) ? {
+            return $this->aes->cryptCounters($counter, $buffer, $start, $length)
+        }
         array<int> $stream = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $offset = 0
-        int $length = count($buffer)
+        slice<u8> $view = new JossByteView($buffer, $start, $length)
+        own<JossBuffer> $out = new JossBuffer($length)
         while ($offset < $length) {
             int $i = 15
             while ($counter[$i] == 255) {
@@ -232,21 +246,15 @@ public class JossAESGCM {
             }
             $counter[$i] = $counter[$i] + 1
             $this->aes->encryptInto($counter, $stream)
-            $i = 0
-            while ($i < 16 && $offset < $length) {
-                int $byte = $buffer[$offset]
-                guard ($byte >= 0 && $byte <= 255) : {
-                    throw "Invalid AES-GCM input byte"
-                }
-                $buffer[$offset] = __joss_bit_xor($byte, $stream[$i])
-                $offset++
-                $i++
-            }
+            int $take = ($length - $offset < 16) ? $length - $offset : 16
+            $view->xorBlock($stream, $offset, $take)
+            $out->appendBlock($stream, $take)
+            $offset += $take
         }
-        return $buffer
+        return $out->toString()
     }
 
-    private func tag(array<int> $nonce, array<int> $aad, array<int> $ciphertext): array<int> {
+    private func tag(array<int> $nonce, array<int> $aad, array<int> $ciphertext) : array<int> {
         foreach ($aad as $byte) {
             guard ($byte >= 0 && $byte <= 255) : {
                 throw "Invalid AES-GCM associated data byte"
@@ -259,8 +267,12 @@ public class JossAESGCM {
         }
         array<int> $state = $this->hash(self::zeroBlock(), $aad)
         $state = $this->hash($state, $ciphertext)
-        int $aadBits = count($aad) * 8
-        int $cipherBits = count($ciphertext) * 8
+        return $this->finishTag($nonce, $state, count($aad), count($ciphertext))
+    }
+
+    private func finishTag(array<int> $nonce, array<int> $state, int $aadLen, int $cipherLen): array<int> {
+        int $aadBits = $aadLen * 8
+        int $cipherBits = $cipherLen * 8
         int $i = 0
         while ($i < 8) {
             int $shift = 56 - 8 * $i
@@ -268,7 +280,7 @@ public class JossAESGCM {
             $state[$i + 8] = __joss_bit_xor($state[$i + 8], __joss_bit_and($cipherBits >> $shift, 255))
             $i++
         }
-        $state = $this->multiply($state)
+        $state = $this->multiply($state, [0, 0])
         array<int> $mask = $this->aes->encrypt(self::counter($nonce))
         $i = 0
         while ($i < 16) {
@@ -287,26 +299,54 @@ public class JossAESGCM {
     }
 
     public func open(array<int> $nonce, array<int> $aad, array<int> $sealed): array<int> {
-        int $length = count($sealed) - 16
-        guard ($length >= 0 && $length <= 68719476704) : {
+        foreach ($sealed as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "AES-GCM authentication failed"
+            }
+        }
+        own<JossBuffer> $wire = new JossBuffer(count($sealed))
+        $wire->appendBytes($sealed)
+        return __joss_view_bytes($this->openBytes($nonce, $aad, $wire->toString()))
+    }
+
+    public func openBytes(array<int> $nonce, array<int> $aad, string $sealed, int $start = 0): string {
+        int $size = __joss_view_size($sealed)
+        guard ($start >= 0 && $start <= $size - 16 && $size - $start - 16 <= 68719476704) : {
             throw "AES-GCM authentication failed"
         }
-        array<int> $ciphertext = []
-        int $i = 0
-        while ($i < $length) {
-            $ciphertext[] = $sealed[$i]
-            $i++
+        foreach ($aad as $byte) {
+            guard ($byte >= 0 && $byte <= 255) : {
+                throw "Invalid AES-GCM associated data byte"
+            }
         }
-        array<int> $tag = $this->tag($nonce, $aad, $ciphertext)
+        slice<u8> $view = new JossByteView($sealed, 0, $size)
+        int $end = $size - 16
+        array<int> $state = $this->hash(self::zeroBlock(), $aad)
+        int $offset = $start
+        array<int> $scratch = [0, 0]
+        ($this->hardware->hasCLMUL() && $end - $start >= 16) ? {
+            $scratch[0] = JossCryptoHardware::reflectBytes(JossAESBlock::pack($state, 0))
+            $scratch[1] = JossCryptoHardware::reflectBytes(JossAESBlock::pack($state, 8))
+            int $full = __joss_bit_and($end - $start, - 16)
+            $this->hardware->hashBlocks($sealed, $start, $full, $this->hLow, $this->hHigh, $scratch)
+            $offset += $full
+            self::storeState($state, $scratch)
+        }
+        while ($offset < $end) {
+            int $take = ($end - $offset < 16) ? $end - $offset : 16
+            $view->xorBlock($state, $offset, $take)
+            $state = $this->multiply($state, $scratch)
+            $offset += $take
+        }
+        array<int> $tag = $this->finishTag($nonce, $state, count($aad), $end - $start)
+        $view->xorBlock($tag, $end, 16)
         int $difference = 0
-        $i = 0
-        while ($i < 16) {
-            $difference = __joss_bit_or($difference, __joss_bit_xor($tag[$i], $sealed[$length + $i]))
-            $i++
+        foreach ($tag as $byte) {
+            $difference = __joss_bit_or($difference, $byte)
         }
         guard ($difference == 0) : {
             throw "AES-GCM authentication failed"
         }
-        return $this->cryptInPlace($nonce, $ciphertext)
+        return $this->cryptBytes($nonce, $sealed, $start, $end - $start)
     }
 }

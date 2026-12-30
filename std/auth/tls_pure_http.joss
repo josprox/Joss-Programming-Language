@@ -1,132 +1,360 @@
-// Pure-Joss HTTPS HTTP/1.1 client request over JossPureTLSSession.
-public func __joss_http_request_tls_pure(string $verb, string $host, int $port, string $path, string $authority, string $headerLines, string $body, bool $hasContentLength): map {
-    try {
-        JossX509Store $store = JossX509Store::defaultStore()
-        JossPureTLSSession $session = JossPureTLSSession::dial($host, $port, $store)
-        defer {
-            $session->close()
-        }
+// A busy slot is held by exactly one request, including during dial and close.
+// Never keep a request reader, headers, body or callback in persistent storage.
+private class JossHTTPSLease {
+    public mixed $socket = null
+    public bool $busy = false
+    public bool $retired = false
+    public int $since = 0
+    public JossTLSIdentity? $identity = null
+    public JossTLSResumeCache $cache
 
-        int $bodySize = __joss_view_size($body)
-        string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nConnection: close\r\n" . $headerLines
-        ($bodySize > 0 || $hasContentLength) ? {
-            $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
-        }
-        $req = $req . "\r\n"
+    public func Init(JossTLSResumeCache $cache): void {
+        $this->cache = $cache
+    }
 
-        $session->writeString($req)
-        ($bodySize > 0) ? {
-            $session->writeString($body)
-        }
+    public func discard(): void {
+        mixed $socket = $this->socket
+        $this->socket = null
+        $this->identity = null
+        __joss_tcp_close($socket)
+    }
 
-        own<JossBuffer> $respBuf = new JossBuffer(1024)
-        int $maxBytes = 8388608
-        bool $reading = true
-        while ($reading) {
-            array<int> $chunk = []
-            try {
-                $chunk = $session->readAvailableBytes(16384)
-            }  catch ($readErr) {
-                string $msg = strtolower(strval($readErr))
-                (strpos($msg, "executioncancelled") !== false || strpos($msg, "task cancelled") !== false) ? {
-                    throw $readErr
-                }
-                (strpos($msg, "close") !== false || strpos($msg, "eof") !== false || ($respBuf->len() > 0 && strpos($msg, "ended in a record") !== false) || ($respBuf->len() > 0 && strpos($msg, "ended while receiving") !== false)) ? {
-                    $reading = false
+    public func release(bool $clean): void {
+        (!$clean || $this->identity == null) ? {
+            $this->discard()
+        }
+        ($this->finish()) ? {
+            $this->discard()
+        }
+    }
+
+    private func finish() : bool {
+        int $lock = JossX509Store::poolMutex()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        bool $closing = $this->retired
+        $this->since = __joss_clock_monotonic_ns()
+        $this->busy = false
+        return $closing
+    }
+}
+
+private class JossHTTPSOrigin {
+    public string $key
+    public int $used = 0
+    public array<JossHTTPSLease> $slots = []
+    private JossTLSResumeCache $cache
+
+    public func Init(string $key) : void {
+        $this->key = $key
+        $this->cache = new JossTLSResumeCache()
+    }
+
+    public func idle(): bool {
+        foreach ($this->slots as $slot) {
+            ($slot->busy) ? {
+                return false
+            }
+        }
+        return true
+    }
+
+    public func checkout(int $now) : JossHTTPSLease? {
+        $this->used = $now
+        JossHTTPSLease? $choice = null
+        foreach ($this->slots as $slot) {
+            (!$slot->busy) ? {
+                $choice = $slot
+                ($slot->socket != null) ? {
                     break
                 }
-                throw $readErr
-            }
-            int $chunkLen = count($chunk)
-            ($chunkLen == 0) ? {
-                $reading = false
-                break
-            }
-            guard ($respBuf->len() + $chunkLen <= $maxBytes) : {
-                throw "Oversized HTTP response"
-            }
-            int $ci = 0
-            while ($ci < $chunkLen) {
-                $respBuf->appendByte($chunk[$ci])
-                $ci++
             }
         }
-
-        string $raw = $respBuf->toString()
-        var $sepPos = strpos($raw, "\r\n\r\n")
-        guard ($sepPos !== false) : {
-            return {
-            "status" : 0,
-            "body" : "",
-            "headers" : {
-            },
-            "error": "Incomplete HTTP response headers"
+        ($choice != null) ? {
+            $choice->busy = true
+            return $choice
         }
+        guard (count($this->slots) < 4) : {
+            return null
+        }
+        JossHTTPSLease $next = new JossHTTPSLease($this->cache)
+        $next->busy = true
+        $this->slots[] = $next
+        return $next
     }
-    int $sepIdx = intval($sepPos)
-    string $hdrBlock = substr($raw, 0, $sepIdx)
-
-    int $status = 0
-    var $nlPos = strpos($hdrBlock, "\n")
-    int $firstNl = ($nlPos === false) ? - 1 : intval($nlPos)
-    string $statusLine = ($firstNl >= 0) ? substr($hdrBlock, 0, $firstNl) : $hdrBlock
-    var $sp = explode(" ", trim($statusLine))
-    (count($sp) >= 2) ? {
-        $status = intval($sp[1])
-    }
-
-    map $respHeaders = {
 }
-bool $isChunked = false
-($firstNl >= 0) ? {
-    string $hdrLinesStr = substr($hdrBlock, $firstNl + 1)
-    var $hdrLines = explode("\n", $hdrLinesStr)
-    foreach ($hdrLines as $hline) {
-        string $cleanLine = trim(strval($hline))
-        (strlen($cleanLine) > 0) ? {
-            var $cPos = strpos($cleanLine, ":")
-            ($cPos !== false) ? {
-                int $hColon = intval($cPos)
-                string $hKey = strtolower(trim(substr($cleanLine, 0, $hColon)))
-                string $hVal = trim(substr($cleanLine, $hColon + 1))
-                ($hKey == "content-length" && isset($respHeaders[$hKey])) ? {
-                    throw "Duplicate HTTP Content-Length"
+
+public class JossHTTPSPool {
+    private static array<JossHTTPSOrigin> $origins = []
+
+    // Retire only idle origins. The caller closes their sockets after unlocking.
+    private static func reserve(string $key, int $now, array<JossHTTPSLease> $retired) : JossHTTPSLease? {
+        int $lock = JossX509Store::poolMutex()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        (JossHTTPClientLifetime::$onStop == null) ? {
+            JossHTTPClientLifetime::$onStop = func() : void {
+                JossHTTPSPool::shutdown()
+            }
+        }
+        int $oldest = - 1
+        int $last = 0
+        int $i = 0
+        foreach (JossHTTPSPool::$origins as $origin) {
+            ($origin->key == $key) ? {
+                return $origin->checkout($now)
+            }
+            (($oldest < 0 || $origin->used < $last) && $origin->idle()) ? {
+                $last = $origin->used
+                $oldest = $i
+            }
+            $i++
+        }
+        JossHTTPSOrigin $next = new JossHTTPSOrigin($key)
+        ($i < 16) ? {
+            JossHTTPSPool::$origins[] = $next
+        } : {
+            guard ($oldest >= 0) : {
+                return null
+            }
+            JossHTTPSOrigin $previous = JossHTTPSPool::$origins[$oldest]
+            foreach ($previous->slots as $item) {
+                $retired[] = $item
+            }
+            JossHTTPSPool::$origins[$oldest] = $next
+        }
+        return $next->checkout($now)
+    }
+
+    private static func acquire(string $host, int $port) : JossHTTPSLease {
+        bool $previous = joss_req_arena_pause()
+        bool $restored = false
+        defer {
+            (!$restored) ? {
+                joss_req_arena_resume($previous)
+            }
+        }
+        try {
+            return self::acquirePersistent($host, $port)
+        }  catch ($failed) {
+            $restored = true
+            joss_req_arena_resume($previous)
+            throw $failed
+        }
+    }
+
+    private static func acquirePersistent(string $host, int $port) : JossHTTPSLease {
+        JossX509Store $store = JossX509Store::defaultStore()
+        string $name = __joss_view_snapshot(__joss_view_base($host), __joss_view_size($host))
+        string $key = $store->tlsOrigin($name, $port)
+        int $now = __joss_clock_monotonic_ns()
+        array<JossHTTPSLease> $retired = []
+        JossHTTPSLease? $lease = self::reserve($key, $now, $retired)
+        guard ($lease != null) : {
+            throw "HTTPS pool is busy"
+        }
+        try {
+            foreach ($retired as $item) {
+                $item->discard()
+            }
+            ($lease->socket != null && ($now < 0 || $now < $lease->since || $now - $lease->since >= 30000000000 || !JossX509Store::usable($lease->identity, $key, time()))) ? {
+                $lease->discard()
+            }
+            ($lease->socket == null) ? {
+                mixed $sock = __joss_open_tls_transport($name, strval($port), $store, $lease->cache)
+                guard ($sock != null) : {
+                    throw "TLS connection failed for " . $name . ":" . strval($port) . " (check system CA bundle or certificate)"
                 }
-                $respHeaders[$hKey] = $hVal
-                ($hKey == "transfer-encoding" && strpos(strtolower($hVal), "chunked") !== false) ? {
-                    $isChunked = true
+                $lease->socket = $sock
+                JossPureTLSSession? $session = JossPureTLSRegistry::get(__joss_view_tls_id($sock))
+                guard ($session != null) : {
+                    throw "TLS session missing after dial"
+                }
+                $lease->identity = $session->identity()
+            }
+            return $lease
+        }  catch ($failed) {
+            $lease->release(false)
+            throw $failed
+        }
+    }
+
+    public static func shutdown(): void {
+        bool $previous = joss_req_arena_pause()
+        defer joss_req_arena_resume($previous)
+        array<JossHTTPSLease> $close = self::detach()
+        foreach ($close as $item) {
+            $item->discard()
+        }
+    }
+
+    private static func detach(): array<JossHTTPSLease> {
+        int $lock = JossX509Store::poolMutex()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        array<JossHTTPSLease> $close = []
+        foreach (JossHTTPSPool::$origins as $origin) {
+            foreach ($origin->slots as $slot) {
+                $slot->retired = true
+                (!$slot->busy) ? {
+                    $close[] = $slot
                 }
             }
         }
+        JossHTTPSPool::$origins = []
+        return $close
     }
-}
 
-string $respBody = ""
-($verb != "HEAD" && $status != 204 && $status != 304) ? {
-    $respBody = substr($raw, $sepIdx + 4)
-    ($isChunked) ? {
-        $respBody = __joss_http_decode_chunks($respBody)
+    public static func request(string $method, string $url, map $hdrs, string $body) : map {
+        string $verb = (strlen(trim($method)) > 0) ? strtoupper(trim($method)) : "GET"
+        string $target = trim($url)
+        guard (strlen($target) > 0) : {
+            return {"status": 0, "body": "", "headers" : {
+            }, "error": "empty url"
+        }
+    }
+    bool $isHttps = str_starts_with($target, "https://")
+    string $rest = $isHttps ? substr($target, 8) : (str_starts_with($target, "http://") ? substr($target, 7) : $target)
+    var $slashPos = strpos($rest, "/")
+    int $slashIdx = ($slashPos === false) ? - 1 : intval($slashPos)
+    string $hostPort = ($slashIdx >= 0) ? substr($rest, 0, $slashIdx) : $rest
+    string $path = ($slashIdx >= 0) ? substr($rest, $slashIdx) : "/"
+    string $host = $hostPort
+    int $port = $isHttps ? 443 : 80
+    var $colonPos = strpos($hostPort, ":")
+    int $colonIdx = ($colonPos === false) ? - 1 : intval($colonPos)
+    ($colonIdx >= 0) ? {
+        $host = substr($hostPort, 0, $colonIdx)
+        $port = intval(substr($hostPort, $colonIdx + 1))
+    }
+    guard (strlen($host) > 0) : {
+        return {"status": 0, "body": "", "headers" : {
+        }, "error": "empty host"
     }
 }
-
-return {
-"status" : $status,
-"success" : ($status >= 200 && $status < 300),
-"body" : $respBody,
-"headers" : $respHeaders
+string $authority = $hostPort
+bool $hasContentLength = false
+bool $keep = $isHttps
+guard (JossHTTPReply::token($verb) && JossHTTPReply::validText($target, false) && $port > 0 && $port <= 65535) : {
+    throw "Invalid HTTP request target"
 }
-}  catch ($err) {
-    string $errMsg = strval($err)
-    string $errLower = strtolower($errMsg)
-    (strpos($errLower, "executioncancelled") !== false || strpos($errLower, "task cancelled") !== false) ? {
-        throw "ExecutionCancelled: task cancelled"
+array<string> $headerParts = []
+foreach ($hdrs as $hk => $hv) {
+    string $name = strval($hk)
+    string $value = strval($hv)
+    guard (JossHTTPReply::token($name) && JossHTTPReply::validText($value, true)) : {
+        throw "Invalid HTTP request header"
     }
-    return {
-    "status" : 0,
-    "body" : "",
-    "headers" : {
-    },
-    "error" : $errMsg
+    string $lowerName = strtolower($name)
+    ($lowerName == "host") ? {
+        guard ($value != "" && JossHTTPReply::validText($value, false)) : {
+            throw "Invalid HTTP authority"
+        }
+        $authority = $value
+        ($authority != $hostPort) ? {
+            $keep = false
+        }
+    }
+    : ($lowerName == "content-length") ? {
+        $hasContentLength = true
+    }
+    : ($lowerName == "connection") ? {
+        (strtolower(trim($value)) != "keep-alive") ? {
+            $keep = false
+        }
+    }
+    : ($lowerName == "transfer-encoding" || $lowerName == "upgrade") ? {
+        throw "Unsupported HTTP request framing"
+    } : {
+        $headerParts[] = $name . ": " . $value . "\r\n"
+    }
+}
+string $headerLines = (count($headerParts) > 0) ? implode("", $headerParts) : ""
+JossHTTPSLease? $lease = null
+mixed $sock = null
+($isHttps) ? {
+    try {
+        JossHTTPSLease $active = self::acquire($host, $port)
+        $lease = $active
+        $sock = $active->socket
+    }  catch ($error) {
+        string $msg = strval($error)
+        (strpos(strtolower($msg), "executioncancelled") !== false || strpos(strtolower($msg), "task cancelled") !== false) ? {
+            throw $error
+        }
+        return {"status" : 0, "body" : "", "headers" : {
+        }, "error": $msg
+    }
+}
+} : {
+    $sock = Socket::tcp($host, strval($port))
+}
+guard ($sock != null) : {
+    return {"status": 0, "body": "", "headers" : {
+    }, "error": "connect failed for " . $host . ":" . strval($port)
+}
+}
+bool $clean = false
+bool $released = false
+defer {
+    (!$released) ? {
+        ($lease != null) ? {
+            $lease->release($clean)
+        } : {
+            __joss_tcp_close($sock)
+        }
+    }
+}
+try {
+    int $bodySize = __joss_view_size($body)
+    string $connection = $keep ? "keep-alive" : "close"
+    string $req = $verb . " " . $path . " HTTP/1.1\r\nHost: " . $authority . "\r\nConnection: " . $connection . "\r\n" . $headerLines
+    ($bodySize > 0 || $hasContentLength) ? {
+        $req = $req . "Content-Length: " . strval($bodySize) . "\r\n"
+    }
+    $req = $req . "\r\n"
+    ($bodySize > 0 && $bodySize <= 65536) ? {
+        int $reqSize = __joss_view_size($req)
+        own<JossBuffer> $wire = new JossBuffer($reqSize + $bodySize)
+        $wire->appendSlice($req, 0, $reqSize)
+        $wire->appendSlice($body, 0, $bodySize)
+        (__joss_tcp_write($sock, $wire->toString()) < 0) ? {
+            return {"status" : 0, "body" : "", "headers" : {
+            }, "error" : "HTTP request write failed"
+        }
+    }
+} : {
+    (__joss_tcp_write($sock, $req) < 0) ? {
+        return {"status" : 0, "body": "", "headers" : {
+        }, "error": "HTTP request write failed"
+    }
+}
+($bodySize > 0 && __joss_tcp_write($sock, $body) < 0) ? {
+    return {"status" : 0, "body": "", "headers" : {
+    }, "error": "HTTP request body write failed"
+}
+}
+}
+Socket $socket = $sock
+var $reader = new JossTCPBufferedReader($socket, 32768)
+JossHTTPReply $reply = new JossHTTPReply($reader)
+map $response = $reply->receive($verb)
+$clean = $keep && $reply->reusable
+return $response
+}  catch ($failure) {
+    string $message = strval($failure)
+    (strpos(strtolower($message), "executioncancelled") !== false || strpos(strtolower($message), "task cancelled") !== false) ? {
+        $released = true
+        ($lease != null) ? {
+            $lease->release(false)
+        } : {
+            __joss_tcp_close($sock)
+        }
+        throw $failure
+    }
+    return {"status" : 0, "body": "", "headers" : {
+    }, "error": $message
+}
 }
 }
 }

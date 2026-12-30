@@ -1,4 +1,4 @@
-// X.509 certificate authentication (RSA-2048/3072/4096 and ECDSA P-256 / SHA-256) and TLS server verification.
+// X.509 certificate authentication (RSA-2048/3072/4096 and ECDSA P-256/P-384, SHA-2) and TLS server verification.
 public class JossX509RSA {
     public string $keyType
     public array<int> $ecPublicKey
@@ -26,12 +26,65 @@ public class JossX509RSA {
         return true
     }
 
+    private static func pssHash(JossBytes $bytes, JossDERReader $field): int {
+        JossDERReader $hash = $field->children($field->require(48))
+        JossDERElement $oid = $hash->require(6)
+        guard ($field->done()) : {
+            throw "Trailing X.509 PSS hash parameters"
+        }
+        (!$hash->done()) ? {
+            self::requireNull($hash)
+        }
+        (self::matchesOID($bytes, $oid, [96, 134, 72, 1, 101, 3, 4, 2, 1])) ? {
+            return 32
+        }
+        (self::matchesOID($bytes, $oid, [96, 134, 72, 1, 101, 3, 4, 2, 2])) ? {
+            return 48
+        }
+        throw "Unsupported X.509 PSS hash"
+    }
+
+    // RFC 4055: accept the SHA-256/384 profiles with equal MGF1 digest and
+    // hash-sized salt. DER omits the default trailerField (1).
+    private static func pssAlgorithm(JossBytes $bytes, JossDERReader $algorithm) : string {
+        JossDERReader $params = $algorithm->children($algorithm->require(48))
+        int $size = self::pssHash($bytes, $params->children($params->require(160)))
+        JossDERReader $mask = $params->children($params->require(161))
+        JossDERReader $mgf = $mask->children($mask->require(48))
+        guard ($mask->done() && self::matchesOID($bytes, $mgf->require(6), [42, 134, 72, 134, 247, 13, 1, 1, 8]) && self::pssHash($bytes, $mgf) == $size) : {
+            throw "Invalid X.509 PSS mask"
+        }
+        JossDERReader $salt = $params->children($params->require(162))
+        JossDERElement $length = $salt->require(2)
+        guard ($length->end - $length->value == 1 && $bytes->readU8($length->value) == $size && $salt->done() && $params->done() && $algorithm->done()) : {
+            throw "Invalid X.509 PSS parameters"
+        }
+        return ($size == 32) ? "rsa_pss_sha256" : "rsa_pss_sha384"
+    }
+
     private static func parseSignatureAlgorithmElement(JossBytes $bytes, JossDERElement $algElem, bool $allowOther): string {
         JossDERReader $algorithm = new JossDERReader($bytes, $algElem->value, $algElem->end)
         JossDERElement $oid = $algorithm->require(6)
         (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 11])) ? {
             self::requireNull($algorithm)
             return "rsa_sha256"
+        }
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 12])) ? {
+            self::requireNull($algorithm)
+            return "rsa_sha384"
+        }
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 13])) ? {
+            self::requireNull($algorithm)
+            return "rsa_sha512"
+        }
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 134, 247, 13, 1, 1, 10])) ? {
+            return self::pssAlgorithm($bytes, $algorithm)
+        }
+        (self::matchesOID($bytes, $oid, [42, 134, 72, 206, 61, 4, 3, 3])) ? {
+            guard ($algorithm->done()) : {
+                throw "Invalid X.509 ECDSA signature algorithm parameters"
+            }
+            return "ecdsa_sha384"
         }
         (self::matchesOID($bytes, $oid, [42, 134, 72, 206, 61, 4, 3, 2])) ? {
             guard ($algorithm->done()) : {
@@ -48,14 +101,14 @@ public class JossX509RSA {
         return "other"
     }
 
-    private static func requireNull(JossDERReader $reader): void {
+    private static func requireNull(JossDERReader $reader) : void {
         JossDERElement $parameters = $reader->require(5)
         guard ($reader->done() && $parameters->value == $parameters->end) : {
             throw "Invalid X.509 RSA algorithm parameters"
         }
     }
 
-    private static func bitString(JossBytes $bytes, JossDERElement $element): JossBytes {
+    private static func bitString(JossBytes $bytes, JossDERElement $element) : JossBytes {
         guard ($element->end > $element->value && $bytes->readU8($element->value) == 0) : {
             throw "Invalid X.509 RSA bit string"
         }
@@ -90,9 +143,9 @@ public class JossX509RSA {
             return
         }
         (self::matchesOID($bytes, $oid, [42, 134, 72, 206, 61, 2, 1])) ? {
-            $this->keyType = "ecdsa_p256"
             $this->modulus = []
             $this->ecPublicKey = JossX509ECDSA::parsePublicKeyElement($bytes, $spkiElem)
+            $this->keyType = (count($this->ecPublicKey) == 97) ? "ecdsa_p384" : "ecdsa_p256"
             return
         }
         throw "Unsupported X.509 algorithm"
@@ -144,13 +197,13 @@ public class JossX509RSA {
             throw "Invalid X.509 certificate envelope"
         }
         int $sigLen = count($this->signature)
-        ($this->sigAlg == "rsa_sha256") ? {
+        ($this->sigAlg == "rsa_sha256" || $this->sigAlg == "rsa_sha384" || $this->sigAlg == "rsa_sha512" || $this->sigAlg == "rsa_pss_sha256" || $this->sigAlg == "rsa_pss_sha384") ? {
             guard ($sigLen == 256 || $sigLen == 384 || $sigLen == 512) : {
                 throw "Invalid X.509 RSA certificate envelope"
             }
         }
-        : ($this->sigAlg == "ecdsa_p256_sha256") ? {
-            guard ($sigLen >= 8 && $sigLen <= 72) : {
+        : ($this->sigAlg == "ecdsa_p256_sha256" || $this->sigAlg == "ecdsa_sha384") ? {
+            guard ($sigLen >= 8 && $sigLen <= 104) : {
                 throw "Invalid X.509 ECDSA certificate envelope"
             }
         } : {
@@ -197,6 +250,10 @@ public class JossX509RSA {
 
     public func sameCert(JossX509RSA $other): bool {
         return self::sameBytes($this->signedBody, $other->signedBody) && self::sameBytes($this->signature, $other->signature)
+    }
+
+    public func validThrough(): int {
+        return $this->notAfter
     }
 
     private func checkValidity(int $now): void {
@@ -255,30 +312,51 @@ public class JossX509RSA {
     }
 
     public func verifySignature(JossX509RSA $issuer) : bool {
-        ($this->sigAlg == "rsa_sha256") ? {
-            return $issuer->keyType == "rsa" && count($this->signature) == count($issuer->modulus) && JossRsaPublic::verifyPKCS1SHA256($this->signedBody, $this->signature, $issuer->modulus)
+        ($issuer->keyType == "rsa") ? {
+            ($this->sigAlg == "rsa_sha256" || $this->sigAlg == "rsa_sha384" || $this->sigAlg == "rsa_sha512") ? {
+                int $size = ($this->sigAlg == "rsa_sha256") ? 32 : (($this->sigAlg == "rsa_sha384") ? 48 : 64)
+                return JossRsaPublic::verifyPKCS1($this->signedBody, $this->signature, $issuer->modulus, $size)
+            }
+            ($this->sigAlg == "rsa_pss_sha256" || $this->sigAlg == "rsa_pss_sha384") ? {
+                return JossRsaPublic::verifyPSS($this->signedBody, $this->signature, $issuer->modulus, ($this->sigAlg == "rsa_pss_sha256") ? 32 : 48)
+            }
         }
-        ($this->sigAlg == "ecdsa_p256_sha256") ? {
-            return $issuer->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($this->signedBody, $this->signature, $issuer->ecPublicKey)
+        ($issuer->keyType == "ecdsa_p256" || $issuer->keyType == "ecdsa_p384") ? {
+            ($this->sigAlg == "ecdsa_p256_sha256") ? {
+                return JossX509ECDSA::verifySHA256($this->signedBody, $this->signature, $issuer->ecPublicKey)
+            }
+            ($this->sigAlg == "ecdsa_sha384") ? {
+                return JossX509ECDSA::verifySHA384($this->signedBody, $this->signature, $issuer->ecPublicKey)
+            }
         }
         return false
     }
 
     public func verifyTLS12Signature(int $scheme, array<int> $message, array<int> $signature) : bool {
-        ($scheme == 2052) ? {
-            return $this->keyType == "rsa" && JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
+        ($scheme == 1025 || $scheme == 1281 || $scheme == 1537) ? {
+            int $size = ($scheme == 1025) ? 32 : (($scheme == 1281) ? 48 : 64)
+            return $this->keyType == "rsa" && JossRsaPublic::verifyPKCS1($message, $signature, $this->modulus, $size)
         }
-        ($scheme == 1025) ? {
-            return $this->keyType == "rsa" && JossRsaPublic::verifyPKCS1SHA256($message, $signature, $this->modulus)
+        return $this->verifyTLSSignature($scheme, $message, $signature, true)
+    }
+
+    private func verifyTLSSignature(int $scheme, array<int> $message, array<int> $signature, bool $tls12 = false) : bool {
+        ($scheme == 2052 || $scheme == 2053) ? {
+            return $this->keyType == "rsa" && JossRsaPublic::verifyPSS($message, $signature, $this->modulus, ($scheme == 2052) ? 32 : 48)
+        }
+        // TLS 1.2 selects an ECDSA hash independently of the key curve.
+        // TLS 1.3 instead binds each signature scheme to its named curve.
+        ($scheme == 1283) ? {
+            return ($this->keyType == "ecdsa_p384" || ($tls12 && $this->keyType == "ecdsa_p256")) && JossX509ECDSA::verifySHA384($message, $signature, $this->ecPublicKey)
         }
         ($scheme == 1027) ? {
-            return $this->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($message, $signature, $this->ecPublicKey)
+            return ($this->keyType == "ecdsa_p256" || ($tls12 && $this->keyType == "ecdsa_p384")) && JossX509ECDSA::verifySHA256($message, $signature, $this->ecPublicKey)
         }
         return false
     }
 
     public func verifyTLSCertificateVerify(array<int> $transcriptHash, array<int> $signature, int $scheme = 2052) : bool {
-        guard (count($transcriptHash) == 32) : {
+        guard (count($transcriptHash) == 32 || count($transcriptHash) == 48) : {
             throw "Invalid TLS CertificateVerify transcript hash"
         }
         array<int> $message = []
@@ -297,12 +375,6 @@ public class JossX509RSA {
         foreach ($transcriptHash as $byte) {
             $message[] = $byte
         }
-        ($scheme == 2052) ? {
-            return $this->keyType == "rsa" && JossRsaPublic::verifyPSSSHA256($message, $signature, $this->modulus)
-        }
-        ($scheme == 1027) ? {
-            return $this->keyType == "ecdsa_p256" && JossX509ECDSA::verifySHA256($message, $signature, $this->ecPublicKey)
-        }
-        return false
+        return $this->verifyTLSSignature($scheme, $message, $signature)
     }
 }

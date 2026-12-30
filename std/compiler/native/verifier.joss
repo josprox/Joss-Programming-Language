@@ -5,6 +5,9 @@ public class NativeMachineVerifier {
     // la forma del callback o resolver el destino en el ámbito correcto.
     private map<string, int> $opcodes = {
     "mach.prologue": 1,
+    "mach.cpuid_ecx": 2,
+    "mach.aes_block": 2,
+    "mach.clmul64": 2,
     "mach.epilogue": 1,
     "mach.ret": 1,
     "mach.save_callee": 1,
@@ -163,6 +166,32 @@ private func verifyInstruction(string $arch, NativeMachineFunction $fn, string $
         }
     }
     ($kind == 1) ? {
+        return
+    }
+    ($inst->op == "mach.cpuid_ecx") ? {
+        guard ($arch == "amd64" && $inst->width == 64 && count($inst->operands) == 0) : {
+            throw "JOSS-MACH-VER-027: CPUID inválido o fuera de AMD64"
+        }
+        return
+    }
+    ($inst->op == "mach.aes_block" || $inst->op == "mach.clmul64") ? {
+        guard ($inst->width == 64 && count($inst->operands) == 3 && $inst->operands [0]->kind == 1 && $inst->operands [1]->kind == 1) : {
+            throw "JOSS-MACH-VER-027: operandos criptográficos inválidos"
+        }
+        int $a = $inst->operands [0]->reg
+        int $b = $inst->operands [1]->reg
+        ($inst->op == "mach.aes_block") ? {
+            int $rounds = $inst->operands [2]->imm
+            bool $pair = ($arch == "amd64") ? (($a == 1 && $b == 2) || ($a == 7 && $b == 6)) : ($a == 0 && $b == 1)
+            guard ($pair && $inst->operands [2]->kind == 2 && ($rounds == 10 || $rounds == 14)) : {
+                throw "JOSS-MACH-VER-027: registros o rondas AES inválidos"
+            }
+        } : {
+            int $first = ($arch == "amd64") ? 10 : 14
+            guard ($a == $first && $b == $first + 1 && $inst->operands [2]->kind == 1 && $inst->operands [2]->reg == 0) : {
+                throw "JOSS-MACH-VER-027: registros CLMUL inválidos"
+            }
+        }
         return
     }
     ($inst->op == "mach.extern_stack") ? {

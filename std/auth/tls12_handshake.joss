@@ -1,5 +1,5 @@
-// TLS 1.2 full handshake with ECDHE-RSA/ECDSA and AES-128-GCM/ChaCha20-Poly1305.
-public record JossTLS12ServerHello(int $suite, array<int> $random)
+// TLS 1.2 full and abbreviated handshakes with ECDHE-RSA/ECDSA and AES-128-GCM/ChaCha20-Poly1305.
+public record JossTLS12ServerHello(int $suite, array<int> $random, array<int> $session)
 
 public record JossTLS12PeerKey(int $group, array<int> $key)
 
@@ -23,31 +23,46 @@ public class JossTLS12Handshake {
         return $out
     }
 
-    public static func clientHello(string $sni, array<int> $random): JossBytes {
+    public static func writeSuites(JossBytes $body): void {
+        self::append($body, [192, 47, 192, 43, 204, 168, 204, 169])
+    }
+
+    public static func writeLegacyExtensions(JossBytes $extensions): void {
+        // Uncompressed points, extended_master_secret and renegotiation_info.
+        self::append($extensions, [0, 11, 0, 2, 1, 0, 0, 23, 0, 0, 255, 1, 0, 1, 0])
+    }
+
+    public static func clientHello(string $sni, array<int> $random, array<int> $session = [], bool $fallback = false): JossBytes {
         guard (count($random) == 32) : {
             throw "Invalid TLS 1.2 ClientHello random"
         }
         JossBytes $body = new JossBytes()
         $body->writeU16BE(771)
         self::append($body, $random)
-        // No session resumption. Offer ECDHE-RSA/ECDSA with AES-128-GCM or ChaCha20.
-        self::append($body, [0, 0, 8, 192, 47, 192, 43, 204, 168, 204, 169, 1, 0])
+        guard (count($session) <= 32) : {
+            throw "Invalid TLS 1.2 session ID length"
+        }
+        $body->writeU8(count($session))
+        self::append($body, $session)
+        $body->writeU16BE($fallback ? 10 : 8)
+        self::writeSuites($body)
+        ($fallback) ? {
+            $body->writeU16BE(22016) // TLS_FALLBACK_SCSV, RFC 7507.
+        }
+        self::append($body, [1, 0])
         JossBytes $extensions = new JossBytes()
         JossTLS13Hello::writeServerName($extensions, $sni)
         // supported_groups: X25519, P-256.
         self::append($extensions, [0, 10, 0, 6, 0, 4, 0, 29, 0, 23])
-        // ec_point_formats: uncompressed.
-        self::append($extensions, [0, 11, 0, 2, 1, 0])
-        // signature_algorithms: RSA-PSS/SHA256, ECDSA-P256/SHA256, RSA-PKCS1/SHA256.
-        self::append($extensions, [0, 13, 0, 8, 0, 6, 8, 4, 4, 3, 4, 1])
-        // extended_master_secret and renegotiation_info.
-        self::append($extensions, [0, 23, 0, 0, 255, 1, 0, 1, 0])
+        // signature_algorithms: RSA-PSS and ECDSA with SHA-256/384, RSA-PKCS1 with SHA-256/384/512.
+        self::append($extensions, [0, 13, 0, 16, 0, 14, 8, 4, 8, 5, 4, 3, 5, 3, 4, 1, 5, 1, 6, 1])
+        self::writeLegacyExtensions($extensions)
         $body->writeU16BE($extensions->len())
         self::append($body, $extensions->data)
         return self::message(1, $body->data)
     }
 
-    private static func validateServerExtensions(JossBytes $message, int $offset): void {
+    private static func validateServerExtensions(JossBytes $message, int $offset) : void {
         int $total = $message->len()
         bool $extendedMaster = false
         bool $renegotiation = false
@@ -97,7 +112,20 @@ public class JossTLS12Handshake {
         }
     }
 
-    public static func serverHello(JossBytes $message): JossTLS12ServerHello {
+    private static func supports(int $suite): bool {
+        return $suite == 52392 || $suite == 49199 || $suite == 52393 || $suite == 49195
+    }
+
+    // Dispatch is provisional. Each protocol then validates its own version,
+    // compression, complete extension set and authentication transcript.
+    public static func selected(JossBytes $message): bool {
+        guard ($message->len() >= 44 && $message->readU8(0) == 2 && $message->readU8(38) <= 32) : {
+            throw "Invalid TLS ServerHello header"
+        }
+        return self::supports($message->readU16BE(39 + $message->readU8(38)))
+    }
+
+    public static func serverHello(JossBytes $message, bool $offered13 = false): JossTLS12ServerHello {
         int $total = $message->len()
         guard ($total >= 44 && $message->readU8(0) == 2 && $message->readU16BE(4) == 771) : {
             throw "Invalid TLS 1.2 ServerHello"
@@ -105,12 +133,16 @@ public class JossTLS12Handshake {
         int $session = $message->readU8(38)
         int $offset = 39 + $session
         int $suite = $message->readU16BE($offset)
-        bool $supportedSuite = ($suite == 52392 || $suite == 49199 || $suite == 52393 || $suite == 49195)
+        bool $supportedSuite = self::supports($suite)
+        // RFC 8446 section 4.1.3, both reserved DOWNGRD suffixes.
+        ($offered13 && $message->readU32BE(30) == 1146050382 && $message->readU16BE(34) == 18258 && $message->readU8(36) == 68 && $message->readU8(37) <= 1) ? {
+            throw "Rejected TLS downgrade marker"
+        }
         guard ($session <= 32 && $total - $offset >= 5 && $supportedSuite && $message->readU8($offset + 2) == 0 && $message->readU16BE($offset + 3) == $total - $offset - 5) : {
             throw "Unsupported TLS 1.2 cipher, compression or malformed extensions"
         }
         self::validateServerExtensions($message, $offset + 5)
-        return new JossTLS12ServerHello($suite, $message->slice(6, 32)->data)
+        return new JossTLS12ServerHello($suite, $message->slice(6, 32)->data, $message->slice(39, $session)->data)
     }
 
     public static func certificates(JossBytes $message): array<JossX509RSA> {
@@ -151,11 +183,12 @@ public class JossTLS12Handshake {
         guard ($total - $offset == 4 + $sigLen && $sigLen > 0) : {
             throw "Unsupported TLS 1.2 key exchange group or signature length"
         }
-        guard ($algorithm == 1027 || $algorithm == 2052 || $algorithm == 1025) : {
+        bool $rsaScheme = ($algorithm == 2052 || $algorithm == 2053 || $algorithm == 1025 || $algorithm == 1281 || $algorithm == 1537)
+        guard ($algorithm == 1027 || $algorithm == 1283 || $rsaScheme) : {
             throw "Unsupported TLS 1.2 ServerKeyExchange signature scheme"
         }
-        bool $ecdsaKey = ($leaf->keyType == "ecdsa_p256" && $algorithm == 1027)
-        bool $rsaKey = ($leaf->keyType == "rsa" && ($algorithm == 2052 || $algorithm == 1025))
+        bool $ecdsaKey = ($leaf->keyType == "ecdsa_p256" || $leaf->keyType == "ecdsa_p384") && ($algorithm == 1027 || $algorithm == 1283)
+        bool $rsaKey = ($leaf->keyType == "rsa" && $rsaScheme)
         bool $ecdsaSuite = ($suite == 49195 || $suite == 52393)
         bool $rsaSuite = ($suite == 49199 || $suite == 52392)
         guard (($suite == 0 && ($ecdsaKey || $rsaKey)) || ($ecdsaSuite && $ecdsaKey) || ($rsaSuite && $rsaKey)) : {

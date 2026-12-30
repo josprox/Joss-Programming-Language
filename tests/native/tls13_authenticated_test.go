@@ -25,6 +25,10 @@ func TestDifferential_TLS13AuthenticatedSocket(t *testing.T) {
 	testAuthenticatedTLSSocket(t, tls.VersionTLS13, tls.TLS_CHACHA20_POLY1305_SHA256)
 }
 
+func TestDifferential_TLS13AES256AuthenticatedSocket(t *testing.T) {
+	testAuthenticatedTLSSocket(t, tls.VersionTLS13, tls.TLS_AES_256_GCM_SHA384)
+}
+
 func TestDifferential_TLS12AuthenticatedSocket(t *testing.T) {
 	testAuthenticatedTLSSocket(t, tls.VersionTLS12, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256)
 }
@@ -167,6 +171,12 @@ print("TLS_AUTHENTICATED_OK")
 	source := fmt.Sprintf(fixture, toJossArray(rootDER), toJossArray(wrongRoot), listener.Addr().(*net.TCPAddr).Port)
 	if runtime.GOOS == "linux" {
 		source = strings.ReplaceAll(source, "__joss_tcp_connect(", "JossLinuxTCP::connectAddress(")
+	}
+	if version == tls.VersionTLS13 {
+		// Go does not configure TLS 1.3 suites via CipherSuites. Pin the
+		// client's offer and check the negotiated suite on the server.
+		source = strings.ReplaceAll(source, "$host, $anchor)", fmt.Sprintf("$host, $anchor, null, %d)", cipher))
+		source = strings.ReplaceAll(source, `"localhost", $anchor)`, fmt.Sprintf(`"localhost", $anchor, null, %d)`, cipher))
 	}
 	if version == tls.VersionTLS12 {
 		source = strings.ReplaceAll(source, "JossTLS13Connection", "JossTLS12Connection")

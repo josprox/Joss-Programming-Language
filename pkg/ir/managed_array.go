@@ -146,7 +146,8 @@ func EmitManagedRuntime(prog *Program, referenced func(...string) bool, label fu
 	}
 	reserved := map[string]bool{"__joss_gc_alloc": true, "__joss_active_arena": true, "__joss_managed_alloc": true, "joss_raw_byte": true, "joss_unbox_value": true}
 	for _, name := range []string{"joss_future_reserve", "joss_future_rollback", "__joss_sched_spawn", "__joss_sched_start_worker", "__joss_sched_wake_one", "joss_sched_event_lock", "joss_sched_event_unlock", "joss_future_cancel_store", "joss_future_cancel_release",
-		"joss_native_worker_capacity", "joss_worker_capacity_publish", "joss_worker_active_cpus"} {
+		"joss_native_worker_capacity", "joss_worker_capacity_publish", "joss_worker_active_cpus",
+		"joss_crypto_cpuid", "joss_crypto_aes128", "joss_crypto_aes256", "joss_crypto_clmul64"} {
 		reserved[name] = true
 	}
 	reserved["__joss_os_alloc_pages"] = true

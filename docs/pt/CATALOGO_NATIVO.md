@@ -662,7 +662,7 @@ Implementación: [executeSQLiteMethod](../pkg/core/native_sqlite.go#L15).
 
 ## Schema
 
-Implementación: [executeSchemaMethod](../pkg/core/schema.go#L126).
+Implementación: [executeSchemaMethod](../pkg/core/schema.go#L144).
 
 | Método | Retorno publicado al analizador |
 |---|---|
@@ -952,6 +952,7 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `__joss_tcp_read_line`
 - `__joss_tcp_write`
 - `__joss_timezone_data`
+- `__joss_umulh`
 - `__joss_value_kind`
 - `__joss_view_copy`
 - `__joss_view_load`
@@ -1089,4 +1090,4 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `values`
 - `view`
 
-Total: 55 classes, 559 métodos e 181 funções integradas.
+Total: 55 classes, 559 métodos e 182 funções integradas.

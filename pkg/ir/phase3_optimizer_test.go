@@ -11,6 +11,7 @@ import (
 	"github.com/jossecurity/joss/pkg/analyzer"
 	"github.com/jossecurity/joss/pkg/parser"
 	"github.com/jossecurity/joss/pkg/typesystem"
+	"github.com/jossecurity/joss/std"
 )
 
 func TestPhase3_NilIRTypeSwitch(t *testing.T) {
@@ -697,16 +698,44 @@ func TestPhase3_AutoDPKeyPackingAndChaCha20RotateInline(t *testing.T) {
 	}
 	envC := analyzer.NewEnvironment()
 	for name, kind := range map[string]typesystem.Kind{
-		"__joss_bit_and": typesystem.Int,
-		"__joss_bit_xor": typesystem.Int,
-		"count":          typesystem.Int,
+		"__joss_bit_and":       typesystem.Int,
+		"__joss_bit_xor":       typesystem.Int,
+		"__joss_bit_or":        typesystem.Int,
+		"__joss_binary_length": typesystem.Int,
+		"__joss_string_size":   typesystem.Int,
+		"__joss_view_load":     typesystem.Int,
+		"__joss_view_copy":     typesystem.String,
+		"strval":               typesystem.String,
+		"count":                typesystem.Int,
 	} {
 		envC.Builtins[name] = analyzer.Callable{Name: name, ReturnType: typesystem.Type{Kind: kind}, Variadic: true}
 	}
-	prepC := analyzer.PrepareProgram([]analyzer.SourceUnit{
+	// Analyze the actual packed byte path with its embedded memory modules.
+	// Only the OS allocation boundary is external to this optimizer fixture.
+	osMethods := map[string]analyzer.Callable{}
+	for name, n := range map[string]int{"allocRaw": 1, "freeRaw": 1, "copyRaw": 3, "zeroRaw": 2} {
+		result := typesystem.Void
+		if name == "allocRaw" {
+			result = typesystem.Int
+		}
+		method := analyzer.Callable{Name: name, Owner: "JossOS", Visibility: "public", IsStatic: true, ReturnType: typesystem.Type{Kind: result}}
+		for i := 0; i < n; i++ {
+			method.Parameters = append(method.Parameters, analyzer.Parameter{Name: fmt.Sprintf("$arg%d", i), Type: typesystem.Type{Kind: typesystem.Int}})
+		}
+		osMethods[name] = method
+	}
+	envC.Classes["JossOS"] = analyzer.Class{Name: "JossOS", Visibility: "public", Methods: osMethods}
+	units := []analyzer.SourceUnit{
 		{Path: "chacha_caller.joss", Program: astCaller},
 		{Path: "<std/auth/chacha20.joss>", Program: astC},
-	}, envC)
+	}
+	for _, u := range std.GetStdlibUnits() {
+		switch u.Path {
+		case "<std/mem/buffer.joss>", "<std/mem/byte_view.joss>", "<std/mem/views.joss>":
+			units = append(units, u)
+		}
+	}
+	prepC := analyzer.PrepareProgram(units, envC)
 	if prepC.HasErrors() {
 		t.Fatalf("chacha20.joss analysis errors: %v", prepC.Diagnostics)
 	}

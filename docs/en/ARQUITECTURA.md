@@ -163,6 +163,16 @@ zero OpenSSL or `crypt32.dll` dependencies.
 forces the Joss server and exits with a diagnostic when JIT lacks a required
 capability.
 
+The native HTTP path reuses HTTPS connections per origin through a bounded
+pool, honors `Content-Length` and `Transfer-Encoding: chunked` including
+trailers, and discards a session when a response is incomplete. X.509
+verification keeps full validation and supports RSA with SHA-384, SHA-512 and
+RSA-PSS, as well as ECDSA P-384 with SHA-384. TLS AES-GCM-SHA256/SHA384 suites
+use `JossCryptoHardware` when the target reports AES-NI/AES and CLMUL/PMULL;
+otherwise they select the portable implementation from the same Joss library.
+Tests compare both paths in JIT and AOT and preserve byte-for-byte results and
+errors.
+
 Lowering prunes unreachable IR functions in console and web projects. The roots
 are `main` and, when present, `__joss_http_dispatch`; view and asset helpers are
 kept only when reachable from those roots. A pure operation such as

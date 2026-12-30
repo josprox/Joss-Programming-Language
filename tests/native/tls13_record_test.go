@@ -47,6 +47,33 @@ try {
 guard ($rejected) : {
     throw "TLS 1.3 record cipher reused after authentication failed"
 }
+$rejected = false
+try {
+    JossTLS13RecordCipher $shortSecret = new JossTLS13RecordCipher($secret, 4866)
+} catch ($error) {
+    $rejected = strval($error) == "TLS 1.3 traffic secret length mismatch"
+}
+guard ($rejected) : {
+    throw "AES-256-GCM accepted a short TLS traffic secret"
+}
+while ($i < 48) {
+    $secret[] = $i
+    $i++
+}
+JossTLS13RecordCipher $aesWriter = new JossTLS13RecordCipher($secret, 4866)
+JossTLS13RecordCipher $aesReader = new JossTLS13RecordCipher($secret, 4866)
+array<int> $sealed = $aesWriter->seal(23, [11, 0, 22])
+int $last = count($sealed) - 1
+$sealed[$last] = __joss_bit_xor($sealed[$last], 1)
+$rejected = false
+try {
+    $aesReader->open($sealed)
+} catch ($error) {
+    $rejected = strval($error) == "AES-GCM authentication failed"
+}
+guard ($rejected) : {
+    throw "TLS 1.3 AES-256-GCM accepted a modified tag"
+}
 print("TLS_RECORD_OK")
 `
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {

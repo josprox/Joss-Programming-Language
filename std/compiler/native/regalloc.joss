@@ -56,16 +56,16 @@ public class NativeLinearScanAllocator {
         array<int> $calleeOwner = []
         foreach ($this->abi->calleeSavedRegs as $r) {
             (!$this->isScratchClobberedReg($r)) ? {
-                $calleePool [] = $r
-                $calleeBusy [] = - 1
-                $calleeOwner [] = - 1
+                $calleePool[] = $r
+                $calleeBusy[] = - 1
+                $calleeOwner[] = - 1
             }
         }
         array<int> $callerPool = []
         array<int> $callerBusy = []
         array<int> $callerOwner = []
         foreach ($this->abi->allocatableRegs as $r) {
-            (!$this->isScratchClobberedReg($r) &&!$this->isCalleeSavedReg($r)) ? {
+            (!$this->isScratchClobberedReg($r) && !$this->isCalleeSavedReg($r)) ? {
                 bool $seen = false
                 foreach ($callerPool as $p) {
                     ($p == $r) ? {
@@ -73,9 +73,9 @@ public class NativeLinearScanAllocator {
                     }
                 }
                 (!$seen) ? {
-                    $callerPool [] = $r
-                    $callerBusy [] = - 1
-                    $callerOwner [] = - 1
+                    $callerPool[] = $r
+                    $callerBusy[] = - 1
+                    $callerOwner[] = - 1
                 }
             }
         }
@@ -85,32 +85,33 @@ public class NativeLinearScanAllocator {
         array<NativeLiveRange> $sorted = []
         int $i = 0
         while ($i < $n) {
-            $this->locations [] = new NativeVRegLocation($i, false, - 1, 0)
-            NativeLiveRange $r = $ranges [$i]
+            $this->locations[] = new NativeVRegLocation($i, false, - 1, 0)
+            NativeLiveRange $r = $ranges[$i]
             guard ($r->vreg == $i && $r->endPos >= $r->startPos) : {
                 throw "JOSS-RA-001: intervalo de registro inválido"
             }
-            $sorted [] = $r
+            $sorted[] = $r
             $i++
         }
 
-        // Shell sort por (startPos, vreg) para admitir intervalos extendidos por CFG.
+        // Shell sort por (startPos, vreg). El desempate de intervalos con
+        // igual coste se resuelve al desalojar, comparando el fin más lejano.
         int $gap = $n >> 1
         while ($gap > 0) {
             int $gi = $gap
             while ($gi < $n) {
-                NativeLiveRange $cur = $sorted [$gi]
+                NativeLiveRange $cur = $sorted[$gi]
                 int $gj = $gi
                 while ($gj >= $gap) {
-                    NativeLiveRange $prev = $sorted [$gj - $gap]
+                    NativeLiveRange $prev = $sorted[$gj - $gap]
                     bool $swap = ($prev->startPos > $cur->startPos) || ($prev->startPos == $cur->startPos && $prev->vreg > $cur->vreg)
                     (!$swap) ? {
                         break
                     }
-                    $sorted [$gj] = $prev
+                    $sorted[$gj] = $prev
                     $gj = $gj - $gap
                 }
-                $sorted [$gj] = $cur
+                $sorted[$gj] = $cur
                 $gi++
             }
             $gap = $gap >> 1
@@ -118,7 +119,7 @@ public class NativeLinearScanAllocator {
 
         int $si = 0
         while ($si < $n) {
-            NativeLiveRange $cur = $sorted [$si]
+            NativeLiveRange $cur = $sorted[$si]
             ($cur->startPos < 0) ? {
                 $si++
                 continue
@@ -128,10 +129,10 @@ public class NativeLinearScanAllocator {
             (!$cur->crossesCall) ? {
                 int $ci = 0
                 while ($ci < count($callerPool)) {
-                    ($callerBusy [$ci] < $cur->startPos) ? {
-                        $chosen = $callerPool [$ci]
-                        $callerBusy [$ci] = $cur->endPos
-                        $callerOwner [$ci] = $cur->vreg
+                    ($callerBusy[$ci] < $cur->startPos) ? {
+                        $chosen = $callerPool[$ci]
+                        $callerBusy[$ci] = $cur->endPos
+                        $callerOwner[$ci] = $cur->vreg
                         break
                     }
                     $ci++
@@ -140,10 +141,10 @@ public class NativeLinearScanAllocator {
             ($chosen < 0) ? {
                 int $ki = 0
                 while ($ki < count($calleePool)) {
-                    ($calleeBusy [$ki] < $cur->startPos) ? {
-                        $chosen = $calleePool [$ki]
-                        $calleeBusy [$ki] = $cur->endPos
-                        $calleeOwner [$ki] = $cur->vreg
+                    ($calleeBusy[$ki] < $cur->startPos) ? {
+                        $chosen = $calleePool[$ki]
+                        $calleeBusy[$ki] = $cur->endPos
+                        $calleeOwner[$ki] = $cur->vreg
                         break
                     }
                     $ki++
@@ -155,19 +156,21 @@ public class NativeLinearScanAllocator {
             ($chosen < 0) ? {
                 int $victimCaller = - 1
                 int $victimCallee = - 1
-                int $cost = $useCost [$cur->vreg]
-                int $last = - 1
+                int $cost = $useCost[$cur->vreg]
+                // El intervalo actual también es candidato: con coste igual,
+                // se expulsa el que termina más tarde (incluido el actual).
+                int $last = $cur->endPos
                 (!$cur->crossesCall) ? {
                     int $ci = 0
                     while ($ci < count($callerPool)) {
-                        int $owner = $callerOwner [$ci]
+                        int $owner = $callerOwner[$ci]
                         ($owner >= 0) ? {
-                            int $other = $useCost [$owner]
-                            ($other < $cost || (($victimCaller >= 0 || $victimCallee >= 0) && $other == $cost && $callerBusy [$ci] > $last)) ? {
+                            int $other = $useCost[$owner]
+                            ($other < $cost || ($other == $cost && $callerBusy[$ci] > $last)) ? {
                                 $victimCaller = $ci
                                 $victimCallee = - 1
                                 $cost = $other
-                                $last = $callerBusy [$ci]
+                                $last = $callerBusy[$ci]
                             }
                         }
                         $ci++
@@ -175,39 +178,39 @@ public class NativeLinearScanAllocator {
                 }
                 int $k = 0
                 while ($k < count($calleePool)) {
-                    int $owner = $calleeOwner [$k]
+                    int $owner = $calleeOwner[$k]
                     ($owner >= 0) ? {
-                        int $other = $useCost [$owner]
-                        ($other < $cost || (($victimCaller >= 0 || $victimCallee >= 0) && $other == $cost && $calleeBusy [$k] > $last)) ? {
+                        int $other = $useCost[$owner]
+                        ($other < $cost || ($other == $cost && $calleeBusy[$k] > $last)) ? {
                             $victimCaller = - 1
                             $victimCallee = $k
                             $cost = $other
-                            $last = $calleeBusy [$k]
+                            $last = $calleeBusy[$k]
                         }
                     }
                     $k++
                 }
                 ($victimCaller >= 0) ? {
-                    $chosen = $callerPool [$victimCaller]
-                    $spill = $callerOwner [$victimCaller]
-                    $callerOwner [$victimCaller] = $cur->vreg
-                    $callerBusy [$victimCaller] = $cur->endPos
+                    $chosen = $callerPool[$victimCaller]
+                    $spill = $callerOwner[$victimCaller]
+                    $callerOwner[$victimCaller] = $cur->vreg
+                    $callerBusy[$victimCaller] = $cur->endPos
                 }
                 : ($victimCallee >= 0) ? {
-                    $chosen = $calleePool [$victimCallee]
-                    $spill = $calleeOwner [$victimCallee]
-                    $calleeOwner [$victimCallee] = $cur->vreg
-                    $calleeBusy [$victimCallee] = $cur->endPos
+                    $chosen = $calleePool[$victimCallee]
+                    $spill = $calleeOwner[$victimCallee]
+                    $calleeOwner[$victimCallee] = $cur->vreg
+                    $calleeBusy[$victimCallee] = $cur->endPos
                 }
             }
             ($chosen >= 0) ? {
-                $this->locations [$cur->vreg] = new NativeVRegLocation($cur->vreg, true, $chosen, 0)
+                $this->locations[$cur->vreg] = new NativeVRegLocation($cur->vreg, true, $chosen, 0)
                 $this->recordIfCalleeSaved($chosen)
             }
             ($chosen < 0 || $spill != $cur->vreg) ? {
                 int $slot = $this->nextSlotOffset
                 $this->nextSlotOffset = $slot + 8
-                $this->locations [$spill] = new NativeVRegLocation($spill, false, - 1, $slot)
+                $this->locations[$spill] = new NativeVRegLocation($spill, false, - 1, $slot)
             }
             $si++
         }
@@ -219,7 +222,7 @@ public class NativeLinearScanAllocator {
         guard ($vreg >= 0 && $vreg < count($this->locations)) : {
             throw "JOSS-RA-001: vreg no asignado: " . strval($vreg)
         }
-        return $this->locations [$vreg]
+        return $this->locations[$vreg]
     }
 
     public func allocSlot() : int {
@@ -237,7 +240,7 @@ public class NativeLinearScanAllocator {
                         return
                     }
                 }
-                $this->usedCalleeSaved [] = $reg
+                $this->usedCalleeSaved[] = $reg
                 return
             }
         }

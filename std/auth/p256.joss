@@ -250,7 +250,12 @@ public class JossP256 {
     private static func nInvMont(array<int> $a): array<int> {
         array<int> $exponent = JossP256::$orderNm2
         array<int> $result = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        self::fCopyTo($result, JossP256::$orderR)
+        array<int> $one = JossP256::$orderR
+        int $i = 0
+        while ($i < 16) {
+            $result[$i] = $one[$i]
+            $i++
+        }
         array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         int $bit = 255
         while ($bit >= 0) {
@@ -338,187 +343,180 @@ public class JossP256 {
         return $borrow == - 1 && $presence != 0
     }
 
-    private static func fCopyTo(array<int> $dst, array<int> $src): void {
+    // Private, per-operation scratch. A field occupies 16 words (128 bytes).
+    // A Jacobian point is three consecutive fields X, Y, Z. No address leaves
+    // this class or survives the arena. Only checked, fixed-width inputs enter.
+    private static func loadField(int $dst, array<int> $src): void {
+        guard (count($src) == 16) : {
+            throw "Invalid P-256 field width"
+        }
         int $i = 0
         while ($i < 16) {
-            $dst[$i] = $src[$i]
+            __joss_mem_write_word($dst + $i * 8, $src[$i])
             $i++
         }
     }
 
-    private static func fSelectTo(array<int> $dst, array<int> $left, array<int> $right, int $mask): void {
+    private static func saveField(int $src): array<int> {
+        array<int> $out = JossP256Field::zero()
         int $i = 0
         while ($i < 16) {
-            int $diff = __joss_bit_xor($left[$i], $right[$i])
-            $dst[$i] = __joss_bit_xor($left[$i], __joss_bit_and($diff, $mask))
+            $out[$i] = __joss_mem_read_word($src + $i * 8)
             $i++
+        }
+        return $out
+    }
+
+    private static func loadPoint(int $dst, JossP256Point $point): void {
+        self::loadField($dst, $point->x)
+        self::loadField($dst + 128, $point->y)
+        self::loadField($dst + 256, $point->z)
+    }
+
+    private static func zeroMask(int $a): int {
+        int $any = 0
+        int $i = 0
+        while ($i < 128) {
+            $any = __joss_bit_or($any, __joss_mem_read_word($a + $i))
+            $i += 8
+        }
+        return ($any - 1) >> 16
+    }
+
+    private static func fCopyTo(int $dst, int $src): void {
+        int $i = 0
+        while ($i < 128) {
+            __joss_mem_write_word($dst + $i, __joss_mem_read_word($src + $i))
+            $i += 8
         }
     }
 
-    private static func fAddTo(array<int> $dst, array<int> $a, array<int> $b): void {
-        array<int> $rOne = JossP256::$fieldROne
+    private static func fSelectTo(int $dst, int $left, int $right, int $mask): void {
+        int $i = 0
+        while ($i < 128) {
+            int $diff = __joss_bit_xor(__joss_mem_read_word($left + $i), __joss_mem_read_word($right + $i))
+            __joss_mem_write_word($dst + $i, __joss_bit_xor(__joss_mem_read_word($left + $i), __joss_bit_and($diff, $mask)))
+            $i += 8
+        }
+    }
+
+    private static func fAddTo(int $dst, int $a, int $b, int $product): void {
+        int $rOne = $product + 256
         int $carry = 0
         int $i = 0
-        while ($i < 16) {
-            int $value = $a[$i] + $b[$i] + $carry
-            $dst[$i] = __joss_bit_and($value, 65535)
+        while ($i < 128) {
+            int $value = __joss_mem_read_word($a + $i) + __joss_mem_read_word($b + $i) + $carry
+            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
             $carry = $value >> 16
-            $i++
+            $i += 8
         }
-        int $addCarry = 0
-        $i = 0
-        while ($i < 16) {
-            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
-            $i++
-        }
-        int $subMask = 0 - ($carry + $addCarry)
-        int $rc = 0
-        $i = 0
-        while ($i < 16) {
-            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
-            $dst[$i] = __joss_bit_and($value, 65535)
-            $rc = $value >> 16
-            $i++
-        }
+        self::normalize($dst, $carry, $rOne)
     }
 
-    private static func fSubTo(array<int> $dst, array<int> $a, array<int> $b): void {
-        array<int> $modulus = JossP256::$fieldPrime
+    private static func fSubTo(int $dst, int $a, int $b, int $product): void {
+        int $modulus = $product + 384
         int $borrow = 0
         int $i = 0
-        while ($i < 16) {
-            int $value = $a[$i] - $b[$i] + $borrow
-            $dst[$i] = __joss_bit_and($value, 65535)
+        while ($i < 128) {
+            int $value = __joss_mem_read_word($a + $i) - __joss_mem_read_word($b + $i) + $borrow
+            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
             $borrow = $value >> 16
-            $i++
+            $i += 8
         }
         int $carry = 0
         $i = 0
-        while ($i < 16) {
-            int $value = $dst[$i] + __joss_bit_and($modulus[$i], $borrow) + $carry
-            $dst[$i] = __joss_bit_and($value, 65535)
+        while ($i < 128) {
+            int $value = __joss_mem_read_word($dst + $i) + __joss_bit_and(__joss_mem_read_word($modulus + $i), $borrow) + $carry
+            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
             $carry = $value >> 16
-            $i++
+            $i += 8
         }
     }
 
-    // Alias-safe for $dst == $a or $dst == $b; $product must be a distinct 32-element scratch buffer.
-    private static func fMulTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
-        array<int> $rOne = JossP256::$fieldROne
-        int $i = 0
-        while ($i < 32) {
-            $product[$i] = 0
-            $i++
-        }
-        $i = 0
-        while ($i < 16) {
-            int $ai = $a[$i]
-            int $j = 0
-            while ($j < 16) {
-                int $index = $i + $j
-                $product[$index] = $product[$index] + $ai * $b[$j]
-                $j++
+    // Fixed 16-word row. The two inputs and the 32-word product are
+    // disjoint. The largest address is product + 120 + 120.
+    private static func accumulate(int $row, int $src, int $j, int $factor): void {
+        unsafe {
+            while ($j < 128) {
+                explicit * int $cell = $row + $j
+                explicit * int $word = $src + $j
+                (* $cell) = (* $cell) + $factor * (* $word)
+                $j += 8
             }
-            $i++
         }
-        $i = 0
-        while ($i < 16) {
-            int $v = $product[$i]
+    }
+
+    // Delaying reduction until all rows are complete allows dst to alias a or b.
+    private static func fMulTo(int $dst, int $a, int $b, int $product): void {
+        JossOS::zeroRaw($product, 256)
+        int $i = 0
+        while ($i < 128) {
+            self::accumulate($product + $i, $b, 0, __joss_mem_read_word($a + $i))
+            $i += 8
+        }
+        self::reduceProduct($dst, $product)
+    }
+
+    private static func fSqTo(int $dst, int $a, int $product): void {
+        JossOS::zeroRaw($product, 256)
+        int $i = 0
+        while ($i < 128) {
+            int $ai = __joss_mem_read_word($a + $i)
+            int $diag = $product + $i + $i
+            __joss_mem_write_word($diag, __joss_mem_read_word($diag) + $ai * $ai)
+            self::accumulate($product + $i, $a, $i + 8, $ai + $ai)
+            $i += 8
+        }
+        self::reduceProduct($dst, $product)
+    }
+
+    private static func reduceProduct(int $dst, int $product): void {
+        int $i = 0
+        int $rOne = $product + 256
+        while ($i < 128) {
+            int $base = $product + $i
+            int $v = __joss_mem_read_word($base)
             int $factor = __joss_bit_and($v, 65535)
-            $product[$i + 1] = $product[$i + 1] + ($v >> 16)
-            $product[$i + 6] = $product[$i + 6] + $factor
-            $product[$i + 12] = $product[$i + 12] + $factor
-            $product[$i + 14] = $product[$i + 14] - $factor
-            $product[$i + 16] = $product[$i + 16] + $factor
-            $i++
+            __joss_mem_write_word($base + 8, __joss_mem_read_word($base + 8) + ($v >> 16))
+            __joss_mem_write_word($base + 48, __joss_mem_read_word($base + 48) + $factor)
+            __joss_mem_write_word($base + 96, __joss_mem_read_word($base + 96) + $factor)
+            __joss_mem_write_word($base + 112, __joss_mem_read_word($base + 112) - $factor)
+            __joss_mem_write_word($base + 128, __joss_mem_read_word($base + 128) + $factor)
+            $i += 8
         }
         int $carry = 0
         $i = 0
-        while ($i < 16) {
-            int $value = $product[$i + 16] + $carry
-            $dst[$i] = __joss_bit_and($value, 65535)
+        while ($i < 128) {
+            int $value = __joss_mem_read_word($product + $i + 128) + $carry
+            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
             $carry = $value >> 16
-            $i++
+            $i += 8
         }
+        self::normalize($dst, $carry, $rOne)
+    }
+
+    private static func normalize(int $dst, int $carry, int $rOne): void {
         int $addCarry = 0
-        $i = 0
-        while ($i < 16) {
-            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
-            $i++
+        int $i = 0
+        while ($i < 128) {
+            $addCarry = (__joss_mem_read_word($dst + $i) + __joss_mem_read_word($rOne + $i) + $addCarry) >> 16
+            $i += 8
         }
         int $subMask = 0 - ($carry + $addCarry)
         int $rc = 0
         $i = 0
-        while ($i < 16) {
-            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
-            $dst[$i] = __joss_bit_and($value, 65535)
+        while ($i < 128) {
+            int $value = __joss_mem_read_word($dst + $i) + __joss_bit_and(__joss_mem_read_word($rOne + $i), $subMask) + $rc
+            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
             $rc = $value >> 16
-            $i++
-        }
-    }
-
-    // Alias-safe for $dst == $a; $product must be a distinct 32-element scratch buffer.
-    private static func fSqTo(array<int> $dst, array<int> $a, array<int> $product): void {
-        array<int> $rOne = JossP256::$fieldROne
-        int $i = 0
-        while ($i < 32) {
-            $product[$i] = 0
-            $i++
-        }
-        $i = 0
-        while ($i < 16) {
-            int $ai = $a[$i]
-            int $diag = $i + $i
-            $product[$diag] = $product[$diag] + $ai * $ai
-            int $twoAi = $ai + $ai
-            int $j = $i + 1
-            while ($j < 16) {
-                int $index = $i + $j
-                $product[$index] = $product[$index] + $twoAi * $a[$j]
-                $j++
-            }
-            $i++
-        }
-        $i = 0
-        while ($i < 16) {
-            int $v = $product[$i]
-            int $factor = __joss_bit_and($v, 65535)
-            $product[$i + 1] = $product[$i + 1] + ($v >> 16)
-            $product[$i + 6] = $product[$i + 6] + $factor
-            $product[$i + 12] = $product[$i + 12] + $factor
-            $product[$i + 14] = $product[$i + 14] - $factor
-            $product[$i + 16] = $product[$i + 16] + $factor
-            $i++
-        }
-        int $carry = 0
-        $i = 0
-        while ($i < 16) {
-            int $value = $product[$i + 16] + $carry
-            $dst[$i] = __joss_bit_and($value, 65535)
-            $carry = $value >> 16
-            $i++
-        }
-        int $addCarry = 0
-        $i = 0
-        while ($i < 16) {
-            $addCarry = ($dst[$i] + $rOne[$i] + $addCarry) >> 16
-            $i++
-        }
-        int $subMask = 0 - ($carry + $addCarry)
-        int $rc = 0
-        $i = 0
-        while ($i < 16) {
-            int $value = $dst[$i] + __joss_bit_and($rOne[$i], $subMask) + $rc
-            $dst[$i] = __joss_bit_and($value, 65535)
-            $rc = $value >> 16
-            $i++
+            $i += 8
         }
     }
 
     // Fermat inversion with p - 2; $dst must be distinct from $a.
-    private static func fInvTo(array<int> $dst, array<int> $a, array<int> $product): void {
+    private static func fInvTo(int $dst, int $a, int $product): void {
         array<int> $exponent = JossP256::$fieldPm2
-        self::fCopyTo($dst, JossP256::$fieldROne)
+        self::fCopyTo($dst, $product + 256)
         int $bit = 255
         while ($bit >= 0) {
             self::fSqTo($dst, $dst, $product)
@@ -530,138 +528,132 @@ public class JossP256 {
     }
 
     // Jacobian doubling for a = -3; safe when $dst aliases $p.
-    private static func doubledInto(JossP256Point $dst, JossP256Point $p, array<int> $delta, array<int> $gamma, array<int> $beta, array<int> $alpha, array<int> $t1, array<int> $t2, array<int> $product) : void {
-        self::fSqTo($delta, $p->z, $product)
-        self::fSqTo($gamma, $p->y, $product)
-        self::fMulTo($beta, $p->x, $gamma, $product)
-        self::fSubTo($t1, $p->x, $delta)
-        self::fAddTo($t2, $p->x, $delta)
+    private static func doubledInto(int $dst, int $p, int $delta, int $gamma, int $beta, int $alpha, int $t1, int $t2, int $product) : void {
+        self::fSqTo($delta, $p + 256, $product)
+        self::fSqTo($gamma, $p + 128, $product)
+        self::fMulTo($beta, $p, $gamma, $product)
+        self::fSubTo($t1, $p, $delta, $product)
+        self::fAddTo($t2, $p, $delta, $product)
         self::fMulTo($alpha, $t1, $t2, $product)
-        self::fAddTo($t1, $alpha, $alpha)
-        self::fAddTo($alpha, $t1, $alpha)
-        self::fAddTo($t1, $p->y, $p->z)
+        self::fAddTo($t1, $alpha, $alpha, $product)
+        self::fAddTo($alpha, $t1, $alpha, $product)
+        self::fAddTo($t1, $p + 128, $p + 256, $product)
         self::fSqTo($t2, $t1, $product)
-        self::fSubTo($t1, $t2, $gamma)
-        self::fSubTo($dst->z, $t1, $delta)
-        self::fAddTo($beta, $beta, $beta)
-        self::fAddTo($beta, $beta, $beta)
-        self::fAddTo($t2, $beta, $beta)
+        self::fSubTo($t1, $t2, $gamma, $product)
+        self::fSubTo($dst + 256, $t1, $delta, $product)
+        self::fAddTo($beta, $beta, $beta, $product)
+        self::fAddTo($beta, $beta, $beta, $product)
+        self::fAddTo($t2, $beta, $beta, $product)
         self::fSqTo($t1, $alpha, $product)
-        self::fSubTo($dst->x, $t1, $t2)
+        self::fSubTo($dst, $t1, $t2, $product)
         self::fSqTo($t2, $gamma, $product)
-        self::fAddTo($t2, $t2, $t2)
-        self::fAddTo($t2, $t2, $t2)
-        self::fAddTo($t2, $t2, $t2)
-        self::fSubTo($t1, $beta, $dst->x)
+        self::fAddTo($t2, $t2, $t2, $product)
+        self::fAddTo($t2, $t2, $t2, $product)
+        self::fAddTo($t2, $t2, $t2, $product)
+        self::fSubTo($t1, $beta, $dst, $product)
         self::fMulTo($t1, $alpha, $t1, $product)
-        self::fSubTo($dst->y, $t1, $t2)
+        self::fSubTo($dst + 128, $t1, $t2, $product)
     }
 
     // Mixed Jacobian-affine addition; safe when $dst aliases $p.
-    private static func addAffineInto(JossP256Point $dst, JossP256Point $p, JossP256Point $affine, JossP256Point $doubledAffine, array<int> $s1, array<int> $s2, array<int> $s3, array<int> $s4, array<int> $s5, array<int> $s6, array<int> $s7, array<int> $s8, array<int> $product): void {
-        int $pZero = JossP256Field::zeroMask($p->z)
-        self::fSqTo($s1, $p->z, $product)
-        self::fMulTo($s2, $affine->x, $s1, $product)
-        self::fMulTo($s7, $affine->y, $p->z, $product)
+    private static func addAffineInto(int $dst, int $p, int $affine, int $doubledAffine, int $s1, int $s2, int $s3, int $s4, int $s5, int $s6, int $s7, int $s8, int $product): void {
+        int $pZero = self::zeroMask($p + 256)
+        self::fSqTo($s1, $p + 256, $product)
+        self::fMulTo($s2, $affine, $s1, $product)
+        self::fMulTo($s7, $affine + 128, $p + 256, $product)
         self::fMulTo($s3, $s7, $s1, $product)
-        self::fSubTo($s2, $s2, $p->x)
+        self::fSubTo($s2, $s2, $p, $product)
         self::fSqTo($s4, $s2, $product)
-        self::fAddTo($s5, $s4, $s4)
-        self::fAddTo($s5, $s5, $s5)
+        self::fAddTo($s5, $s4, $s4, $product)
+        self::fAddTo($s5, $s5, $s5, $product)
         self::fMulTo($s6, $s2, $s5, $product)
-        self::fSubTo($s3, $s3, $p->y)
-        self::fAddTo($s3, $s3, $s3)
-        int $equal = __joss_bit_and(JossP256Field::zeroMask($s2), JossP256Field::zeroMask($s3))
-        self::fMulTo($s5, $p->x, $s5, $product)
-        self::fMulTo($s7, $p->y, $s6, $product)
-        self::fAddTo($s8, $p->z, $s2)
+        self::fSubTo($s3, $s3, $p + 128, $product)
+        self::fAddTo($s3, $s3, $s3, $product)
+        int $equal = __joss_bit_and(self::zeroMask($s2), self::zeroMask($s3))
+        self::fMulTo($s5, $p, $s5, $product)
+        self::fMulTo($s7, $p + 128, $s6, $product)
+        self::fAddTo($s8, $p + 256, $s2, $product)
         self::fSqTo($s8, $s8, $product)
-        self::fSubTo($s8, $s8, $s1)
-        self::fSubTo($dst->z, $s8, $s4)
+        self::fSubTo($s8, $s8, $s1, $product)
+        self::fSubTo($dst + 256, $s8, $s4, $product)
         self::fSqTo($s8, $s3, $product)
-        self::fSubTo($s8, $s8, $s6)
-        self::fAddTo($s6, $s5, $s5)
-        self::fSubTo($dst->x, $s8, $s6)
-        self::fSubTo($s8, $s5, $dst->x)
+        self::fSubTo($s8, $s8, $s6, $product)
+        self::fAddTo($s6, $s5, $s5, $product)
+        self::fSubTo($dst, $s8, $s6, $product)
+        self::fSubTo($s8, $s5, $dst, $product)
         self::fMulTo($s8, $s3, $s8, $product)
-        self::fAddTo($s7, $s7, $s7)
-        self::fSubTo($dst->y, $s8, $s7)
-        self::fSelectTo($dst->x, $dst->x, $doubledAffine->x, $equal)
-        self::fSelectTo($dst->y, $dst->y, $doubledAffine->y, $equal)
-        self::fSelectTo($dst->z, $dst->z, $doubledAffine->z, $equal)
-        self::fSelectTo($dst->x, $dst->x, $affine->x, $pZero)
-        self::fSelectTo($dst->y, $dst->y, $affine->y, $pZero)
-        self::fSelectTo($dst->z, $dst->z, $affine->z, $pZero)
+        self::fAddTo($s7, $s7, $s7, $product)
+        self::fSubTo($dst + 128, $s8, $s7, $product)
+        self::fSelectTo($dst, $dst, $doubledAffine, $equal)
+        self::fSelectTo($dst + 128, $dst + 128, $doubledAffine + 128, $equal)
+        self::fSelectTo($dst + 256, $dst + 256, $doubledAffine + 256, $equal)
+        self::fSelectTo($dst, $dst, $affine, $pZero)
+        self::fSelectTo($dst + 128, $dst + 128, $affine + 128, $pZero)
+        self::fSelectTo($dst + 256, $dst + 256, $affine + 256, $pZero)
     }
 
-    private static func doubled(JossP256Point $p): JossP256Point {
-        JossP256Point $out = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
-        array<int> $s1 = JossP256Field::zero()
-        array<int> $s2 = JossP256Field::zero()
-        array<int> $s3 = JossP256Field::zero()
-        array<int> $s4 = JossP256Field::zero()
-        array<int> $s5 = JossP256Field::zero()
-        array<int> $s6 = JossP256Field::zero()
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        self::doubledInto($out, $p, $s1, $s2, $s3, $s4, $s5, $s6, $product)
-        return $out
+    private static func toAffine(int $point, int $s1, int $s2, int $s3, int $product): void {
+        self::fInvTo($s1, $point + 256, $product)
+        self::fSqTo($s2, $s1, $product)
+        self::fMulTo($point, $point, $s2, $product)
+        self::fMulTo($s3, $s2, $s1, $product)
+        self::fMulTo($point + 128, $point + 128, $s3, $product)
+        self::fCopyTo($point + 256, $product + 256)
     }
 
-    private static func toAffine(JossP256Point $point): JossP256Point {
-        array<int> $inverse = JossP256Field::zero()
-        array<int> $factor = JossP256Field::zero()
-        array<int> $cube = JossP256Field::zero()
-        array<int> $x = JossP256Field::zero()
-        array<int> $y = JossP256Field::zero()
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        self::fInvTo($inverse, $point->z, $product)
-        self::fSqTo($factor, $inverse, $product)
-        self::fMulTo($x, $point->x, $factor, $product)
-        self::fMulTo($cube, $factor, $inverse, $product)
-        self::fMulTo($y, $point->y, $cube, $product)
-        return new JossP256Point($x, $y, JossP256Field::one())
-    }
-
-    private static func multiply(array<int> $scalar, JossP256Point $base): JossP256Point {
+    private static func multiply(array<int> $scalar, JossP256Point $input): JossP256Point {
         guard (self::validScalar($scalar)) : {
             throw "Invalid P-256 private scalar"
         }
-        array<int> $pyInit = JossP256Field::zero()
-        self::fCopyTo($pyInit, JossP256::$fieldROne)
-        JossP256Point $point = new JossP256Point(JossP256Field::zero(), $pyInit, JossP256Field::zero())
-        JossP256Point $twice = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
-        JossP256Point $sum = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
-        JossP256Point $base2 = self::doubled($base)
-        array<int> $s1 = JossP256Field::zero()
-        array<int> $s2 = JossP256Field::zero()
-        array<int> $s3 = JossP256Field::zero()
-        array<int> $s4 = JossP256Field::zero()
-        array<int> $s5 = JossP256Field::zero()
-        array<int> $s6 = JossP256Field::zero()
-        array<int> $s7 = JossP256Field::zero()
-        array<int> $s8 = JossP256Field::zero()
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        // Eight field temporaries, 32 product words and two immutable fields.
+        int $bytes = 1536 + 5 * 384
+        JossRawArena $arena = new JossRawArena($bytes)
+        int $work = $arena->alloc($bytes)
+        defer {
+            ($work != 0) ? {
+                JossOS::zeroRaw($work, $bytes)
+            }
+            $arena->free()
+        }
+        guard ($work != 0) : {
+            throw "P-256 workspace allocation failed"
+        }
+        JossOS::zeroRaw($work, $bytes)
+        int $s1 = $work + 0
+        int $s2 = $work + 128
+        int $s3 = $work + 256
+        int $s4 = $work + 384
+        int $s5 = $work + 512
+        int $s6 = $work + 640
+        int $s7 = $work + 768
+        int $s8 = $work + 896
+        int $product = $work + 1024
+        self::loadField($product + 256, JossP256::$fieldROne)
+        self::loadField($product + 384, JossP256::$fieldPrime)
+        int $point = $work + 1536
+        int $twice = $work + 1920
+        int $sum = $work + 2304
+        int $base = $work + 2688
+        int $base2 = $work + 3072
+        self::loadPoint($base, $input)
+        self::fCopyTo($point + 128, $product + 256)
+        self::doubledInto($base2, $base, $s1, $s2, $s3, $s4, $s5, $s6, $product)
         int $i = 0
         while ($i < 256) {
             int $bit = __joss_bit_and($scalar[$i >> 3] >> (7 - $i % 8), 1)
             self::doubledInto($twice, $point, $s1, $s2, $s3, $s4, $s5, $s6, $product)
             self::addAffineInto($sum, $twice, $base, $base2, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $product)
             int $mask = 0 - $bit
-            self::fSelectTo($point->x, $twice->x, $sum->x, $mask)
-            self::fSelectTo($point->y, $twice->y, $sum->y, $mask)
-            self::fSelectTo($point->z, $twice->z, $sum->z, $mask)
+            self::fSelectTo($point, $twice, $sum, $mask)
+            self::fSelectTo($point + 128, $twice + 128, $sum + 128, $mask)
+            self::fSelectTo($point + 256, $twice + 256, $sum + 256, $mask)
             $i++
         }
-        guard (JossP256Field::zeroMask($point->z) == 0) : {
+        guard (self::zeroMask($point + 256) == 0) : {
             throw "P-256 shared point is at infinity"
         }
-        self::fInvTo($s1, $point->z, $product)
-        self::fSqTo($s2, $s1, $product)
-        self::fMulTo($point->x, $point->x, $s2, $product)
-        self::fMulTo($s3, $s2, $s1, $product)
-        self::fMulTo($point->y, $point->y, $s3, $product)
-        self::fCopyTo($point->z, JossP256::$fieldROne)
-        return $point
+        self::toAffine($point, $s1, $s2, $s3, $product)
+        return new JossP256Point(self::saveField($point), self::saveField($point + 128), JossP256Field::one())
     }
 
     private static func decode(array<int> $publicKey): JossP256Point {
@@ -692,9 +684,9 @@ public class JossP256 {
         guard (self::validBytes($hash32, 32) && self::validScalar($r32) && self::validScalar($s32) && count($pubKey65) == 65) : {
             return false
         }
-        JossP256Point $q = new JossP256Point(JossP256Field::zero(), JossP256Field::one(), JossP256Field::zero())
+        JossP256Point $decoded = new JossP256Point(JossP256Field::zero(), JossP256Field::one(), JossP256Field::zero())
         try {
-            $q = self::decode($pubKey65)
+            $decoded = self::decode($pubKey65)
         }  catch ($err) {
             return false
         }
@@ -705,35 +697,55 @@ public class JossP256 {
         array<int> $wMont = self::nInvMont(self::nMulMont($s, JossP256::$orderR2))
         array<int> $u1 = self::nMulMont($z, $wMont)
         array<int> $u2 = self::nMulMont($r, $wMont)
-        JossP256Point $g = new JossP256Point(JossP256::$baseX, JossP256::$baseY, JossP256Field::one())
-        array<int> $s1 = JossP256Field::zero()
-        array<int> $s2 = JossP256Field::zero()
-        array<int> $s3 = JossP256Field::zero()
-        array<int> $s4 = JossP256Field::zero()
-        array<int> $s5 = JossP256Field::zero()
-        array<int> $s6 = JossP256Field::zero()
-        array<int> $s7 = JossP256Field::zero()
-        array<int> $s8 = JossP256Field::zero()
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        JossP256Point $g2 = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
+        // Eight field temporaries, 32 product words and two immutable fields.
+        int $bytes = 1536 + 7 * 384
+        JossRawArena $arena = new JossRawArena($bytes)
+        int $work = $arena->alloc($bytes)
+        defer {
+            ($work != 0) ? {
+                JossOS::zeroRaw($work, $bytes)
+            }
+            $arena->free()
+        }
+        guard ($work != 0) : {
+            throw "P-256 workspace allocation failed"
+        }
+        JossOS::zeroRaw($work, $bytes)
+        int $s1 = $work + 0
+        int $s2 = $work + 128
+        int $s3 = $work + 256
+        int $s4 = $work + 384
+        int $s5 = $work + 512
+        int $s6 = $work + 640
+        int $s7 = $work + 768
+        int $s8 = $work + 896
+        int $product = $work + 1024
+        self::loadField($product + 256, JossP256::$fieldROne)
+        self::loadField($product + 384, JossP256::$fieldPrime)
+        int $g = $work + 1536
+        int $q = $work + 1920
+        int $g2 = $work + 2304
+        int $q2 = $work + 2688
+        int $gq = $work + 3072
+        int $gq2 = $work + 3456
+        int $point = $work + 3840
+        self::loadPoint($q, $decoded)
+        self::loadField($g, JossP256::$baseX)
+        self::loadField($g + 128, JossP256::$baseY)
+        self::fCopyTo($g + 256, $product + 256)
+        self::fCopyTo($point + 128, $product + 256)
         self::doubledInto($g2, $g, $s1, $s2, $s3, $s4, $s5, $s6, $product)
-        JossP256Point $q2 = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
         self::doubledInto($q2, $q, $s1, $s2, $s3, $s4, $s5, $s6, $product)
-        JossP256Point $gqJac = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
-        self::addAffineInto($gqJac, $g, $q, $q2, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $product)
-        array<int> $pyInit = JossP256Field::zero()
-        self::fCopyTo($pyInit, JossP256::$fieldROne)
-        JossP256Point $point = new JossP256Point(JossP256Field::zero(), $pyInit, JossP256Field::zero())
-        (JossP256Field::zeroMask($gqJac->z) == - 1) ? {
+        self::addAffineInto($gq, $g, $q, $q2, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $product)
+        (self::zeroMask($gq + 256) == - 1) ? {
             // Q == -G, so u1*G + u2*Q = (u1 - u2)*G.
             array<int> $diffScalar = self::nSub($u1, $u2)
             guard (JossP256Field::zeroMask($diffScalar) == 0) : {
                 return false
             }
-            $point = self::multiply(self::limbsToBytes32($diffScalar), $g)
+            self::loadPoint($point, self::multiply(self::limbsToBytes32($diffScalar), new JossP256Point(JossP256::$baseX, JossP256::$baseY, JossP256Field::one())))
         } : {
-            JossP256Point $gq = self::toAffine($gqJac)
-            JossP256Point $gq2 = new JossP256Point(JossP256Field::zero(), JossP256Field::zero(), JossP256Field::zero())
+            self::toAffine($gq, $s1, $s2, $s3, $product)
             self::doubledInto($gq2, $gq, $s1, $s2, $s3, $s4, $s5, $s6, $product)
             array<int> $u1Bytes = self::limbsToBytes32($u1)
             array<int> $u2Bytes = self::limbsToBytes32($u2)
@@ -756,22 +768,22 @@ public class JossP256 {
                     }
                 }
                 : ($pair != 0) ? {
-                    JossP256Point $init = ($pair == 1) ? $g : (($pair == 2) ? $q : $gq)
-                    self::fCopyTo($point->x, $init->x)
-                    self::fCopyTo($point->y, $init->y)
-                    self::fCopyTo($point->z, $init->z)
+                    int $init = ($pair == 1) ? $g : (($pair == 2) ? $q : $gq)
+                    self::fCopyTo($point, $init)
+                    self::fCopyTo($point + 128, $init + 128)
+                    self::fCopyTo($point + 256, $init + 256)
                     $started = true
                 }
                 $i++
             }
         }
-        guard (JossP256Field::zeroMask($point->z) == 0) : {
+        guard (self::zeroMask($point + 256) == 0) : {
             return false
         }
-        self::fInvTo($s1, $point->z, $product)
+        self::fInvTo($s1, $point + 256, $product)
         self::fSqTo($s2, $s1, $product)
-        self::fMulTo($s3, $point->x, $s2, $product)
-        array<int> $rx = self::limbsToBytes32(self::nReduce(self::bytes32ToLimbs(JossP256Field::encode($s3)), 0))
+        self::fMulTo($s3, $point, $s2, $product)
+        array<int> $rx = self::limbsToBytes32(self::nReduce(self::bytes32ToLimbs(JossP256Field::encode(self::saveField($s3))), 0))
         int $diff = 0
         int $idx = 0
         while ($idx < 32) {

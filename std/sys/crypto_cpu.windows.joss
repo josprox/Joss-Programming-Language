@@ -1,0 +1,8 @@
+extern "win64" library "KERNEL32.dll" {
+private func __joss_win_IsProcessorFeaturePresent(int $feature): int
+}
+
+// PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE includes AES and PMULL.
+public func joss_crypto_arm_features(): int {
+    return (__joss_win_IsProcessorFeaturePresent(30) != 0) ? 3 : 0
+}

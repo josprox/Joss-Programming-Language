@@ -2,20 +2,16 @@
 // Registers hooks in JossTLSSocketHooks lazily so plain TCP programs never
 // pull std/auth/ into the reachable compilation graph.
 public class JossPureTLSRegistry {
-    private static int $lock = 0
     private static int $nextId = 1
     private static bool $hooksRegistered = false
     private static map<string, JossPureTLSSession> $sessions = {
 }
 
 private static func mutex(): int {
-    (JossPureTLSRegistry::$lock == 0) ? {
-        JossPureTLSRegistry::$lock = fn_Mutex_new()
-    }
-    return JossPureTLSRegistry::$lock
+    return JossX509Store::registryMutex()
 }
 
-public static func ensureHooks() : void {
+public static func ensureHooks(): void {
     int $lock = self::mutex()
     fn_Mutex_lock($lock)
     defer fn_Mutex_unlock($lock)
@@ -128,6 +124,10 @@ public static func take(int $id) : JossPureTLSSession|null {
 }
 
 public func __joss_native_Socket_tls(string $host, string $port) : mixed {
+    return __joss_open_tls_transport($host, $port, null, null)
+}
+
+public func __joss_open_tls_transport(string $host, string $port, JossX509Store? $trust, JossTLSResumeCache? $cache) : mixed {
     int $portNum = intval($port)
     guard ($portNum > 0 && $portNum <= 65535) : {
         return null
@@ -144,7 +144,7 @@ public func __joss_native_Socket_tls(string $host, string $port) : mixed {
     JossRequestMetrics? $trace = JossRequestMetrics::$active
     int $hsStartNs = ($trace != null) ? __joss_clock_monotonic_ns() : - 1
     try {
-        $session = JossPureTLSSession::dial($host, $portNum, null)
+        $session = JossPureTLSSession::dial($host, $portNum, $trust, $cache)
     }  catch ($err) {
         ($hsStartNs >= 0) ? {
             int $hsEndNs = __joss_clock_monotonic_ns()

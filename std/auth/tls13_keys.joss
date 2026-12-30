@@ -1,35 +1,54 @@
-// RFC 8446 TLS 1.3 SHA-256 key schedule for an ephemeral handshake without PSK.
+// RFC 8446 TLS 1.3 SHA-256/SHA-384 key schedule for ephemeral key exchange with optional resumption.
 public record JossTLS13TrafficSecrets(array<int> $client, array<int> $server)
 
 public class JossTLS13KeySchedule {
     private array<int> $handshake
     private array<int> $master
 
-    public func Init(array<int> $sharedSecret): void {
+    private int $hashLen
+
+    public static func hashLength(int $suite): int {
+        guard ($suite == 4865 || $suite == 4866 || $suite == 4867) : {
+            throw "Unsupported TLS 1.3 cipher suite"
+        }
+        return ($suite == 4866) ? 48 : 32
+    }
+
+    public func transcriptHash(array<int> $data): array<int> {
+        return ($this->hashLen == 48) ? __joss_sha384_bytes($data) : __joss_sha256_bytes($data)
+    }
+
+    public func Init(array<int> $sharedSecret, int $suite = 4867, array<int> $psk = []): void {
+        int $width = self::hashLength($suite)
+        $this->hashLen = $width
         guard (count($sharedSecret) == 32) : {
-            throw "TLS 1.3 requires a 32-byte X25519 shared secret"
+            throw "TLS 1.3 requires a 32-byte ECDHE shared secret"
         }
         array<int> $empty = []
         array<int> $zero = []
         int $index = 0
-        while ($index < 32) {
+        while ($index < $width) {
             $zero[] = 0
             $index++
         }
-        array<int> $emptyHash = __joss_sha256_bytes($empty)
-        array<int> $earlySecret = JossHKDF::extract($zero, $zero)
-        array<int> $salt = JossHKDF::expandTLS13Label($earlySecret, "derived", $emptyHash, 32)
-        $this->handshake = JossHKDF::extract($salt, $sharedSecret)
-        $salt = JossHKDF::expandTLS13Label($this->handshake, "derived", $emptyHash, 32)
-        $this->master = JossHKDF::extract($salt, $zero)
+        array<int> $emptyHash = $this->transcriptHash($empty)
+        guard (count($psk) == 0 || count($psk) == $width) : {
+            throw "Invalid TLS PSK hash length"
+        }
+        array<int> $earlySecret = JossHKDF::extract($zero, (count($psk) == 0) ? $zero : $psk, $width)
+        array<int> $salt = JossHKDF::expandTLS13Label($earlySecret, "derived", $emptyHash, $width, $width)
+        $this->handshake = JossHKDF::extract($salt, $sharedSecret, $width)
+        $salt = JossHKDF::expandTLS13Label($this->handshake, "derived", $emptyHash, $width, $width)
+        $this->master = JossHKDF::extract($salt, $zero, $width)
     }
 
     private static func traffic(array<int> $secret, array<int> $hash, string $phase): JossTLS13TrafficSecrets {
-        guard (count($hash) == 32) : {
-            throw "TLS 1.3 requires a SHA-256 transcript hash"
+        int $width = count($secret)
+        guard (count($hash) == $width) : {
+            throw "TLS 1.3 transcript hash length mismatch"
         }
-        array<int> $client = JossHKDF::expandTLS13Label($secret, "c " . $phase . " traffic", $hash, 32)
-        array<int> $server = JossHKDF::expandTLS13Label($secret, "s " . $phase . " traffic", $hash, 32)
+        array<int> $client = JossHKDF::expandTLS13Label($secret, "c " . $phase . " traffic", $hash, $width, $width)
+        array<int> $server = JossHKDF::expandTLS13Label($secret, "s " . $phase . " traffic", $hash, $width, $width)
         return new JossTLS13TrafficSecrets($client, $server)
     }
 
@@ -41,23 +60,29 @@ public class JossTLS13KeySchedule {
         return self::traffic($this->master, $serverFinishedHash, "ap")
     }
 
+    public func resumptionMaster(array<int> $transcript): array<int> {
+        return JossHKDF::expandTLS13Label($this->master, "res master", $this->transcriptHash($transcript), $this->hashLen, $this->hashLen)
+    }
+
     public static func finished(array<int> $trafficSecret, array<int> $hash): array<int> {
-        guard (count($trafficSecret) == 32 && count($hash) == 32) : {
-            throw "TLS 1.3 Finished requires SHA-256 traffic secret and transcript hash"
+        int $width = count($trafficSecret)
+        guard (($width == 32 || $width == 48) && count($hash) == $width) : {
+            throw "TLS 1.3 Finished traffic secret or transcript length mismatch"
         }
         array<int> $empty = []
-        array<int> $key = JossHKDF::expandTLS13Label($trafficSecret, "finished", $empty, 32)
-        return __joss_hmac_sha256_bytes($key, $hash)
+        array<int> $key = JossHKDF::expandTLS13Label($trafficSecret, "finished", $empty, $width, $width)
+        return ($width == 48) ? __joss_hmac_sha384_bytes($key, $hash) : __joss_hmac_sha256_bytes($key, $hash)
     }
 
     public static func verifyFinished(array<int> $trafficSecret, array<int> $hash, array<int> $verifyData): void {
-        guard (count($verifyData) == 32) : {
+        int $width = count($trafficSecret)
+        guard (count($verifyData) == $width) : {
             throw "TLS 1.3 Finished verification failed"
         }
         array<int> $expected = self::finished($trafficSecret, $hash)
         int $difference = 0
         int $index = 0
-        while ($index < 32) {
+        while ($index < $width) {
             $difference = __joss_bit_or($difference, __joss_bit_xor($verifyData[$index], $expected[$index]))
             $index++
         }
@@ -70,7 +95,7 @@ public class JossTLS13KeySchedule {
         ($suite == 4865) ? {
             return 16
         }
-        guard ($suite == 4867) : {
+        guard ($suite == 4867 || $suite == 4866) : {
             throw "Unsupported TLS 1.3 cipher suite"
         }
         return 32

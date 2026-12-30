@@ -1,0 +1,168 @@
+// These are physical instructions selected by Joss Native, not library calls.
+// Arguments are managed arrays; no address escapes into application code.
+extern "C" library "" {
+private func joss_crypto_cpuid(): int
+private func joss_crypto_aes128(array<int> $roundKeys, array<int> $block): void
+private func joss_crypto_aes256(array<int> $roundKeys, array<int> $block): void
+private func joss_crypto_clmul64(int $left, int $right, array<int> $product): void
+}
+
+public class JossCryptoHardware {
+    private int $features = 0
+
+    public func Init(bool $forcePortable = false): void {
+        $this->features = 0
+        ($forcePortable) ? {
+            return
+        }
+        int $ecx = joss_crypto_cpuid()
+        ($ecx == - 1) ? {
+            int $flags = joss_crypto_arm_features()
+            ($flags >= 0 && $flags <= 3) ? {
+                $this->features = $flags
+            }
+            return
+        }
+        guard ($ecx >= 0 && $ecx <= 4294967295) : {
+            return
+        }
+        // CPUID(1).ECX: AES-NI at bit 25 and PCLMULQDQ at bit 1.
+        $this->features = __joss_bit_and($ecx >> 25, 1) + __joss_bit_and($ecx, 2)
+    }
+
+    public func hasAES() : bool {
+        return __joss_bit_and($this->features, 1) != 0
+    }
+
+    public func hasCLMUL() : bool {
+        return __joss_bit_and($this->features, 2) != 0
+    }
+
+    public func encrypt(array<int> $keys, array<int> $block): void {
+        guard (__joss_bit_and($this->features, 1) != 0 && count($block) == 2) : {
+            throw "Hardware AES unavailable or invalid block size"
+        }
+        (count($keys) == 22) ? {
+            joss_crypto_aes128($keys, $block)
+            return
+        }
+        guard (count($keys) == 30) : {
+            throw "Invalid hardware AES round keys"
+        }
+        joss_crypto_aes256($keys, $block)
+    }
+
+    // GCM numbers polynomial coefficients from the most significant bit of
+    // each byte. Reverse bits within each byte, preserving byte order.
+    public static func reflectBytes(int $word): int {
+        int $x = __joss_bit_or(__joss_bit_and($word >> 1, 6148914691236517205), __joss_bit_and($word, 6148914691236517205) << 1)
+        $x = __joss_bit_or(__joss_bit_and($x >> 2, 3689348814741910323), __joss_bit_and($x, 3689348814741910323) << 2)
+        return __joss_bit_or(__joss_bit_and($x >> 4, 1085102592571150095), __joss_bit_and($x, 1085102592571150095) << 4)
+    }
+
+    // Three carryless products and reduction modulo x^128+x^7+x^2+x+1.
+    // The two scratch words belong to the current authentication operation.
+    private static func multiplyWords(int $a, int $b, int $c, int $d, array<int> $scratch): void {
+        joss_crypto_clmul64($a, $c, $scratch)
+        int $z0 = $scratch[0]
+        int $z1 = $scratch[1]
+        joss_crypto_clmul64($b, $d, $scratch)
+        int $z2 = $scratch[0]
+        int $z3 = $scratch[1]
+        joss_crypto_clmul64(__joss_bit_xor($a, $b), __joss_bit_xor($c, $d), $scratch)
+        int $mid0 = __joss_bit_xor($scratch[0], __joss_bit_xor($z0, $z2))
+        int $mid1 = __joss_bit_xor($scratch[1], __joss_bit_xor($z1, $z3))
+        $z1 = __joss_bit_xor($z1, $mid0)
+        $z2 = __joss_bit_xor($z2, $mid1)
+        int $overflow = self::spill($z3)
+        int $low = __joss_bit_xor($z2, $overflow)
+        $scratch[0] = __joss_bit_xor($z0, self::fold($low))
+        $scratch[1] = __joss_bit_xor($z1, __joss_bit_xor(self::fold($z3), self::spill($z2)))
+    }
+
+    private static func fold(int $x): int {
+        return __joss_bit_xor(__joss_bit_xor($x, $x << 1), __joss_bit_xor($x << 2, $x << 7))
+    }
+
+    private static func spill(int $x): int {
+        return __joss_bit_xor(__joss_bit_and($x >> 63, 1), __joss_bit_xor(__joss_bit_and($x >> 62, 3), __joss_bit_and($x >> 57, 127)))
+    }
+
+    public func multiply(int $a, int $b, int $c, int $d, array<int> $state): void {
+        guard (__joss_bit_and($this->features, 2) != 0 && count($state) == 2) : {
+            throw "Hardware carryless multiply unavailable or invalid result size"
+        }
+        self::multiplyWords($a, $b, $c, $d, $state)
+    }
+
+    // Only full blocks enter this loop. The state is reflected on entry and
+    // exit, so each input word needs just one bit reversal during the scan.
+    public func hashBlocks(string $source, int $start, int $length, int $c, int $d, array<int> $state): void {
+        guard (__joss_bit_and($this->features, 2) != 0 && count($state) == 2 && $start >= 0 && $length > 0 && $length % 16 == 0 && $length <= __joss_view_size($source) - $start) : {
+            throw "Invalid hardware GHASH request"
+        }
+        string $owner = $source
+        int $base = __joss_view_base($owner) + $start
+        (__joss_bit_and($base, 7) != 0) ? {
+            $owner = __joss_view_snapshot($base, $length)
+            $base = __joss_view_base($owner)
+        }
+        guard (__joss_bit_and($base, 7) == 0) : {
+            throw "Unaligned GHASH snapshot"
+        }
+        array<int> $scratch = [$state[0], $state[1]]
+        int $end = $base + $length
+        while ($base < $end) {
+            int $a = __joss_bit_xor($scratch[0], self::reflectBytes(__joss_mem_read_word($base)))
+            int $b = __joss_bit_xor($scratch[1], self::reflectBytes(__joss_mem_read_word($base + 8)))
+            self::multiplyWords($a, $b, $c, $d, $scratch)
+            $base += 16
+        }
+        $state[0] = $scratch[0]
+        $state[1] = $scratch[1]
+    }
+
+    // The caller has validated the nonce. Use an aligned, bounded temporary
+    // for the last partial block too, never touching bytes past the input.
+    public func ctr(array<int> $keys, int $prefix, int $suffix, string $source, int $start, int $length): string {
+        int $width = count($keys)
+        guard (__joss_bit_and($this->features, 1) != 0 && ($width == 22 || $width == 30) && $start >= 0 && $length > 0 && $length <= 68719476704 && $length <= __joss_view_size($source) - $start) : {
+            throw "Invalid hardware AES counter request"
+        }
+        int $capacity = __joss_bit_and($length + 15, - 16)
+        JossRawArena $arena = new JossRawArena($capacity)
+        int $base = $arena->alloc($capacity)
+        defer {
+            $arena->free()
+        }
+        guard ($base != 0 && __joss_bit_and($base, 7) == 0) : {
+            throw "Invalid AES counter buffer"
+        }
+        JossOS::copyRaw($base, __joss_view_base($source) + $start, $length)
+        ($length < $capacity) ? {
+            JossOS::zeroRaw($base + $length, $capacity - $length)
+        }
+        array<int> $block = [0, 0]
+        int $tail = __joss_bit_and($suffix, 4294967295)
+        int $counter = 2
+        int $at = $base
+        int $end = $base + $capacity
+        while ($at < $end) {
+            int $be = (__joss_bit_and($counter, 255) << 24) + (__joss_bit_and($counter >> 8, 255) << 16) + (__joss_bit_and($counter >> 16, 255) << 8) + ($counter >> 24)
+            $block[0] = $prefix
+            $block[1] = __joss_bit_or($tail, $be << 32)
+            ($width == 22) ? {
+                joss_crypto_aes128($keys, $block)
+            } : {
+                joss_crypto_aes256($keys, $block)
+            }
+            __joss_mem_write_word($at, __joss_bit_xor($block[0], __joss_mem_read_word($at)))
+            __joss_mem_write_word($at + 8, __joss_bit_xor($block[1], __joss_mem_read_word($at + 8)))
+            $at += 16
+            $counter++
+        }
+        string $result = __joss_view_snapshot($base, $length)
+        JossOS::zeroRaw($base, $capacity)
+        return $result
+    }
+}

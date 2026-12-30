@@ -30,8 +30,9 @@ var windowsImports = map[string]windowsImport{
 	"__joss_win_ioctlsocket":     {socketWindowsEvents, winSockets, []string{"int", "int", "int"}},
 	"__joss_win_getsockopt":      {socketWindowsEvents, winSockets, []string{"int", "int", "int", "int", "int"}},
 
-	"__joss_win_GetProcessAffinityMask":  {"<std/sys/worker_capacity.windows.joss>", winKernel, []string{"int", "explicit *int", "explicit *int"}},
-	"__joss_win_GetActiveProcessorCount": {"<std/sys/worker_capacity.windows.joss>", winKernel, []string{"int"}},
+	"__joss_win_GetProcessAffinityMask":    {"<std/sys/worker_capacity.windows.joss>", winKernel, []string{"int", "explicit *int", "explicit *int"}},
+	"__joss_win_GetActiveProcessorCount":   {"<std/sys/worker_capacity.windows.joss>", winKernel, []string{"int"}},
+	"__joss_win_IsProcessorFeaturePresent": {"<std/sys/crypto_cpu.windows.joss>", winKernel, []string{"int"}},
 
 	"__joss_win_DeleteFileA":      {"<std/sys/file_control.windows.joss>", winKernel, []string{"string"}},
 	"__joss_win_MoveFileExA":      {"<std/sys/file_control.windows.joss>", winKernel, []string{"string", "string", "int"}},

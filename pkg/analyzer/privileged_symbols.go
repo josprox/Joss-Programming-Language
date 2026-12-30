@@ -367,6 +367,14 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 	"__joss_file_syscall_rmdir":        domainFile,
 	"__joss_file_syscall_fcntl":        domainFile,
 
+	// Checked crypto instruction wrappers and their platform probes.
+	"joss_crypto_cpuid":                    domainTLS,
+	"joss_crypto_arm_features":             domainTLS,
+	"joss_crypto_aes128":                   domainTLS,
+	"joss_crypto_aes256":                   domainTLS,
+	"joss_crypto_clmul64":                  domainTLS,
+	"__joss_win_IsProcessorFeaturePresent": domainTLS,
+
 	// scheduler: task queue and cancellation primitives
 	"joss_task_cancel_address":           domainScheduler,
 	"joss_atomic_i32_load_callback":      domainScheduler,

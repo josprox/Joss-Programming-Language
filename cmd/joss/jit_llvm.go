@@ -22,6 +22,10 @@ import (
 	"github.com/jossecurity/joss/pkg/viewtemplate"
 )
 
+func buildCacheDisabled() bool {
+	return os.Getenv("JOSS_NO_BUILD_CACHE") == "1"
+}
+
 func nativeHotReloadEnabled() bool {
 	return strings.TrimSpace(os.Getenv("JOSS_HOT_RELOAD_URL")) != ""
 }
@@ -163,6 +167,35 @@ func executeViaNativeLLVMJITWithProfiler(irProg *ir.Program, prepared *semantica
 	target := native.HostTarget()
 	if err := native.ValidateAOTCapabilitiesForBackend(irProg, target, native.BackendNative); err != nil {
 		return false, 0, err
+	}
+
+	if buildCacheDisabled() {
+		buildStart := time.Now()
+		if os.Getenv("JOSS_SERVER_MODE") == "1" {
+			fmt.Println("⚡ [JIT] Compilando binario nativo de desarrollo sin caché (JOSS_NO_BUILD_CACHE=1)...")
+		}
+		tmpFile, err := os.CreateTemp("", "joss-jit-nocache-*"+map[bool]string{true: ".exe"}[runtime.GOOS == "windows"])
+		if err != nil {
+			return false, 0, err
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(tmpPath)
+		if _, buildErr := native.BuildProgram(irProg, native.BuildOptions{
+			Target:           target,
+			Backend:          native.BackendNative,
+			OutputPath:       tmpPath,
+			FastJIT:          true,
+			GUI:              enableGUI,
+			CompilerProfiler: profiler,
+		}); buildErr != nil {
+			return false, 0, buildErr
+		}
+		if os.Getenv("JOSS_SERVER_MODE") == "1" {
+			fmt.Printf("⚡ [JIT] Binario listo en %dms.\n", time.Since(buildStart).Milliseconds())
+		}
+		exitCode, err := executeLinkedNativeJIT(tmpPath)
+		return true, exitCode, err
 	}
 
 	if cachePath == "" {

@@ -88,6 +88,12 @@ private static func relay(Socket $client, string $request, int $port): void {
 }
 
 public static func start() : void {
+    defer {
+        mixed $stopClient = JossHTTPClientLifetime::$onStop
+        ($stopClient != null) ? {
+            $stopClient()
+        }
+    }
     var $portStr = env("PORT")
     var $port = ($portStr != null && strlen($portStr) > 0) ? intval($portStr) : 80
     try {

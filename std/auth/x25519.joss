@@ -150,63 +150,117 @@ public class JossX25519 {
         $out[0] = $out[0] + $high * 38
     }
 
-    // Alias-safe for $dst == $a or $dst == $b; $product must be a distinct 31-element scratch buffer.
-    private static func multiplyTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
+    // Fold high coefficients and propagate the first carry as each
+    // limb is written. All products are complete before $dst is changed.
+    private static func reduceProduct(array<int> $dst, array<int> $product): void {
+        int $carry = 0
         int $i = 0
-        while ($i < 31) {
-            $product[$i] = 0
-            $i++
-        }
-        $i = 0
-        while ($i < 16) {
-            int $ai = $a[$i]
-            int $j = 0
-            while ($j < 16) {
-                int $index = $i + $j
-                $product[$index] = $product[$index] + $ai * $b[$j]
-                $j++
-            }
-            $i++
-        }
-        $i = 0
         while ($i < 15) {
-            $dst[$i] = $product[$i] + 38 * $product[$i + 16]
+            int $limb = $product[$i] + 38 * $product[$i + 16] + $carry
+            $dst[$i] = __joss_bit_and($limb, 65535)
+            $carry = $limb >> 16
             $i++
         }
-        $dst[15] = $product[15]
-        self::carry($dst)
+        int $top = $product[15] + $carry
+        $dst[15] = __joss_bit_and($top, 65535)
+        $dst[0] = $dst[0] + ($top >> 16) * 38
         self::carry($dst)
     }
 
-    // Symmetric schoolbook squaring; alias-safe for $dst == $a with distinct 31-element $product.
-    private static func squareTo(array<int> $dst, array<int> $a, array<int> $product): void {
+    // Each row completes one coefficient. Keep its remaining 15 partial
+    // sums in locals and slide them down one position for the next row.
+    // This overwrites all 31 scratch words and permits $dst to alias either input.
+    private static func multiplyTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
+        int $p0 = 0
+        int $p1 = 0
+        int $p2 = 0
+        int $p3 = 0
+        int $p4 = 0
+        int $p5 = 0
+        int $p6 = 0
+        int $p7 = 0
+        int $p8 = 0
+        int $p9 = 0
+        int $p10 = 0
+        int $p11 = 0
+        int $p12 = 0
+        int $p13 = 0
+        int $p14 = 0
         int $i = 0
-        while ($i < 31) {
-            $product[$i] = 0
+        while ($i < 16) {
+            int $ai = $a[$i]
+            $product[$i] = $p0 + $ai * $b[0]
+            $p0 = $p1 + $ai * $b[1]
+            $p1 = $p2 + $ai * $b[2]
+            $p2 = $p3 + $ai * $b[3]
+            $p3 = $p4 + $ai * $b[4]
+            $p4 = $p5 + $ai * $b[5]
+            $p5 = $p6 + $ai * $b[6]
+            $p6 = $p7 + $ai * $b[7]
+            $p7 = $p8 + $ai * $b[8]
+            $p8 = $p9 + $ai * $b[9]
+            $p9 = $p10 + $ai * $b[10]
+            $p10 = $p11 + $ai * $b[11]
+            $p11 = $p12 + $ai * $b[12]
+            $p12 = $p13 + $ai * $b[13]
+            $p13 = $p14 + $ai * $b[14]
+            $p14 = $ai * $b[15]
             $i++
         }
-        $i = 0
+        $product[16] = $p0
+        $product[17] = $p1
+        $product[18] = $p2
+        $product[19] = $p3
+        $product[20] = $p4
+        $product[21] = $p5
+        $product[22] = $p6
+        $product[23] = $p7
+        $product[24] = $p8
+        $product[25] = $p9
+        $product[26] = $p10
+        $product[27] = $p11
+        $product[28] = $p12
+        $product[29] = $p13
+        $product[30] = $p14
+        self::reduceProduct($dst, $product)
+    }
+
+    // The first row initializes coefficients 0..15. Each subsequent
+    // row introduces one new high coefficient and updates prior sums.
+    private static func squareTo(array<int> $dst, array<int> $a, array<int> $product): void {
+        int $first = $a[0]
+        $product[0] = $first * $first
+        int $twice = $first + $first
+        int $i = 1
         while ($i < 16) {
+            $product[$i] = $twice * $a[$i]
+            $i++
+        }
+        $i = 1
+        while ($i < 15) {
             int $ai = $a[$i]
             int $diag = $i + $i
             $product[$diag] = $product[$diag] + $ai * $ai
             int $twoAi = $ai + $ai
             int $j = $i + 1
-            while ($j < 16) {
+            while ($j + 3 < 15) {
+                int $index = $i + $j
+                $product[$index] = $product[$index] + $twoAi * $a[$j]
+                $product[$index + 1] = $product[$index + 1] + $twoAi * $a[$j + 1]
+                $product[$index + 2] = $product[$index + 2] + $twoAi * $a[$j + 2]
+                $product[$index + 3] = $product[$index + 3] + $twoAi * $a[$j + 3]
+                $j += 4
+            }
+            while ($j < 15) {
                 int $index = $i + $j
                 $product[$index] = $product[$index] + $twoAi * $a[$j]
                 $j++
             }
+            $product[$i + 15] = $twoAi * $a[15]
             $i++
         }
-        $i = 0
-        while ($i < 15) {
-            $dst[$i] = $product[$i] + 38 * $product[$i + 16]
-            $i++
-        }
-        $dst[15] = $product[15]
-        self::carry($dst)
-        self::carry($dst)
+        $product[30] = $a[15] * $a[15]
+        self::reduceProduct($dst, $product)
     }
 
     private static func mul121665To(array<int> $dst, array<int> $a): void {

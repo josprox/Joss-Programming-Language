@@ -162,6 +162,16 @@ dependências de OpenSSL ou `crypt32.dll`.
 `--native` força o servidor Joss e encerra com diagnóstico quando o JIT não
 suporta uma capacidade necessária.
 
+O caminho HTTP nativo reutiliza conexões HTTPS por origem por meio de um pool
+limitado, respeita `Content-Length` e `Transfer-Encoding: chunked`, incluindo
+seus trailers, e descarta a sessão quando a resposta fica incompleta. A
+verificação X.509 mantém a validação completa e aceita RSA com SHA-384,
+SHA-512 e RSA-PSS, além de ECDSA P-384 com SHA-384. As suítes TLS
+AES-GCM-SHA256/SHA384 usam `JossCryptoHardware` quando o destino declara
+AES-NI/AES e CLMUL/PMULL; caso contrário, selecionam a implementação portátil
+da mesma biblioteca Joss. Os testes comparam os dois caminhos em JIT e AOT e
+preservam resultados e erros byte a byte.
+
 O lowering remove funções IR inalcançáveis em projetos de console e web. As
 raízes são `main` e, quando existe, `__joss_http_dispatch`; helpers de views e
 assets são mantidos somente quando alcançáveis a partir dessas raízes. Assim,

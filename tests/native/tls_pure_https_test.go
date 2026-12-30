@@ -140,28 +140,36 @@ func mustEncodeKeyPEM(t *testing.T, key crypto.Signer) []byte {
 
 func newRSAFixture(t *testing.T, bits int, notBefore, notAfter time.Time, dnsNames []string, ips []net.IP) pureTLSFixture {
 	t.Helper()
+	return newSignedHTTPSFixture(t, fmt.Sprintf("Joss Test RSA-%d CA", bits), mustGenerateRSAKey(t, bits), mustGenerateRSAKey(t, bits), x509.SHA256WithRSA, notBefore, notAfter, dnsNames, ips)
+}
+
+func newECDSAFixture(t *testing.T, notBefore, notAfter time.Time, dnsNames []string, ips []net.IP) pureTLSFixture {
+	t.Helper()
+	return newSignedHTTPSFixture(t, "Joss Test ECDSA P-256 CA", mustGenerateECDSAKey(t), mustGenerateECDSAKey(t), x509.ECDSAWithSHA256, notBefore, notAfter, dnsNames, ips)
+}
+
+func newSignedHTTPSFixture(t *testing.T, caName string, caKey, leafKey crypto.Signer, alg x509.SignatureAlgorithm, notBefore, notAfter time.Time, dnsNames []string, ips []net.IP) pureTLSFixture {
+	t.Helper()
 	now := time.Now().UTC()
-	caKey := mustGenerateRSAKey(t, bits)
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: fmt.Sprintf("Joss Test RSA-%d CA", bits)},
-		SignatureAlgorithm:    x509.SHA256WithRSA,
+		Subject:               pkix.Name{CommonName: caName},
+		SignatureAlgorithm:    alg,
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
-	caDER, caCert := mustSignCert(t, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	caDER, caCert := mustSignCert(t, caTmpl, caTmpl, caKey.Public(), caKey)
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 
-	leafKey := mustGenerateRSAKey(t, bits)
 	leafTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
 		Subject:               pkix.Name{CommonName: dnsNames[0]},
 		DNSNames:              dnsNames,
 		IPAddresses:           ips,
-		SignatureAlgorithm:    x509.SHA256WithRSA,
+		SignatureAlgorithm:    alg,
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		IsCA:                  false,
@@ -169,51 +177,11 @@ func newRSAFixture(t *testing.T, bits int, notBefore, notAfter time.Time, dnsNam
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	leafDER, _ := mustSignCert(t, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	leafDER, _ := mustSignCert(t, leafTmpl, caCert, leafKey.Public(), caKey)
 	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 	tlsCert, err := tls.X509KeyPair(leafPEM, mustEncodeKeyPEM(t, leafKey))
 	if err != nil {
 		t.Fatalf("x509 key pair: %v", err)
-	}
-	return pureTLSFixture{caPEM: caPEM, tlsCert: tlsCert}
-}
-
-func newECDSAFixture(t *testing.T, notBefore, notAfter time.Time, dnsNames []string, ips []net.IP) pureTLSFixture {
-	t.Helper()
-	now := time.Now().UTC()
-	caKey := mustGenerateECDSAKey(t)
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(11),
-		Subject:               pkix.Name{CommonName: "Joss Test ECDSA P-256 CA"},
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
-	caDER, caCert := mustSignCert(t, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-
-	leafKey := mustGenerateECDSAKey(t)
-	leafTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(12),
-		Subject:               pkix.Name{CommonName: dnsNames[0]},
-		DNSNames:              dnsNames,
-		IPAddresses:           ips,
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
-		NotBefore:             notBefore,
-		NotAfter:              notAfter,
-		IsCA:                  false,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	leafDER, _ := mustSignCert(t, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
-	tlsCert, err := tls.X509KeyPair(leafPEM, mustEncodeKeyPEM(t, leafKey))
-	if err != nil {
-		t.Fatalf("x509 ECDSA key pair: %v", err)
 	}
 	return pureTLSFixture{caPEM: caPEM, tlsCert: tlsCert}
 }
@@ -519,6 +487,47 @@ func TestNativeTLSPureHTTPS(t *testing.T) {
 		t.Logf("negotiated TLS 1.3 cipher: %s (0x%04x)", tls.CipherSuiteName(cipher), cipher)
 	})
 
+	for _, tc := range []struct {
+		name string
+		alg  x509.SignatureAlgorithm
+		ver  uint16
+	}{
+		{"ECDSAP384_TLS13", x509.ECDSAWithSHA384, tls.VersionTLS13},
+		{"ECDSAP384_TLS12", x509.ECDSAWithSHA384, tls.VersionTLS12},
+		{"RSA_SHA384", x509.SHA384WithRSA, tls.VersionTLS13},
+		{"RSA_SHA512", x509.SHA512WithRSA, tls.VersionTLS13},
+		{"RSA_PSS256", x509.SHA256WithRSAPSS, tls.VersionTLS13},
+		{"RSA_PSS384", x509.SHA384WithRSAPSS, tls.VersionTLS13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := func() crypto.Signer {
+				if tc.alg != x509.ECDSAWithSHA384 {
+					return mustGenerateRSAKey(t, 2048)
+				}
+				k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return k
+			}
+			fix := newSignedHTTPSFixture(t, "Joss "+tc.name+" CA", key(), key(), tc.alg, now.Add(-time.Hour), now.Add(24*time.Hour), localDNS, localIPs)
+			if tc.alg == x509.SHA384WithRSAPSS {
+				fix.tlsCert.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.PSSWithSHA384}
+			}
+			if tc.ver == tls.VersionTLS12 && tc.alg == x509.ECDSAWithSHA384 {
+				// TLS 1.2 selects the signature hash independently of the curve.
+				fix.tlsCert.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256}
+			}
+			runPureHTTPSSuccessCase(t, "tls_"+tc.name, fix, tc.ver, tc.ver, tc.ver, tc.name, false, 0)
+		})
+	}
+
+	t.Run("ECDSAP256_SHA384_TLS12", func(t *testing.T) {
+		fix := newECDSAFixture(t, now.Add(-time.Hour), now.Add(24*time.Hour), localDNS, localIPs)
+		fix.tlsCert.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.ECDSAWithP384AndSHA384}
+		runPureHTTPSSuccessCase(t, "tls_p256_sha384", fix, tls.VersionTLS12, tls.VersionTLS12, tls.VersionTLS12, "p256-sha384", false, 0)
+	})
+
 	t.Run("MixedChain_ECDSALeaf_RSA4096Intermediate_RSA4096Root_TLS13", func(t *testing.T) {
 		fix := newMixedChainFixture(t)
 		cipher := runPureHTTPSSuccessCase(t, "tls_pure_https_mixed_tls13", fix, tls.VersionTLS13, tls.VersionTLS13, tls.VersionTLS13, "hello-mixed-tls13", false, 0)
@@ -543,7 +552,7 @@ func TestNativeTLSPureHTTPS(t *testing.T) {
 		// available and TLS_CHACHA20_POLY1305_SHA256 otherwise.
 		fix := newRSAFixture(t, 2048, now.Add(-time.Hour), now.Add(24*time.Hour), localDNS, localIPs)
 		cipher := runPureHTTPSSuccessCase(t, "tls_pure_https_tls13_cipher", fix, tls.VersionTLS13, tls.VersionTLS13, tls.VersionTLS13, "hello-tls13-cipher", false, 0)
-		if cipher != tls.TLS_AES_128_GCM_SHA256 && cipher != tls.TLS_CHACHA20_POLY1305_SHA256 {
+		if cipher != tls.TLS_AES_128_GCM_SHA256 && cipher != tls.TLS_AES_256_GCM_SHA384 && cipher != tls.TLS_CHACHA20_POLY1305_SHA256 {
 			t.Fatalf("unexpected TLS 1.3 cipher suite: %s (0x%04x)", tls.CipherSuiteName(cipher), cipher)
 		}
 		t.Logf("negotiated TLS 1.3 cipher against standard httptest server: %s (0x%04x)", tls.CipherSuiteName(cipher), cipher)
@@ -629,6 +638,29 @@ func TestNativeTLSPureHTTPS(t *testing.T) {
 			startInvalid("untrusted_ca", untrustedFix.tlsCert),
 		}
 
+		// Only the signature differs from an otherwise valid, trusted chain.
+		for _, tc := range []struct {
+			label string
+			alg   x509.SignatureAlgorithm
+		}{
+			{"bad_p384", x509.ECDSAWithSHA384},
+			{"bad_pss", x509.SHA384WithRSAPSS},
+		} {
+			var signer crypto.Signer = caKey
+			if tc.alg == x509.ECDSAWithSHA384 {
+				k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer = k
+			}
+			fix := newSignedHTTPSFixture(t, tc.label+" CA", signer, mustGenerateECDSAKey(t), tc.alg, now.Add(-time.Hour), now.Add(24*time.Hour), localDNS, localIPs)
+			trustedCAPEM = append(trustedCAPEM, fix.caPEM...)
+			der := fix.tlsCert.Certificate[0]
+			der[len(der)-1] ^= 1
+			servers = append(servers, startInvalid(tc.label, fix.tlsCert))
+		}
+
 		workDir := t.TempDir()
 		caPath := filepath.Join(workDir, "ca.pem")
 		if err := os.WriteFile(caPath, trustedCAPEM, 0600); err != nil {
@@ -669,4 +701,187 @@ echo("TLS_PURE_HTTPS_OK\n")
 			}
 		}
 	})
+}
+
+func TestNativeTLSPureHTTPSKeepAlive(t *testing.T) {
+	now := time.Now()
+	fix := newECDSAFixture(t, now.Add(-time.Hour), now.Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, fix.caPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sizes := []int{0, 1, 65535, 65536, 65537, 1 << 20}
+	payload := make([]byte, 1<<20)
+	for i := range payload {
+		payload[i] = byte(i*131 + 17)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		for _, n := range sizes {
+			if r.URL.Path == fmt.Sprintf("/chunk/%d", n) {
+				w.Header().Add("Trailer", "X-Complete")
+				w.(http.Flusher).Flush()
+				_, _ = w.Write(payload[:n])
+				w.Header().Set("X-Complete", "yes")
+				return
+			}
+			if r.URL.Path == fmt.Sprintf("/fixed/%d", n) {
+				w.Header().Set("Content-Length", fmt.Sprint(n))
+				_, _ = w.Write(payload[:n])
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	ln := &countingListener{Listener: srv.Listener}
+	srv.Listener = ln
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{fix.tlsCert}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	defer srv.Close()
+	var src strings.Builder
+	src.WriteString(`
+public func fetchImage(string $url,string $name,bool $close): void {
+    __joss_http_request_begin()
+    defer __joss_http_request_end()
+    string $connection = $close ? "close" : "keep-alive"
+    map $res = Http::request("GET", $url, {"headers": {"Connection": $connection}})
+    guard (intval($res["status"]) == 200) : { throw "Image request failed " . $url }
+    file_put_contents($name, $res["body"])
+}
+`)
+	files := map[string]int{}
+	for _, closeConn := range []bool{false, true} {
+		for _, mode := range []string{"fixed", "chunk"} {
+			for _, n := range sizes {
+				name := fmt.Sprintf("%s-%d-%t.bin", mode, n, closeConn)
+				files[name] = n
+				fmt.Fprintf(&src, "fetchImage(%q, %q, %t)\n", fmt.Sprintf("%s/%s/%d", srv.URL, mode, n), name, closeConn)
+			}
+		}
+	}
+	fmt.Fprintf(&src, `
+map $empty = Http::request("GET", %q)
+guard ($empty["status"] == 204 && $empty["body"] == "") : { throw "Invalid empty response" }
+JossHTTPSPool::shutdown()
+print("integrity=" . strval(__joss_memory_check_integrity()))
+%s
+print("TLS_PURE_HTTPS_OK")
+`, srv.URL+"/empty", linuxZeroOpenSSLCheckJoss())
+	runPureHTTPSBinary(t, dir, "keepalive", src.String(), ca)
+	for name, n := range files {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !bytes.Equal(got, payload[:n]) {
+			t.Fatalf("%s got %d bytes, error %v", name, len(got), err)
+		}
+	}
+	// 12 persistent GETs plus the first close request share one connection.
+	if requests.Load() != 25 || ln.accepts.Load() != 13 {
+		t.Fatalf("requests=%d connections=%d, want 25/13", requests.Load(), ln.accepts.Load())
+	}
+}
+
+func TestNativeTLSPureHTTPSConcurrent(t *testing.T) {
+	now := time.Now()
+	fix := newECDSAFixture(t, now.Add(-time.Hour), now.Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, fix.caPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		_, _ = io.WriteString(w, r.URL.Path)
+	}))
+	ln := &countingListener{Listener: srv.Listener}
+	srv.Listener = ln
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{fix.tlsCert}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	defer srv.Close()
+	src := fmt.Sprintf(`
+public func fetchParallel(string $suffix): int {
+    int $i = 0
+    while ($i < 4) {
+        map $response = Http::request("GET", %q . $suffix)
+        guard ($response["body"] == $suffix) : { throw "Crossed HTTPS responses" }
+        $i++
+    }
+    return 1
+}
+var $a = async { return fetchParallel("/a") }
+var $b = async { return fetchParallel("/b") }
+int $v = intval(await $a)
+int $w = intval(await $b)
+guard ($v + $w == 2) : { throw "Parallel HTTPS failure" }
+JossHTTPSPool::shutdown()
+print("integrity=" . strval(__joss_memory_check_integrity()))
+%s
+print("TLS_PURE_HTTPS_OK")
+`, srv.URL, linuxZeroOpenSSLCheckJoss())
+	runPureHTTPSBinary(t, dir, "concurrent", src, ca)
+	if requests.Load() != 8 || ln.accepts.Load() > 2 {
+		t.Fatalf("requests=%d connections=%d", requests.Load(), ln.accepts.Load())
+	}
+}
+
+func TestNativeTLSPureHTTPSFraming(t *testing.T) {
+	now := time.Now()
+	fix := newECDSAFixture(t, now.Add(-time.Hour), now.Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, fix.caPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"/duplicate": "Content-Length: 1\r\nContent-Length: 1\r\n\r\nx",
+		"/both":      "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"/truncated": "Content-Length: 8\r\n\r\nx",
+		"/extra":     "Content-Length: 1\r\n\r\nxy",
+		"/badchunk":  "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nContent-Length: 1\r\n\r\n",
+	}
+	var attempts atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		_, _ = rw.WriteString("HTTP/1.1 200 OK\r\n" + cases[r.URL.Path])
+		_ = rw.Flush()
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{fix.tlsCert}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	defer srv.Close()
+	var src strings.Builder
+	src.WriteString(`
+public func rejectFrame(string $url, map $headers): void {
+    bool $failed = false
+    try {
+        map $r = Http::request("POST", $url, {"headers": $headers})
+        $failed = $r["status"] == 0
+    } catch ($err) {
+        $failed = true
+    }
+    guard ($failed) : { throw "Accepted invalid HTTP framing" }
+}
+`)
+	for path := range cases {
+		fmt.Fprintf(&src, "rejectFrame(%q, {})\n", srv.URL+path)
+	}
+	fmt.Fprintf(&src, `
+rejectFrame(%q, {"X-Test": "abc\r\nAnother: value"})
+rejectFrame(%q, {"Transfer-Encoding": "chunked"})
+print("integrity=" . strval(__joss_memory_check_integrity()))
+%s
+print("TLS_PURE_HTTPS_OK")
+`, srv.URL, srv.URL, linuxZeroOpenSSLCheckJoss())
+	runPureHTTPSBinary(t, dir, "framing", src.String(), ca)
+	if attempts.Load() != int32(len(cases)) {
+		t.Fatalf("server saw %d POSTs, want %d", attempts.Load(), len(cases))
+	}
 }

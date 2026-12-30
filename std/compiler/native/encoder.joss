@@ -151,6 +151,44 @@ private func resolveBlockLabel(string $target) : string {
 
 private func encodeX86(NativeMachineInstruction $inst) : void {
     string $op = $inst->op
+    ($op == "mach.cpuid_ecx") ? {
+        // ECX de la hoja 1. RBX se preserva en R10 bajo ambas ABI.
+        $this->emit2("amd64.Mov", 10, 3)
+        $this->emitX86MovImm(0, 1)
+        $this->emit0("amd64.CpuId")
+        $this->emit2("amd64.Mov", 3, 10)
+        $this->emit2("amd64.Mov", 0, 1)
+        return
+    }
+    ($op == "mach.aes_block") ? {
+        int $keys = $inst->operands [0]->reg
+        int $block = $inst->operands [1]->reg
+        int $rounds = $inst->operands [2]->imm
+        $this->emit2("amd64.LoadVectorOffset32", 0, $block)
+        $this->emit1("amd64.Word32", 0)
+        int $i = 0
+        while ($i <= $rounds) {
+            $this->emit2("amd64.LoadVectorOffset32", 1, $keys)
+            $this->emit1("amd64.Word32", $i * 16)
+            ($i == 0) ? {
+                $this->emit2("amd64.ClearVectorBits", 0, 1)
+            } : {
+                $this->emit2(($i == $rounds) ? "amd64.AesEncLast" : "amd64.AesEnc", 0, 1)
+            }
+            $i++
+        }
+        $this->emit2("amd64.StoreVectorOffset32", 0, $block)
+        $this->emit1("amd64.Word32", 0)
+        return
+    }
+    ($op == "mach.clmul64") ? {
+        $this->emit2("amd64.ToVectorExtended", 0, $inst->operands [0]->reg)
+        $this->emit2("amd64.ToVectorExtended", 1, $inst->operands [1]->reg)
+        $this->emit2("amd64.PclmulLow", 0, 1)
+        $this->emit2("amd64.StoreVectorOffset32", 0, $inst->operands [2]->reg)
+        $this->emit1("amd64.Word32", 0)
+        return
+    }
     ($op == "mach.prologue") ? {
         int $frameBytes = $inst->operands [0]->imm
         $this->emit1("amd64.PushLow", 5)
@@ -919,6 +957,33 @@ private func emitX86MovImm(int $dst, int $imm) : void {
 
 private func encodeARM64(string $fnName, NativeMachineInstruction $inst) : void {
     string $op = $inst->op
+    ($op == "mach.aes_block") ? {
+        int $keys = $inst->operands [0]->reg
+        int $block = $inst->operands [1]->reg
+        int $rounds = $inst->operands [2]->imm
+        $this->emit3("arm64.LoadQ", 0, $block, 0)
+        // AESE aplica la subclave antes de sustituir y desplazar.
+        int $i = 0
+        while ($i < $rounds) {
+            $this->emit3("arm64.LoadQ", 1, $keys, $i)
+            $this->emit2("arm64.Aese", 0, 1)
+            $i++
+            ($i < $rounds) ? {
+                $this->emit2("arm64.Aesmc", 0, 0)
+            }
+        }
+        $this->emit3("arm64.LoadQ", 1, $keys, $rounds)
+        $this->emit3("arm64.EorQ", 0, 0, 1)
+        $this->emit3("arm64.StoreQ", 0, $block, 0)
+        return
+    }
+    ($op == "mach.clmul64") ? {
+        $this->emit2("arm64.FmovFromGen", 0, $inst->operands [0]->reg)
+        $this->emit2("arm64.FmovFromGen", 1, $inst->operands [1]->reg)
+        $this->emit3("arm64.PmullLow", 0, 0, 1)
+        $this->emit3("arm64.StoreQ", 0, $inst->operands [2]->reg, 0)
+        return
+    }
     ($op == "mach.prologue") ? {
         int $frameBytes = $inst->operands [0]->imm
         $this->fixedArm64Frame = $frameBytes

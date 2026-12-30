@@ -1,0 +1,181 @@
+// One slot per protocol per origin. No socket or crypto work under the pool lock.
+public record JossTLS12Session(array<int> $id, int $suite, JossTLS12Keys $keys, JossTLSIdentity $identity)
+
+public class JossTLSResumeCache {
+    private int $mutex
+    private JossTLS13Ticket? $ticket = null
+    private JossTLS12Session? $session = null
+
+    public func Init(): void {
+        $this->mutex = JossX509Store::poolMutex()
+    }
+
+    public func saveTicket(JossTLS13Ticket $ticket): void {
+        int $lock = $this->mutex
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $this->ticket = $ticket
+    }
+
+    public func takeTicket(string $origin, int $onlySuite): JossTLS13Ticket? {
+        int $lock = $this->mutex
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossTLS13Ticket? $ticket = $this->ticket
+        $this->ticket = null
+        ($ticket != null) ? {
+            ($ticket->usable($origin, $onlySuite)) ? {
+                return $ticket
+            }
+        }
+        return null
+    }
+
+    public func saveSession(JossTLS12Session $session) : void {
+        int $lock = $this->mutex
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        $this->session = $session
+    }
+
+    // Only the public identifier goes into the dual-version ClientHello.
+    // Consume the secret only if the server actually negotiates TLS 1.2.
+    public func sessionID(string $origin) : array<int> {
+        int $lock = $this->mutex
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossTLS12Session? $session = $this->session
+        ($session != null) ? {
+            (JossX509Store::usable($session->identity, $origin, time())) ? {
+                return $session->id
+            }
+        }
+        return[]
+    }
+
+    public func takeSession(string $origin) : JossTLS12Session? {
+        int $lock = $this->mutex
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        JossTLS12Session? $session = $this->session
+        $this->session = null
+        ($session != null) ? {
+            (JossX509Store::usable($session->identity, $origin, time())) ? {
+                return $session
+            }
+        }
+        return null
+    }
+}
+
+// RFC 8446 sections 4.2.11 and 4.6.1. PSKs remain private, never serialized.
+public class JossTLS13Ticket {
+    private JossTLSIdentity $peer
+    private array<int> $psk
+    private array<int> $ticket
+    private int $ageAdd
+    private int $received
+    private int $lifetime
+
+    public func Init(JossTLSIdentity $peer, array<int> $master, JossBytes $message, int $offset, int $size) : void {
+        $this->peer = $peer
+        $this->received = __joss_clock_monotonic_ns()
+        $this->lifetime = $message->readU32BE(4)
+        $this->ageAdd = $message->readU32BE(8)
+        $this->ticket = $message->slice($offset, $size)->data
+        array<int> $nonce = $message->slice(13, $message->readU8(12))->data
+        int $width = count($master)
+        $this->psk = JossHKDF::expandTLS13Label($master, "resumption", $nonce, $width, $width)
+    }
+
+    public static func parse(JossTLSIdentity $peer, array<int> $master, JossBytes $message) : JossTLS13Ticket? {
+        int $end = $message->len()
+        guard ($end >= 18 && $message->readU8(0) == 4 && JossTLS13Handshake::readU24($message, 1) == $end - 4) : {
+            throw "Malformed TLS NewSessionTicket"
+        }
+        int $offset = 13 + $message->readU8(12)
+        int $size = $message->readU16BE($offset)
+        $offset += 2
+        int $extensions = $offset + $size
+        guard ($size > 0 && $extensions + 2 <= $end && $message->readU16BE($extensions) == $end - $extensions - 2) : {
+            throw "Invalid TLS ticket or extensions length"
+        }
+        int $pos = $extensions + 2
+        bool $early = false
+        while ($pos < $end) {
+            int $kind = $message->readU16BE($pos)
+            int $length = $message->readU16BE($pos + 2)
+            $pos += 4 + $length
+            guard ($pos <= $end) : {
+                throw "Truncated TLS ticket extension"
+            }
+            ($kind == 42) ? {
+                guard (!$early && $length == 4) : {
+                    throw "Invalid TLS ticket early data extension"
+                }
+                $early = true
+            }
+        }
+        int $lifetime = $message->readU32BE(4)
+        guard ($size <= 4096 && $lifetime > 0 && $lifetime <= 604800) : {
+            return null
+        }
+        return new JossTLS13Ticket($peer, $master, $message, $offset, $size)
+    }
+
+    public func identity(): JossTLSIdentity {
+        return $this->peer
+    }
+
+    public func usable(string $origin, int $suite): bool {
+        int $age = __joss_clock_monotonic_ns() - $this->received
+        return $age >= 0 && $age < $this->lifetime * 1000000000 && JossX509Store::usable($this->peer, $origin, time()) && ($suite == 0 || JossTLS13KeySchedule::hashLength($suite) == count($this->psk))
+    }
+
+    public func offer(): JossBytes {
+        JossBytes $extension = new JossBytes()
+        $extension->writeU16BE(count($this->ticket) + 6)
+        $extension->writeU16BE(count($this->ticket))
+        foreach ($this->ticket as $byte) {
+            $extension->writeU8($byte)
+        }
+        int $elapsed = intval((__joss_clock_monotonic_ns() - $this->received) / 1000000)
+        $extension->writeU32BE(($elapsed + $this->ageAdd) % 4294967296)
+        int $width = count($this->psk)
+        $extension->writeU16BE(1 + $width)
+        $extension->writeU8($width)
+        int $i = 0
+        while ($i < $width) {
+            $extension->writeU8(0)
+            $i++
+        }
+        return $extension
+    }
+
+    public func bind(JossBytes $hello, array<int> $prefix = []): void {
+        int $width = count($this->psk)
+        int $start = $hello->len() - $width
+        // Include full lengths but omit the binders vector, including its length.
+        array<int> $partial = $hello->slice(0, $start - 3)->data
+        array<int> $context = []
+        foreach ($prefix as $byte) {
+            $context[] = $byte
+        }
+        foreach ($partial as $byte) {
+            $context[] = $byte
+        }
+        array<int> $empty = []
+        array<int> $emptyHash = ($width == 48) ? __joss_sha384_bytes($empty) : __joss_sha256_bytes($empty)
+        array<int> $hash = ($width == 48) ? __joss_sha384_bytes($context) : __joss_sha256_bytes($context)
+        array<int> $early = JossHKDF::extract($empty, $this->psk, $width)
+        array<int> $key = JossHKDF::expandTLS13Label($early, "res binder", $emptyHash, $width, $width)
+        foreach (JossTLS13KeySchedule::finished($key, $hash) as $byte) {
+            $hello->writeAt($start, $byte)
+            $start++
+        }
+    }
+
+    public func schedule(array<int> $shared, int $suite): JossTLS13KeySchedule {
+        return new JossTLS13KeySchedule($shared, $suite, $this->psk)
+    }
+}

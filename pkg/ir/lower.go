@@ -345,7 +345,6 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 	if err := l.lowerStaticPropertyInitializer(); err != nil {
 		return nil, err
 	}
-	l.lowerGenericCollectionBuiltins()
 	l.lowerRequestSessionContext()
 	l.lowerRequestSEOContext()
 	l.lowerJossHostServiceCalls()
@@ -361,6 +360,10 @@ func (l *Lowerer) LowerProgram(name string) (*Program, error) {
 	if err := l.lowerMissingReachableStdlibCalls(); err != nil {
 		return nil, err
 	}
+	// Host service owners can introduce additional collection calls, e.g.
+	// map_delete in the TLS socket registry reached through Http::request.
+	// Normalize once after the complete set of reachable owners is known.
+	l.lowerGenericCollectionBuiltins()
 	// Prune dead functions for every execution mode. Restricting this to HTTP
 	// projects left unrelated standard-library methods in CLI IR and could pull
 	// in unavailable platform services (for example DB calls beside pure toSql).

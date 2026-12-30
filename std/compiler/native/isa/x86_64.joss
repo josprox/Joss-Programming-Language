@@ -36,6 +36,9 @@ public func nativeX86AllForms(): array<NativeRegisterForm> {
     foreach (nativeAMD64ContextForms() as $f) {
         $all [] = $f
     }
+    foreach (nativeAMD64CryptoForms() as $f) {
+        $all [] = $f
+    }
     return $all
 }
 
@@ -73,6 +76,9 @@ foreach (nativeAMD64AdditionalForms() as $f) {
     $m [$f->name] = $f
 }
 foreach (nativeAMD64ContextForms() as $f) {
+    $m [$f->name] = $f
+}
+foreach (nativeAMD64CryptoForms() as $f) {
     $m [$f->name] = $f
 }
 return $m

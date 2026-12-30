@@ -35,6 +35,23 @@ array<int> $withLabel = JossHKDF::expandTLS13Label($prk, "key", [1, 2], 42)
 guard (sameBytes($withLabel, JossHKDF::expand($prk, $encoded, 42))) : {
     throw "TLS 1.3 HKDF label encoding failed"
 }
+// RFC 5869 case 1 inputs with SHA-384, independently derived using Python hmac.digest.
+array<int> $prk384 = JossHKDF::extract($salt, $ikm, 48)
+array<int> $okm384 = JossHKDF::expand($prk384, $info, 65, 48)
+array<int> $expectedKey384 = [112, 75, 57, 153, 7, 121, 206, 29, 197, 72, 5, 44, 125, 195, 159, 48, 53, 112, 221, 19, 251, 57, 247, 172, 197, 100, 104, 11, 239, 128, 232, 222, 199, 14, 233, 167, 225, 243, 226, 147, 239, 104, 236, 235, 7, 42, 90, 222]
+array<int> $expectedOutput384 = [155, 80, 151, 168, 96, 56, 184, 5, 48, 144, 118, 164, 75, 58, 159, 56, 6, 62, 37, 181, 22, 220, 191, 54, 159, 57, 76, 250, 180, 54, 133, 247, 72, 182, 69, 119, 99, 228, 240, 32, 79, 197, 217, 93, 29, 163, 230, 37, 135, 178, 46, 184, 148, 61, 15, 171, 107, 182, 49, 162, 254, 157, 241, 166, 140]
+guard (sameBytes($prk384, $expectedKey384) && sameBytes($okm384, $expectedOutput384)) : {
+    throw "HKDF-SHA384 extract or multi-block expand failed"
+}
+bool $rejected = false
+try {
+    JossHKDF::expand($prk, $info, 1, 48)
+} catch ($error) {
+    $rejected = strval($error) == "HKDF requires a valid pseudorandom key and output length"
+}
+guard ($rejected) : {
+    throw "HKDF-SHA384 accepted a short PRK"
+}
 print("HKDF_OK")
 `
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {

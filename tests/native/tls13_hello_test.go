@@ -24,10 +24,10 @@ JossBytes $client = JossTLS13Hello::client("db.example", $random, $session, $sha
 guard ($client->readU8(0) == 1 && $client->readU16BE(2) == $client->len() - 4 && $client->readU16BE(4) == 771) : {
     throw "Invalid ClientHello handshake header"
 }
-guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(42) == 4 && $client->readU16BE(44) == 4867 && $client->readU16BE(46) == 4865) : {
+guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(42) == 6 && $client->readU16BE(44) == 4867 && $client->readU16BE(46) == 4865 && $client->readU16BE(48) == 4866) : {
     throw "Invalid ClientHello compatibility fields"
 }
-guard ($client->readU16BE(50) == $client->len() - 52 && $client->readU16BE(52) == 0 && $client->readU16BE(54) == 15 && $client->readU16BE(59) == 10 && $client->readU8(61) == 100) : {
+guard ($client->readU16BE(52) == $client->len() - 54 && $client->readU16BE(54) == 0 && $client->readU16BE(56) == 15 && $client->readU16BE(61) == 10 && $client->readU8(63) == 100) : {
     throw "Invalid ClientHello SNI extension"
 }
 guard ($client->readU16BE($client->len() - 42) == 51 && $client->readU8($client->len() - 32) == 70 && $client->readU8($client->len() - 1) == 101) : {
@@ -63,6 +63,20 @@ JossTLS13ServerHello $aesHello = JossTLS13Hello::serverHello($server, $session, 
 guard ($aesHello->cipher == 4865 && $aesHello->group == 29) : {
     throw "Invalid ServerHello AES-128-GCM negotiation"
 }
+$server->writeAt(43, 2)
+JossTLS13ServerHello $aes256 = JossTLS13Hello::serverHello($server, $session, false, 4866)
+guard ($aes256->cipher == 4866 && $aes256->group == 29) : {
+    throw "Invalid ServerHello AES-256-GCM negotiation"
+}
+bool $unoffered = false
+try {
+    JossTLS13Hello::serverHello($server, $session, false, 4865)
+} catch ($error) {
+    $unoffered = strval($error) == "TLS ServerHello selected an unsupported cipher or compression"
+}
+guard ($unoffered) : {
+    throw "ServerHello selected a cipher suite absent from ClientHello"
+}
 $server->writeAt(43, 3)
 $server->writeAt(52, 3)
 bool $rejected = false
@@ -73,6 +87,31 @@ try {
 }
 guard ($rejected) : {
     throw "ServerHello allowed a TLS downgrade"
+}
+$server->writeAt(52, 4)
+$server->writeAt(3, 95)
+$server->writeAt(46, 52)
+foreach ([0, 41, 0, 2, 0, 0] as $byte) {
+    $server->writeU8($byte)
+}
+$rejected = false
+try {
+    JossTLS13Hello::serverHello($server, $session, false)
+} catch ($error) {
+    $rejected = strval($error) == "Invalid TLS PSK selection"
+}
+guard ($rejected) : {
+    throw "ServerHello selected an unsolicited PSK"
+}
+$server->writeAt($server->len() - 1, 1)
+$rejected = false
+try {
+    JossTLS13Hello::serverHello($server, $session, false, 0, true)
+} catch ($error) {
+    $rejected = strval($error) == "Invalid TLS PSK selection"
+}
+guard ($rejected) : {
+    throw "ServerHello selected an unknown PSK index"
 }
 print("TLS_HELLO_OK")
 `

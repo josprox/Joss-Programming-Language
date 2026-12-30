@@ -1,9 +1,13 @@
 package native_test
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,9 +38,56 @@ try {
 guard ($rejected) : {
     throw "X25519 accepted an all-zero shared secret"
 }
-print("X25519_OK")
+$key[16] = 256
+$rejected = false
+try {
+    JossX25519::publicKey($key)
+} catch ($error) {
+    $rejected = strval($error) == "X25519 key contains an invalid byte"
+}
+guard ($rejected) : {
+    throw "X25519 accepted a non-byte"
+}
+
 `
-	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+	var cases strings.Builder
+	cases.WriteString(source)
+	arr := func(b []byte) string { return strings.ReplaceAll(fmt.Sprint(b), " ", ", ") }
+	for i := 0; i < 8; i++ {
+		a, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, err := a.ECDH(b.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := b.PublicKey().Bytes()
+		if i%2 == 1 {
+			peer[31] |= 128
+		} // RFC 7748 masks the peer's high bit.
+		fmt.Fprintf(&cases, `
+$key = %s
+$peer = %s
+$publicExpected = %s
+$secretExpected = %s
+$public = JossX25519::publicKey($key)
+$secret = JossX25519::sharedSecret($key, $peer)
+$i = 0
+while ($i < 32) {
+    guard ($public[$i] == $publicExpected[$i] && $secret[$i] == $secretExpected[$i]) : {
+        throw "crypto/ecdh X25519 mismatch case %d at byte " . strval($i)
+    }
+    $i++
+}
+`, arr(a.Bytes()), arr(peer), arr(a.PublicKey().Bytes()), arr(shared), i)
+	}
+	cases.WriteString(`print("X25519_OK")`)
+	if err := os.WriteFile(path, []byte(cases.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	bin, output, err := wbBuildWithCLI(t, dir, path, "x25519", "native")

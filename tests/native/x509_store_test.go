@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -261,6 +262,32 @@ echo("X509_STORE_ECDSA_OK\n")
 		}, "X509_STORE_ECDSA_OK")
 	})
 
+	t.Run("ECDSAP256SignedByP384", func(t *testing.T) {
+		root, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fix := newSignedHTTPSFixture(t, "Joss P-384 Root", root, x509TestECDSAKey(t), x509.ECDSAWithSHA384, now.Add(-time.Hour), now.Add(24*time.Hour), []string{"localhost"}, nil)
+		dir := t.TempDir()
+		bundle := filepath.Join(dir, "ca.pem")
+		leaf := filepath.Join(dir, "leaf.pem")
+		if err := os.WriteFile(bundle, fix.caPEM, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(leaf, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fix.tlsCert.Certificate[0]}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		const src = `
+JossX509Store $store = new JossX509Store()
+guard ($store->loadSystemBundle() == 1) : { throw "P-384 trust anchor not loaded" }
+JossX509RSA $leaf = JossX509Anchor::decode(JossOS::readFileBytes(strval(env("JOSS_LEAF_PEM", "")), 65536))
+guard ($leaf->keyType == "ecdsa_p256" && $leaf->sigAlg == "ecdsa_sha384") : { throw "Wrong key or signature algorithm" }
+$store->verifyServerChain([$leaf], "localhost", time())
+echo("X509_STORE_P384_OK\n")
+`
+		runX509StoreProgram(t, "x509_store_p384", src, []string{"JOSS_CA_BUNDLE=" + bundle, "JOSS_LEAF_PEM=" + leaf}, "X509_STORE_P384_OK")
+	})
+
 	t.Run("MixedChain_RSA4096Root_RSA4096Intermediate_ECDSALeaf", func(t *testing.T) {
 		rootKey, rootCert, rootPEM := newRSACA(21, "Joss Test RSA-4096 Root CA", 4096, 1, false)
 
@@ -408,6 +435,37 @@ echo("X509_STORE_SELF_ECDSA_OK\n")
 		t.Setenv("SSL_CERT_FILE", "")
 		t.Setenv("CURL_CA_BUNDLE", "")
 
+		// An issuer may copy a trusted Subject DER without having its key.
+		// The name index must never turn such a certificate into an anchor.
+		index, err := os.ReadFile(filepath.Join("..", "..", "std", "auth", "ca_subjects.joss"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(string(index), "\"")
+		if len(parts) < 3 {
+			t.Fatal("missing embedded subject")
+		}
+		subject, err := base64.StdEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		impostor := x509TestRSAKey(t, 2048)
+		parent := &x509.Certificate{
+			SerialNumber: big.NewInt(77), RawSubject: subject, IsCA: true,
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		}
+		leaf := &x509.Certificate{
+			SerialNumber: big.NewInt(78), Subject: pkix.Name{CommonName: "localhost"},
+			DNSNames: []string{"localhost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		_, badPEM := x509TestSign(t, leaf, parent, &x509TestECDSAKey(t).PublicKey, impostor)
+		badPath := filepath.Join(t.TempDir(), "impostor.pem")
+		if err := os.WriteFile(badPath, badPEM, 0600); err != nil {
+			t.Fatal(err)
+		}
 		const src = `
 JossX509Store $defaultStore = JossX509Store::defaultStore()
 guard ($defaultStore->count() > 0) : {
@@ -416,6 +474,25 @@ guard ($defaultStore->count() > 0) : {
 array<string> $embedded = __joss_embedded_ca_bundle_pems()
 guard (count($embedded) == 82) : {
     throw "Expected 82 embedded CA PEM blocks, got " . strval(count($embedded))
+}
+array<string> $subjects = __joss_embedded_ca_subjects()
+guard (count($subjects) == count($embedded)) : { throw "Embedded index length mismatch" }
+JossX509RSA $impostor = JossX509Anchor::load(strval(env("JOSS_IMPOSTOR_PEM", "")))
+array<int> $candidates = JossX509Store::matchingSubjects($subjects, [$impostor])
+guard (count($candidates) > 0 && $candidates[0] == 0) : { throw "Issuer was not indexed" }
+guard (!$defaultStore->findMatching("localhost", $impostor)) : { throw "A matching issuer name did not prove trust" }
+int $index = 0
+foreach ($embedded as $block) {
+    JossBytes $bytes = new JossBytes()
+    $bytes->data = __joss_view_bytes($block)
+    $bytes->len = count($bytes->data)
+    JossX509RSA $anchor = JossX509Anchor::decode($bytes)
+    own<JossBuffer> $der = new JossBuffer(64)
+    $der->appendBytes($anchor->subjectBytes())
+    guard (base64_encode($der->toString()) == $subjects[$index]) : { throw "Subject DER index mismatch at " . strval($index) }
+    array<int> $matches = JossX509Store::matchingSubjects(["unrelated", $subjects[$index], $subjects[$index]], [$anchor])
+    guard (count($matches) == 2 && $matches[0] == 1 && $matches[1] == 2) : { throw "Lost duplicate embedded subject" }
+    $index++
 }
 JossX509Store $embeddedStore = new JossX509Store()
 int $embeddedLoaded = 0
@@ -430,6 +507,6 @@ guard (__joss_memory_check_integrity() == true) : {
 }
 echo("X509_STORE_DEFAULT_OK\n")
 `
-		runX509StoreProgram(t, "x509_store_default", src, nil, "X509_STORE_DEFAULT_OK")
+		runX509StoreProgram(t, "x509_store_default", src, []string{"JOSS_IMPOSTOR_PEM=" + badPath}, "X509_STORE_DEFAULT_OK")
 	})
 }

@@ -163,6 +163,16 @@ cero dependencias de OpenSSL ni `crypt32.dll`.
 `--native` fuerza el servidor Joss y termina con diagnóstico si JIT no soporta
 una capacidad requerida.
 
+La ruta HTTP nativa reutiliza conexiones HTTPS por origen mediante un pool
+acotado, respeta `Content-Length` y `Transfer-Encoding: chunked` con sus
+trailers y descarta una sesión cuando la respuesta queda incompleta. La
+verificación X.509 conserva la validación completa y admite RSA con SHA-384,
+SHA-512 y RSA-PSS, además de ECDSA P-384 con SHA-384. Las suites TLS con
+AES-GCM-SHA256/SHA384 usan `JossCryptoHardware` cuando el destino declara
+AES-NI/AES y CLMUL/PMULL; si no, seleccionan la implementación portable de la
+misma biblioteca Joss. Las pruebas comparan ambas rutas en JIT y AOT y
+mantienen la paridad de bytes y errores.
+
 El lowering poda funciones IR inalcanzables en proyectos de consola y web. Los
 puntos de entrada son `main` y, cuando existe, `__joss_http_dispatch`; los
 helpers de vistas y assets se conservan solo si son alcanzables desde ellos.
