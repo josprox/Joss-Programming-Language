@@ -124,16 +124,15 @@ func computeNativeJITCacheKey(filename string, prepared *semanticanalyzer.Prepar
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func nativeJITCachePath(cacheKey string) (string, error) {
+// Server startup probes for a linked artifact before attempting in-memory JIT.
+// Only BuildProgram should create the directory when it writes an executable.
+func nativeJITCachePath(cacheKey string) string {
 	cacheDir := filepath.Join(os.TempDir(), "joss-jit-cache")
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
-		return "", err
-	}
 	name := "joss-jit-" + cacheKey[:16]
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	return filepath.Join(cacheDir, name), nil
+	return filepath.Join(cacheDir, name)
 }
 
 // prepareNativeJITCache resolves the same native artifact used by the linked
@@ -148,8 +147,8 @@ func prepareNativeJITCache(filename string, prepared *semanticanalyzer.PreparedP
 			return "", nil, err
 		}
 	}
-	cachePath, err := nativeJITCachePath(computeNativeJITCacheKey(filename, prepared, enableGUI, viewHashes))
-	return cachePath, viewHashes, err
+	cachePath := nativeJITCachePath(computeNativeJITCacheKey(filename, prepared, enableGUI, viewHashes))
+	return cachePath, viewHashes, nil
 }
 
 func nativeJITCacheHit(cachePath string) bool {
@@ -174,27 +173,28 @@ func executeViaNativeLLVMJITWithProfiler(irProg *ir.Program, prepared *semantica
 		if os.Getenv("JOSS_SERVER_MODE") == "1" {
 			fmt.Println("⚡ [JIT] Compilando binario nativo de desarrollo sin caché (JOSS_NO_BUILD_CACHE=1)...")
 		}
-		tmpFile, err := os.CreateTemp("", "joss-jit-nocache-*"+map[bool]string{true: ".exe"}[runtime.GOOS == "windows"])
+		// BuildProgram must create a new executable. Overwriting a file from
+		// CreateTemp would preserve its non-executable 0600 mode on Unix.
+		tmpDir, err := os.MkdirTemp("", "joss-jit-nocache-*")
 		if err != nil {
 			return false, 0, err
 		}
-		tmpPath := tmpFile.Name()
-		_ = tmpFile.Close()
-		defer os.Remove(tmpPath)
-		if _, buildErr := native.BuildProgram(irProg, native.BuildOptions{
+		defer os.RemoveAll(tmpDir)
+		result, buildErr := native.BuildProgram(irProg, native.BuildOptions{
 			Target:           target,
 			Backend:          native.BackendNative,
-			OutputPath:       tmpPath,
+			OutputPath:       filepath.Join(tmpDir, "app"),
 			FastJIT:          true,
 			GUI:              enableGUI,
 			CompilerProfiler: profiler,
-		}); buildErr != nil {
+		})
+		if buildErr != nil {
 			return false, 0, buildErr
 		}
 		if os.Getenv("JOSS_SERVER_MODE") == "1" {
 			fmt.Printf("⚡ [JIT] Binario listo en %dms.\n", time.Since(buildStart).Milliseconds())
 		}
-		exitCode, err := executeLinkedNativeJIT(tmpPath)
+		exitCode, err := executeLinkedNativeJIT(result.OutputPath)
 		return true, exitCode, err
 	}
 

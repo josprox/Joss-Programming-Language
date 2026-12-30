@@ -40,19 +40,29 @@ func cacheableSource(cwd, file string) bool {
 	if err != nil {
 		return false
 	}
+	root, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
 	rel, err := filepath.Rel(cwd, abs)
 	if err != nil || !filepath.IsLocal(rel) {
-		return false
+		// Windows may return an 8.3 working directory while the caller
+		// supplies its long form. Only substitute the directory prefix.
+		rel, err = filepath.Rel(root, abs)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+	}
+	// Resolve the same working-directory prefix on both sides (for example
+	// /var -> /private/var on macOS). Keep the original path components
+	// until symlinks are resolved, including a possible link followed by "..".
+	if !filepath.IsAbs(file) {
+		if filepath.VolumeName(file) != "" {
+			return false
+		}
+		file = cwd + string(filepath.Separator) + file
 	}
 	actual, err := filepath.EvalSymlinks(file)
-	if err != nil {
-		return false
-	}
-	actual, err = filepath.Abs(actual)
-	if err != nil {
-		return false
-	}
-	root, err := filepath.EvalSymlinks(cwd)
 	if err != nil || actual != filepath.Join(root, rel) {
 		return false
 	}

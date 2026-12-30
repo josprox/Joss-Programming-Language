@@ -261,3 +261,38 @@ func TestBuildCacheProjectBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildCacheLinkedWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a logical PWD on Unix")
+	}
+	isolatedTestCache(t)
+	base := t.TempDir()
+	physical := filepath.Join(base, "private", "var")
+	if err := os.MkdirAll(physical, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logical := filepath.Join(base, "var")
+	if err := os.Symlink(physical, logical); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(logical)
+	t.Setenv("PWD", logical)
+	cwd, err := os.Getwd()
+	if err != nil || cwd != logical {
+		t.Fatalf("logical cwd %q, want %q: %v", cwd, logical, err)
+	}
+	const file = "sample_test.joss"
+	if err := os.WriteFile(file, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !cacheableSource(cwd, file) || !cacheableSource(cwd, filepath.Join(cwd, file)) {
+		t.Fatal("ordinary source bypassed inside linked working directory")
+	}
+	if err := os.Symlink(file, "alias_test.joss"); err != nil {
+		t.Fatal(err)
+	}
+	if cacheableSource(cwd, "alias_test.joss") || cacheableSource(cwd, filepath.Join(cwd, "alias_test.joss")) {
+		t.Fatal("source symlink admitted")
+	}
+}
