@@ -376,9 +376,82 @@ private static func assertImagesEqual(JossBytes $current, JossBytes $expected): 
     }
 }
 
+private static func pagesEqual(JossBytes $a, JossBytes $b, int $start, int $size): bool {
+    int $index = 0
+    while ($index < $size) {
+        guard ($a->readU8($start + $index) == $b->readU8($start + $index)) : {
+            return false
+        }
+        $index++
+    }
+    return true
+}
+
+private static func findDirtyPages(JossBytes $oldImage, JossBytes $newImage, int $pageSize): array<int> {
+    int $pages = intval($oldImage->len() / $pageSize)
+    // Page 1 is always modified because commit updates changeCounter, schemaCookie, and version-valid-for.
+    array<int> $dirty = [1]
+    int $page = 2
+    while ($page <= $pages) {
+        int $start = ($page - 1) * $pageSize
+        (!self::pagesEqual($oldImage, $newImage, $start, $pageSize)) ? {
+            $dirty[] = $page
+        }
+        $page++
+    }
+    return $dirty
+}
+
+// Encode only the specified original pages (1-indexed) into a valid rollback journal.
+public static func encodePages(JossBytes $original, array<int> $dirtyPages, int $maxBytes) : JossBytes {
+    guard ($original->len() <= $maxBytes && $original->len() <= 1073741824) : {
+        throw "SQLite rollback source exceeds the configured limit or reaches the locking page"
+    }
+    map $header = JossSQLiteFormat::parseHeader($original)
+    int $pageSize = $header["pageSize"]
+    int $length = $original->len()
+    guard ($header["readVersion"] == 1 && $header["writeVersion"] == 1 && $length >= $pageSize && $length % $pageSize == 0) : {
+        throw "SQLite rollback encoding requires a complete rollback-mode database image"
+    }
+    int $pages = intval($length / $pageSize)
+    int $recordCount = count($dirtyPages)
+    guard ($pageSize + $recordCount * ($pageSize + 8) <= $maxBytes) : {
+        throw "SQLite rollback journal exceeds the configured byte limit"
+    }
+
+    array<int> $random = __joss_csprng_read32()
+    int $nonce = ($random[0] * 16777216) + ($random[1] * 65536) + ($random[2] * 256) + $random[3]
+    JossBytes $journal = new JossBytes()
+    $journal->writeU32BE(3654616569)
+    $journal->writeU32BE(547447767)
+    $journal->writeU32BE($recordCount)
+    $journal->writeU32BE($nonce)
+    $journal->writeU32BE($pages)
+    // The staged journal is written as a whole. Pad the header to one page.
+    $journal->writeU32BE($pageSize)
+    $journal->writeU32BE($pageSize)
+    while ($journal->len() < $pageSize) {
+        $journal->writeU8(0)
+    }
+    int $idx = 0
+    while ($idx < $recordCount) {
+        int $page = $dirtyPages[$idx]
+        guard ($page >= 1 && $page <= $pages) : {
+            throw "SQLite rollback dirty page number is out of range"
+        }
+        int $start = ($page - 1) * $pageSize
+        $journal->writeU32BE($page)
+        self::appendPage($journal, $original, $start, $pageSize)
+        $journal->writeU32BE(self::pageChecksum($original, $start, $pageSize, $nonce))
+        $idx++
+    }
+    return $journal
+}
+
 private static func writeJournaledReplacement(int $database, string $path, JossBytes $rollbackBase, JossBytes $replacement, int $maxBytes): int {
     string $journalPath = $path . "-journal"
     int $pageSize = intval(JossSQLiteFormat::parseHeader($replacement)["pageSize"])
+    int $basePageSize = intval(JossSQLiteFormat::parseHeader($rollbackBase)["pageSize"])
     int $length = $replacement->len()
     JossBytes $header = $replacement->slice(0, 100)
     int $change = ($rollbackBase->readU32BE(24) + 1) % 4294967296
@@ -388,8 +461,17 @@ private static func writeJournaledReplacement(int $database, string $path, JossB
     self::writeHeaderWord($header, 40, ($rollbackBase->readU32BE(40) + 1) % 4294967296)
     self::writeHeaderWord($header, 92, $change)
 
+    bool $dirtyCommit = ($rollbackBase->len() == $length && $basePageSize == $pageSize)
+    array<int> $dirtyPages = []
+    JossBytes $journal = new JossBytes()
+    ($dirtyCommit) ? {
+        $dirtyPages = self::findDirtyPages($rollbackBase, $replacement, $pageSize)
+        $journal = self::encodePages($rollbackBase, $dirtyPages, $maxBytes)
+    } : {
+        $journal = self::encodeFull($rollbackBase, $maxBytes)
+    }
+
     // Publication syncs the staged journal before the database is touched.
-    JossBytes $journal = self::encodeFull($rollbackBase, $maxBytes)
     JossOS::installFileNew($journalPath, $journal)
     JossSQLiteRollbackJournal::$journalBytesWritten = JossSQLiteRollbackJournal::$journalBytesWritten + $journal->len()
     JossSQLiteRollbackJournal::$syncCalls = JossSQLiteRollbackJournal::$syncCalls + self::installFileSyncCount()
@@ -398,11 +480,31 @@ private static func writeJournaledReplacement(int $database, string $path, JossB
         throw "SQLite could not reopen the durable rollback journal"
     }
     try {
-        JossOS::writeStreamAtRaw($database, 0, $replacement)
-        JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $length
-        JossSQLiteRollbackJournal::$pagesModified = JossSQLiteRollbackJournal::$pagesModified + intval($length / $pageSize)
-        JossOS::writeStreamAtRaw($database, 0, $header)
-        JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $header->len()
+        ($dirtyCommit) ? {
+            int $di = 0
+            while ($di < count($dirtyPages)) {
+                int $p = $dirtyPages[$di]
+                int $start = ($p - 1) * $pageSize
+                JossBytes $pageBytes = $replacement->slice($start, $pageSize)
+                ($p == 1) ? {
+                    int $hi = 0
+                    while ($hi < 100) {
+                        $pageBytes->writeAt($hi, $header->readU8($hi))
+                        $hi++
+                    }
+                }
+                JossOS::writeStreamAtRaw($database, $start, $pageBytes)
+                JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $pageSize
+                JossSQLiteRollbackJournal::$pagesModified = JossSQLiteRollbackJournal::$pagesModified + 1
+                $di++
+            }
+        } : {
+            JossOS::writeStreamAtRaw($database, 0, $replacement)
+            JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $length
+            JossSQLiteRollbackJournal::$pagesModified = JossSQLiteRollbackJournal::$pagesModified + intval($length / $pageSize)
+            JossOS::writeStreamAtRaw($database, 0, $header)
+            JossSQLiteRollbackJournal::$bytesWritten = JossSQLiteRollbackJournal::$bytesWritten + $header->len()
+        }
         guard (JossOS::resizeRaw($database, $length) == 0) : {
             throw "SQLite could not synchronize the replacement image"
         }

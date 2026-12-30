@@ -19675,6 +19675,8 @@
         "std/database/sqlite_pure_exec.joss:JossPureSQLiteRowScope_lookupColumn",
         "std/database/sqlite_pure_exec.joss:JossPureSQLiteRowScope_merge",
         "std/database/sqlite_record_writer.joss:JossSQLiteRecordWriter_encodeDiskField",
+        "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_encodePages",
+        "std/database/sqlite_rollback_journal.joss:JossSQLiteRollbackJournal_writeJournaledReplacement",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_definition",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_isCurrentTimestampDefault",
         "std/database/sqlite_schema_reader.joss:JossSQLiteSchemaReader_omittedValue",
