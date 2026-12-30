@@ -65,7 +65,6 @@ public func __joss_http_request_tls_pure(string $verb, string $host, int $port, 
     }
     int $sepIdx = intval($sepPos)
     string $hdrBlock = substr($raw, 0, $sepIdx)
-    string $rawBody = substr($raw, $sepIdx + 4)
 
     int $status = 0
     var $nlPos = strpos($hdrBlock, "\n")
@@ -104,7 +103,7 @@ bool $isChunked = false
 
 string $respBody = ""
 ($verb != "HEAD" && $status != 204 && $status != 304) ? {
-    $respBody = $rawBody
+    $respBody = substr($raw, $sepIdx + 4)
     ($isChunked) ? {
         $respBody = __joss_http_decode_chunks($respBody)
     }

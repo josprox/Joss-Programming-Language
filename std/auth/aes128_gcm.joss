@@ -216,6 +216,36 @@ public class JossAESGCM {
         return $output
     }
 
+    private func cryptInPlace(array<int> $nonce, array<int> $buffer): array<int> {
+        guard (count($buffer) <= 68719476704) : {
+            throw "AES-GCM block counter exhausted"
+        }
+        array<int> $counter = self::counter($nonce)
+        array<int> $stream = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        int $offset = 0
+        int $length = count($buffer)
+        while ($offset < $length) {
+            int $i = 15
+            while ($counter[$i] == 255) {
+                $counter[$i] = 0
+                $i--
+            }
+            $counter[$i] = $counter[$i] + 1
+            $this->aes->encryptInto($counter, $stream)
+            $i = 0
+            while ($i < 16 && $offset < $length) {
+                int $byte = $buffer[$offset]
+                guard ($byte >= 0 && $byte <= 255) : {
+                    throw "Invalid AES-GCM input byte"
+                }
+                $buffer[$offset] = __joss_bit_xor($byte, $stream[$i])
+                $offset++
+                $i++
+            }
+        }
+        return $buffer
+    }
+
     private func tag(array<int> $nonce, array<int> $aad, array<int> $ciphertext): array<int> {
         foreach ($aad as $byte) {
             guard ($byte >= 0 && $byte <= 255) : {
@@ -277,6 +307,6 @@ public class JossAESGCM {
         guard ($difference == 0) : {
             throw "AES-GCM authentication failed"
         }
-        return $this->crypt($nonce, $ciphertext)
+        return $this->cryptInPlace($nonce, $ciphertext)
     }
 }

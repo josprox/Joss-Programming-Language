@@ -19103,6 +19103,7 @@
         "std/auth/aes128_gcm.joss:JossAES128GCM_Init",
         "std/auth/aes128_gcm.joss:JossAESGCM_counter",
         "std/auth/aes128_gcm.joss:JossAESGCM_crypt",
+        "std/auth/aes128_gcm.joss:JossAESGCM_cryptInPlace",
         "std/auth/aes128_gcm.joss:JossAESGCM_hash",
         "std/auth/aes128_gcm.joss:JossAESGCM_open",
         "std/auth/aes128_gcm.joss:JossAESGCM_tag",
