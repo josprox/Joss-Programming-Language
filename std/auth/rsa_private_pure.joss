@@ -28,16 +28,19 @@ private func __joss_rsa_b64_val(int $ch): int {
     return - 1
 }
 
-private func __joss_rsa_b64_decode(string $b64) : array<int> {
+private func __joss_rsa_b64_decode(string $pem, int $start, int $end) : array<int> {
     array<int> $out = []
-    array<int> $encoded = __joss_view_bytes($b64)
-    defer __joss_rsa_wipe($encoded)
-    int $len = count($encoded)
+    guard ($start >= 0 && $start < $end && $end <= __joss_view_size($pem)) : {
+        return[]
+    }
+    // Borrow the bounded PEM body without copying the key into another string.
+    int $base = __joss_view_base($pem) + $start
+    int $len = $end - $start
     int $acc = 0
     int $bits = 0
     int $i = 0
     while ($i < $len) {
-        int $ch = $encoded[$i]
+        int $ch = joss_raw_byte($base + $i)
         $i++
         // Skip whitespace and padding '='
         ($ch == 32 || $ch == 9 || $ch == 10 || $ch == 13 || $ch == 61) ? {
@@ -45,6 +48,7 @@ private func __joss_rsa_b64_decode(string $b64) : array<int> {
         }
         int $v = __joss_rsa_b64_val($ch)
         guard ($v >= 0) : {
+            __joss_rsa_wipe($out)
             return[]
         }
         $acc = ($acc << 6) + $v
@@ -72,8 +76,7 @@ private func __joss_rsa_pem_decode(string $pem, string $beginMarker, string $end
     guard ($end > $bodyStart) : {
         return[]
     }
-    string $body = substr($pem, $bodyStart, $end - $bodyStart)
-    return __joss_rsa_b64_decode($body)
+    return __joss_rsa_b64_decode($pem, $bodyStart, $end)
 }
 
 private func __joss_rsa_to_joss_bytes(array<int> $arr) : JossBytes {
@@ -131,7 +134,7 @@ private func __joss_bi_from_bytes(array<int> $bytes) : array<int> {
     return __joss_bi_trim($limbs)
 }
 
-private func __joss_bi_to_bytes(array<int> $a, int $outLen) : array<int> {
+private func __joss_bi_to_bytes(array<int> $a, int $outLen): array<int> {
     array<int> $out = []
     int $i = 0
     while ($i < $outLen) {
@@ -368,19 +371,18 @@ private func __joss_bi_select_table(int $table, int $index, int $entries, int $w
 // Subtract n once and select the original on borrow. Input is below
 // 2*n with one more limb than n. Output does not overlap the input.
 private func __joss_bi_normalize64(int $t, int $mod, int $width, int $out): void {
-    int $mask = 4294967295
     int $borrow = 0
     int $i = 0
     while ($i < $width) {
         int $value = __joss_mem_read_word($t + $i)
         int $n = __joss_mem_read_word($mod + $i)
-        int $lo = __joss_bit_and($value, $mask) - __joss_bit_and($n, $mask) + $borrow
-        int $hi = __joss_bit_and($value >> 32, $mask) - __joss_bit_and($n >> 32, $mask) + ($lo >> 32)
-        __joss_mem_write_word($out + $i, ($hi << 32) + __joss_bit_and($lo, $mask))
-        $borrow = $hi >> 32
+        int $difference = $value - $n
+        int $result = $difference - $borrow
+        __joss_mem_write_word($out + $i, $result)
+        $borrow = __joss_ult($value, $n) + __joss_ult($difference, $borrow)
         $i += 8
     }
-    int $restore = __joss_mem_read_word($t + $width) + $borrow
+    int $restore = __joss_mem_read_word($t + $width) - $borrow
     $i = 0
     while ($i < $width) {
         int $candidate = __joss_mem_read_word($out + $i)
@@ -392,16 +394,17 @@ private func __joss_bi_normalize64(int $t, int $mod, int $width, int $out): void
 
 private func __joss_bi_mont_mul_into(int $a, int $b, int $mod, int $m0, int $width, int $t, int $out): void {
     // Integrated Montgomery product and reduction. The first scratch word
-    // absorbs the cancelled limb. Two 32-bit columns retain all carry bits.
-    int $mask = 4294967295
+    // absorbs the cancelled limb. Keep a separate carry for each product.
+    // Each partial sum fits in 128 bits: (R-1)^2 + 2*(R-1) = R^2-1,
+    // where R = 2^64. Unsigned comparisons recover both low-word carries.
     JossOS::zeroRaw($t + 8, $width + 8)
     int $b0 = __joss_mem_read_word($b)
     int $i = 0
     while ($i < $width) {
         int $ai = __joss_mem_read_word($a + $i)
         int $m = (__joss_mem_read_word($t + 8) + $ai * $b0) * $m0
-        int $lowCarry = 0
-        int $highCarry = 0
+        int $carryA = 0
+        int $carryB = 0
         int $j = 0
         // j is aligned in [0, width). The two operands hold width bytes.
         // Scratch spans width+16, with the last source at t+width.
@@ -415,24 +418,126 @@ private func __joss_bi_mont_mul_into(int $a, int $b, int $mod, int $m0, int $wid
                 int $mj = * $np
                 int $word = * $src
                 int $ab = $ai * $bj
+                int $sumA = $ab + $word
+                int $part = $sumA + $carryA
+                $carryA = __joss_umulh($ai, $bj) + __joss_ult($sumA, $ab) + __joss_ult($part, $sumA)
                 int $mn = $m * $mj
-                int $low = __joss_bit_and($word, $mask) + __joss_bit_and($ab, $mask) + __joss_bit_and($mn, $mask) + $lowCarry
-                int $high = __joss_bit_and($word >> 32, $mask) + __joss_bit_and($ab >> 32, $mask) + __joss_bit_and($mn >> 32, $mask) + $highCarry + ($low >> 32)
-                (* $dst) = ($high << 32) + __joss_bit_and($low, $mask)
-                int $u = __joss_umulh($ai, $bj)
-                int $v = __joss_umulh($m, $mj)
-                $lowCarry = __joss_bit_and($u, $mask) + __joss_bit_and($v, $mask) + ($high >> 32)
-                $highCarry = __joss_bit_and($u >> 32, $mask) + __joss_bit_and($v >> 32, $mask)
+                int $sumB = $mn + $part
+                int $result = $sumB + $carryB
+                $carryB = __joss_umulh($m, $mj) + __joss_ult($sumB, $mn) + __joss_ult($result, $sumB)
+                (* $dst) = $result
                 $j += 8
             }
         }
-        int $tail = $lowCarry + __joss_mem_read_word($t + $width + 8)
-        int $upper = $highCarry + ($tail >> 32)
-        __joss_mem_write_word($t + $width, ($upper << 32) + __joss_bit_and($tail, $mask))
-        __joss_mem_write_word($t + $width + 8, $upper >> 32)
+        int $tail = $carryA + __joss_mem_read_word($t + $width + 8)
+        int $upper = $tail + $carryB
+        __joss_mem_write_word($t + $width, $upper)
+        __joss_mem_write_word($t + $width + 8, __joss_ult($tail, $carryA) + __joss_ult($upper, $tail))
         $i += 8
     }
     __joss_bi_normalize64($t + 8, $mod, $width, $out)
+}
+
+private func __joss_bi_mont_sqr_into(int $a, int $mod, int $m0, int $width, int $t, int $out): void {
+    // Dedicated Montgomery squaring using the triangular property:
+    //   a^2 = sum_i a_i^2 * R^(2i) + 2 * sum_{i < j} a_i * a_j * R^(i+j)
+    // Computes k(k+1)/2 products instead of k^2. Requires $out != $a.
+    // Stores the 2k-word product across $out[0..width-8] (low) and $t[0..width-8] (high),
+    // then runs Montgomery reduction into $t[0..width] and normalizes into $out.
+    JossOS::zeroRaw($out, $width)
+    JossOS::zeroRaw($t, $width + 16)
+    int $i = 0
+    while ($i < $width) {
+        int $ai = __joss_mem_read_word($a + $i)
+        int $carry = 0
+        int $j = $i + 8
+        while ($j < $width) {
+            int $aj = __joss_mem_read_word($a + $j)
+            int $idx = $i + $j
+            int $ptr = ($idx < $width) ? ($out + $idx) : ($t + $idx - $width)
+            int $cur = __joss_mem_read_word($ptr)
+            int $ab = $ai * $aj
+            int $hi = __joss_umulh($ai, $aj)
+            int $s1 = $cur + $ab
+            int $s2 = $s1 + $carry
+            __joss_mem_write_word($ptr, $s2)
+            $carry = $hi + __joss_ult($s1, $ab) + __joss_ult($s2, $s1)
+            $j += 8
+        }
+        __joss_mem_write_word($t + $i, $carry)
+        $i += 8
+    }
+    // Double the off-diagonal sum (1-bit left shift across out || t).
+    int $shiftCarry = 0
+    $i = 0
+    while ($i < $width) {
+        int $w = __joss_mem_read_word($out + $i)
+        __joss_mem_write_word($out + $i, __joss_bit_or($w << 1, $shiftCarry))
+        $shiftCarry = __joss_bit_and($w >> 63, 1)
+        $i += 8
+    }
+    $i = 0
+    while ($i < $width) {
+        int $w = __joss_mem_read_word($t + $i)
+        __joss_mem_write_word($t + $i, __joss_bit_or($w << 1, $shiftCarry))
+        $shiftCarry = __joss_bit_and($w >> 63, 1)
+        $i += 8
+    }
+    __joss_mem_write_word($t + $width, $shiftCarry)
+    // Add diagonal products a_i^2.
+    int $diagCarry = 0
+    $i = 0
+    while ($i < $width) {
+        int $ai = __joss_mem_read_word($a + $i)
+        int $lo = $ai * $ai
+        int $hi = __joss_umulh($ai, $ai)
+        int $idx0 = $i + $i
+        int $ptr0 = ($idx0 < $width) ? ($out + $idx0) : ($t + $idx0 - $width)
+        int $w0 = __joss_mem_read_word($ptr0)
+        int $s0 = $w0 + $lo
+        int $r0 = $s0 + $diagCarry
+        __joss_mem_write_word($ptr0, $r0)
+        int $c1 = __joss_ult($s0, $lo) + __joss_ult($r0, $s0)
+        int $idx1 = $idx0 + 8
+        int $ptr1 = ($idx1 < $width) ? ($out + $idx1) : ($t + $idx1 - $width)
+        int $w1 = __joss_mem_read_word($ptr1)
+        int $s1 = $w1 + $hi
+        int $r1 = $s1 + $c1
+        __joss_mem_write_word($ptr1, $r1)
+        $diagCarry = __joss_ult($s1, $hi) + __joss_ult($r1, $s1)
+        $i += 8
+    }
+    __joss_mem_write_word($t + $width, __joss_mem_read_word($t + $width) + $diagCarry)
+    // Montgomery reduction (REDC) of out || t mod mod.
+    $i = 0
+    while ($i < $width) {
+        int $m = __joss_mem_read_word($out + $i) * $m0
+        int $carry = 0
+        int $j = 0
+        while ($j < $width) {
+            int $mj = __joss_mem_read_word($mod + $j)
+            int $idx = $i + $j
+            int $ptr = ($idx < $width) ? ($out + $idx) : ($t + $idx - $width)
+            int $cur = __joss_mem_read_word($ptr)
+            int $mn = $m * $mj
+            int $hi = __joss_umulh($m, $mj)
+            int $s1 = $cur + $mn
+            int $s2 = $s1 + $carry
+            __joss_mem_write_word($ptr, $s2)
+            $carry = $hi + __joss_ult($s1, $mn) + __joss_ult($s2, $s1)
+            $j += 8
+        }
+        int $cidx = $i
+        while ($carry != 0) {
+            int $cur = __joss_mem_read_word($t + $cidx)
+            int $sum = $cur + $carry
+            __joss_mem_write_word($t + $cidx, $sum)
+            $carry = __joss_ult($sum, $cur)
+            $cidx += 8
+        }
+        $i += 8
+    }
+    __joss_bi_normalize64($t, $mod, $width, $out)
 }
 
 private func __joss_bi_addmod64(int $a, int $b, int $mod, int $width, int $t, int $out): void {
@@ -659,10 +764,10 @@ private func __joss_bi_modpow(array<int> $base, array<int> $exp, array<int> $mod
         int $shift = 12
         while ($shift >= 0) {
             int $win = __joss_bit_and($limb >> $shift, 15)
-            __joss_bi_mont_mul_into($result, $result, $mod, $m0, $width, $t, $next)
-            __joss_bi_mont_mul_into($next, $next, $mod, $m0, $width, $t, $result)
-            __joss_bi_mont_mul_into($result, $result, $mod, $m0, $width, $t, $next)
-            __joss_bi_mont_mul_into($next, $next, $mod, $m0, $width, $t, $result)
+            __joss_bi_mont_sqr_into($result, $mod, $m0, $width, $t, $next)
+            __joss_bi_mont_sqr_into($next, $mod, $m0, $width, $t, $result)
+            __joss_bi_mont_sqr_into($result, $mod, $m0, $width, $t, $next)
+            __joss_bi_mont_sqr_into($next, $mod, $m0, $width, $t, $result)
             // Use the existing input slot as a fixed-size selection buffer.
             // This keeps table access uniform and avoids allocating a window
             // operand. It is overwritten with Montgomery one below before

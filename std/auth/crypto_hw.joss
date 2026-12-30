@@ -110,16 +110,21 @@ public class JossCryptoHardware {
         guard (__joss_bit_and($base, 7) == 0) : {
             throw "Unaligned GHASH snapshot"
         }
-        array<int> $scratch = [$state[0], $state[1]]
         int $end = $base + $length
         while ($base < $end) {
-            int $a = __joss_bit_xor($scratch[0], self::reflectBytes(__joss_mem_read_word($base)))
-            int $b = __joss_bit_xor($scratch[1], self::reflectBytes(__joss_mem_read_word($base + 8)))
-            self::multiplyWords($a, $b, $c, $d, $scratch)
+            int $w0 = __joss_mem_read_word($base)
+            $w0 = __joss_bit_or(__joss_bit_and($w0 >> 1, 6148914691236517205), __joss_bit_and($w0, 6148914691236517205) << 1)
+            $w0 = __joss_bit_or(__joss_bit_and($w0 >> 2, 3689348814741910323), __joss_bit_and($w0, 3689348814741910323) << 2)
+            $w0 = __joss_bit_or(__joss_bit_and($w0 >> 4, 1085102592571150095), __joss_bit_and($w0, 1085102592571150095) << 4)
+            int $w1 = __joss_mem_read_word($base + 8)
+            $w1 = __joss_bit_or(__joss_bit_and($w1 >> 1, 6148914691236517205), __joss_bit_and($w1, 6148914691236517205) << 1)
+            $w1 = __joss_bit_or(__joss_bit_and($w1 >> 2, 3689348814741910323), __joss_bit_and($w1, 3689348814741910323) << 2)
+            $w1 = __joss_bit_or(__joss_bit_and($w1 >> 4, 1085102592571150095), __joss_bit_and($w1, 1085102592571150095) << 4)
+            int $a = __joss_bit_xor($state[0], $w0)
+            int $b = __joss_bit_xor($state[1], $w1)
+            self::multiplyWords($a, $b, $c, $d, $state)
             $base += 16
         }
-        $state[0] = $scratch[0]
-        $state[1] = $scratch[1]
     }
 
     // The caller has validated the nonce. Use an aligned, bounded temporary
@@ -147,19 +152,28 @@ public class JossCryptoHardware {
         int $counter = 2
         int $at = $base
         int $end = $base + $capacity
-        while ($at < $end) {
-            int $be = (__joss_bit_and($counter, 255) << 24) + (__joss_bit_and($counter >> 8, 255) << 16) + (__joss_bit_and($counter >> 16, 255) << 8) + ($counter >> 24)
-            $block[0] = $prefix
-            $block[1] = __joss_bit_or($tail, $be << 32)
-            ($width == 22) ? {
+        ($width == 22) ? {
+            while ($at < $end) {
+                int $be = (__joss_bit_and($counter, 255) << 24) + (__joss_bit_and($counter >> 8, 255) << 16) + (__joss_bit_and($counter >> 16, 255) << 8) + ($counter >> 24)
+                $block[0] = $prefix
+                $block[1] = __joss_bit_or($tail, $be << 32)
                 joss_crypto_aes128($keys, $block)
-            } : {
-                joss_crypto_aes256($keys, $block)
+                __joss_mem_write_word($at, __joss_bit_xor($block[0], __joss_mem_read_word($at)))
+                __joss_mem_write_word($at + 8, __joss_bit_xor($block[1], __joss_mem_read_word($at + 8)))
+                $at += 16
+                $counter++
             }
-            __joss_mem_write_word($at, __joss_bit_xor($block[0], __joss_mem_read_word($at)))
-            __joss_mem_write_word($at + 8, __joss_bit_xor($block[1], __joss_mem_read_word($at + 8)))
-            $at += 16
-            $counter++
+        } : {
+            while ($at < $end) {
+                int $be = (__joss_bit_and($counter, 255) << 24) + (__joss_bit_and($counter >> 8, 255) << 16) + (__joss_bit_and($counter >> 16, 255) << 8) + ($counter >> 24)
+                $block[0] = $prefix
+                $block[1] = __joss_bit_or($tail, $be << 32)
+                joss_crypto_aes256($keys, $block)
+                __joss_mem_write_word($at, __joss_bit_xor($block[0], __joss_mem_read_word($at)))
+                __joss_mem_write_word($at + 8, __joss_bit_xor($block[1], __joss_mem_read_word($at + 8)))
+                $at += 16
+                $counter++
+            }
         }
         string $result = __joss_view_snapshot($base, $length)
         JossOS::zeroRaw($base, $capacity)
