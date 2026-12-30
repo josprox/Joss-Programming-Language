@@ -6332,3 +6332,64 @@ public func main(): int {
 		t.Fatalf("stdout=%q, want %q", got, wantStdout)
 	}
 }
+
+func TestDifferential_MaskedShiftsAndColdThrows(t *testing.T) {
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), `
+public func masked(int $value, int $fail): void {
+    int $i = 0
+    while ($i < 2) {
+        ($fail == 1) ? { throw "first" }
+        print(__joss_bit_and($value >> 32, 4294967295))
+        print(__joss_bit_and($value >> 63, 1))
+        print(__joss_bit_and($value >> 1, 9223372036854775807))
+        print(__joss_bit_and($value >> 32, 255))
+        int $shared = $value >> 32
+        print(__joss_bit_and($shared, 4294967295))
+        print($shared)
+        ($fail == 2) ? { throw "second" }
+        $value = 0
+        $i++
+    }
+}
+try { masked(-1, 1) } catch ($e) { print($e) }
+try { masked(-1, 2) } catch ($e) { print($e) }
+masked(8589934592, 0)
+`, "first 4294967295 1 9223372036854775807 255 4294967295 -1 second 2 0 4294967296 2 2 2 0 0 0 0 0 0")
+}
+
+func TestDifferential_UnsignedLess(t *testing.T) {
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), `
+public func compareUnsigned(int $x, int $y): void {
+    print(__joss_ult($x, $y))
+    print(__joss_ult($y, $x))
+    print(__joss_ult($x, $x))
+    print(__joss_ult($x + $y, $x))
+}
+compareUnsigned(0, -1)
+compareUnsigned(-1, 1)
+compareUnsigned(9223372036854775807, 1 << 63)
+compareUnsigned(1 << 63, 1 << 63)
+`, "1 0 0 0 0 1 0 1 1 0 0 0 0 0 0 1")
+}
+
+func TestDifferential_UnsignedLessRejectsMixed(t *testing.T) {
+	cli := wbBuildJossCLI(t)
+	for _, value := range []string{`"abc"`, "null", "[1]"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "invalid.joss")
+			source := "mixed $x = " + value + "\nprint(__joss_ult($x, 1))\n"
+			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"run", "build"} {
+				cmd := exec.Command(cli, mode, path)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(out, []byte("JOSS-TYPE-003")) {
+					t.Fatalf("%s expected JOSS-TYPE-003 and exit 1, got %v: %s", mode, err, out)
+				}
+			}
+		})
+	}
+}

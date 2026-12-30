@@ -90,6 +90,14 @@ public class NativeLinearScanAllocator {
             guard ($r->vreg == $i && $r->endPos >= $r->startPos) : {
                 throw "JOSS-RA-001: intervalo de registro inválido"
             }
+            // Short-lived values free a register quickly and usually cost a
+            // store plus an immediate reload when spilled. Preserve loop weights.
+            int $span = $r->endPos - $r->startPos
+            ($span <= 4) ? {
+                $useCost[$i] = $useCost[$i] * 8
+            } : ($span <= 12) ? {
+                $useCost[$i] = $useCost[$i] * 3
+            }
             $sorted[] = $r
             $i++
         }

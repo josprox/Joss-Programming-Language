@@ -3,6 +3,7 @@ package native_test
 import (
 	"crypto/ecdh"
 	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"math/big"
 	"os"
@@ -80,6 +81,22 @@ guard ($rejected) : {
 			t.Fatal(err)
 		}
 		source += fmt.Sprintf("checkPoint(%s, %s, %s, %s)\n", literal(k.Bytes()), literal(peer.PublicKey().Bytes()), literal(k.PublicKey().Bytes()), literal(shared))
+	}
+	// Vary both inputs to exercise every product column with unrelated limbs.
+	for i := 0; i < 8; i++ {
+		a, err := ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, err := a.ECDH(b.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		source += fmt.Sprintf("checkPoint(%s, %s, %s, %s)\n", literal(a.Bytes()), literal(b.PublicKey().Bytes()), literal(a.PublicKey().Bytes()), literal(shared))
 	}
 	source += "print(\"P256_OK\")\n"
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {

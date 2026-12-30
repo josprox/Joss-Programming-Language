@@ -297,6 +297,10 @@ func (a *Analyzer) validateCallArgument(callable Callable, index int, argument p
 		}
 		return
 	}
+	if parameter.ExactType && argumentType != parameter.Type {
+		a.add("JOSS-TYPE-003", diagnostics.SeverityError, a.file, tokenOfExpression(argument), fmt.Sprintf("Argument %d to `%s` requires exactly `%s`, got `%s`.", index+1, callable.Name, parameter.Type.String(), argumentType.String()), "This intrinsic consumes the value directly without coercion.", "Convert the argument explicitly before calling this intrinsic.")
+		return
+	}
 	if !a.assignableExpression(parameter.Type, argumentType, argument) {
 		a.add("JOSS-TYPE-003", diagnostics.SeverityError, a.file, tokenOfExpression(argument), fmt.Sprintf("Argument %d to `%s` has type `%s`; parameter `$%s` requires `%s`.", index+1, callable.Name, argumentType.String(), parameter.Name, parameter.Type.String()), "Function arguments follow the same assignment compatibility rules as variables.", "Convert the argument or correct the parameter type.")
 	}

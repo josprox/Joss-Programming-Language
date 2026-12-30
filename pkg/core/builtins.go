@@ -88,7 +88,7 @@ var builtinDefinitions = joinBuiltinGroups(
 	builtinGroup(builtinSerialization, typesystem.String, "json_encode"),
 	builtinGroup(builtinSerialization, typesystem.Mixed, "json_decode"),
 
-	builtinGroup(builtinString, typesystem.Int, "strlen", "rand", "ord", "__joss_string_byte_at", "__joss_string_size", "__joss_view_load", "__joss_binary_length", "__joss_bit_and", "__joss_bit_or", "__joss_bit_xor", "__joss_umulh"),
+	builtinGroup(builtinString, typesystem.Int, "strlen", "rand", "ord", "__joss_string_byte_at", "__joss_string_size", "__joss_view_load", "__joss_binary_length", "__joss_bit_and", "__joss_bit_or", "__joss_bit_xor", "__joss_ult", "__joss_umulh"),
 	[]builtinDefinition{{name: "strpos", domain: builtinString, returnType: typesystem.Parse("int|bool")}},
 	builtinGroup(builtinString, typesystem.Float, "round", "abs"),
 	builtinGroup(builtinString, typesystem.Int, "floor", "ceil"),

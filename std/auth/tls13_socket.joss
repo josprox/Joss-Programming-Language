@@ -54,12 +54,16 @@ public class JossTLS13Socket {
         $this->writeAll($record)
     }
 
-    public func readServerHello(JossTLS13Messages? $pending = null): JossBytes {
+    public func readServerHello(JossTLS13Messages? $pending = null, bool $retry = false): JossBytes {
         JossBytes $message = new JossBytes()
         int $size = 0
         while ($size == 0 || $message->len() < $size) {
             array<int> $record = $this->readRecord()
             ($record[0] == 21 && count($record) == 7) ? {
+                // HRR already selected TLS 1.3. Never signal an initial negotiation failure.
+                ($retry) ? {
+                    throw "TLS peer rejected second ClientHello with alert " . strval($record[6])
+                }
                 throw "TLS peer rejected ClientHello with alert " . strval($record[6])
             }
             ($record[0] == 20) ? {

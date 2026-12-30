@@ -390,3 +390,118 @@ print("REJECT_OK")
 		t.Fatal(err)
 	}
 }
+
+func readRetryClientHello(c net.Conn) ([]byte, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
+		return nil, err
+	}
+	body := make([]byte, binary.BigEndian.Uint16(header[3:]))
+	if _, err := io.ReadFull(c, body); err != nil {
+		return nil, err
+	}
+	if header[0] != 22 || len(body) < 39 || body[0] != 1 || int(body[38])+39 > len(body) {
+		return nil, fmt.Errorf("invalid ClientHello")
+	}
+	return body, nil
+}
+
+func serveCookieRetry(c net.Conn, repeat bool) error {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	first, err := readRetryClientHello(c)
+	if err != nil {
+		return err
+	}
+	body := []byte{3, 3, 207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145, 194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156}
+	body = append(body, first[38:39+int(first[38])]...)
+	cookie := []byte{0, 44, 0, 4, 0, 2, 42, 43}
+	body = append(body, 19, 1, 0, 0, 14, 0, 43, 0, 2, 3, 4)
+	body = append(body, cookie...)
+	hrr := append([]byte{22, 3, 3, 0, byte(len(body) + 4), 2, 0, 0, byte(len(body))}, body...)
+	if _, err = c.Write(hrr); err != nil {
+		return err
+	}
+	second, err := readRetryClientHello(c)
+	if err != nil {
+		return err
+	}
+	// Only the lengths and the appended cookie may change, including for X25519.
+	offset := 39 + int(first[38])
+	if len(first) < offset+2 {
+		return fmt.Errorf("missing cipher suites")
+	}
+	offset += 2 + int(binary.BigEndian.Uint16(first[offset:]))
+	if len(first) <= offset {
+		return fmt.Errorf("missing compression methods")
+	}
+	offset += 1 + int(first[offset])
+	if len(first) < offset+2 {
+		return fmt.Errorf("missing extensions")
+	}
+	want := append(first, cookie...)
+	binary.BigEndian.PutUint16(want[2:], uint16(len(want)-4))
+	binary.BigEndian.PutUint16(want[offset:], uint16(len(want)-offset-2))
+	if !bytes.Equal(second, want) {
+		return fmt.Errorf("cookie-only retry changed ClientHello parameters")
+	}
+	response := []byte{21, 3, 3, 0, 2, 2, 70}
+	if repeat {
+		response = hrr
+	}
+	_, err = c.Write(response)
+	return err
+}
+
+func TestNativeTLS13HRRNoFallback(t *testing.T) {
+	fix := newRSAFixture(t, 2048, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, fix.caPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			c, err := ln.Accept()
+			if err != nil {
+				if i != 4 {
+					done <- fmt.Errorf("got %d sockets, expected four (two per execution)", i)
+					return
+				}
+				done <- nil
+				return
+			}
+			if err := serveCookieRetry(c, i%2 == 1); err != nil {
+				ln.Close()
+				done <- fmt.Errorf("socket %d: %w", i+1, err)
+				return
+			}
+		}
+	}()
+	defer func() {
+		ln.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	src := fmt.Sprintf(`
+JossX509Store $trust = JossX509Store::defaultStore()
+foreach (["TLS peer rejected second ClientHello with alert 70", "TLS peer sent a second HelloRetryRequest"] as $expected) {
+    string $reason = ""
+    try {
+        JossPureTLSSession $tls = JossPureTLSSession::dial("127.0.0.1", %d, $trust)
+        $tls->close()
+    } catch ($error) {
+        $reason = strval($error)
+    }
+    guard ($reason == $expected) : { throw "Unexpected retry outcome " . $reason }
+}
+print("HRR_REJECT_OK")
+`, ln.Addr().(*net.TCPAddr).Port)
+	runTLSProbe(t, dir, ca, src, "HRR_REJECT_OK")
+}

@@ -120,39 +120,47 @@ public class JossTLS13Connection {
                 }
             }
         }
-        JossBytes $clientHello = JossTLS13Hello::client($sni, $random, $session, JossX25519::publicKey($scalar), [], $onlySuite, $cache != null, $ticket, $offer12)
+        array<int> $x25519Public = JossX25519::publicKey($scalar)
+        JossBytes $clientHello = JossTLS13Hello::client($sni, $random, $session, $x25519Public, [], $onlySuite, $cache != null, $ticket, $offer12)
         $this->io->writeClientHello($clientHello)
         JossTLS13Messages $pending = new JossTLS13Messages()
         JossBytes $serverHello = $this->io->readServerHello($pending)
         array<int> $transcriptPrefix = []
         bool $p256Sent = false
         bool $didRetry = false
-        ($offer12 && JossTLS12Handshake::selected($serverHello)) ? {
+        bool $isRetry = JossTLS13Hello::isHelloRetry($serverHello)
+        ($offer12 && !$isRetry && JossTLS12Handshake::selected($serverHello)) ? {
             JossTLS12Flight $flight = new JossTLS12Flight($clientHello, $serverHello, $pending)
             // Ownership, including failure cleanup, passes to the TLS 1.2 engine.
             $this->closed = true
             $this->legacy = new JossTLS12Connection($this->socket, $host, $anchor, false, $store, $this->port, $cache, false, $flight)
             return
         }
-        JossTLS13HelloRetry $retry = new JossTLS13HelloRetry(0, 0, [])
-        JossTLS13Hello::isHelloRetry($serverHello) ? {
+        JossTLS13HelloRetry $retry = new JossTLS13HelloRetry(0, 0, [], false)
+        ($isRetry) ? {
+            guard ($pending->empty()) : {
+                throw "Unexpected plaintext after TLS HelloRetryRequest"
+            }
             $retry = JossTLS13Hello::helloRetry($serverHello, $session, $onlySuite)
-            guard ($retry->group == 23) : {
+            guard ($retry->group == 23 || (!$retry->explicitKey && $retry->group == 29)) : {
                 throw "TLS HelloRetryRequest selected an unavailable key share"
             }
-            $p256 = __joss_csprng_read32()
-            while (!JossP256::validScalar($p256)) {
+            ($retry->group == 23) ? {
                 $p256 = __joss_csprng_read32()
+                while (!JossP256::validScalar($p256)) {
+                    $p256 = __joss_csprng_read32()
+                }
             }
             $transcriptPrefix = self::helloRetryPrefix($clientHello, $serverHello, $retry->cipher)
-            JossBytes $secondHello = JossTLS13Hello::client($sni, $random, $session, JossX25519::publicKey($scalar), JossP256::publicKey($p256), $onlySuite, $cache != null, $ticket, $offer12, $retry->cookie, $transcriptPrefix, 23)
+            array<int> $secondP256 = ($retry->group == 23) ? JossP256::publicKey($p256) : []
+            JossBytes $secondHello = JossTLS13Hello::client($sni, $random, $session, $x25519Public, $secondP256, $onlySuite, $cache != null, $ticket, $offer12, $retry->cookie, $transcriptPrefix, $retry->group)
             $this->io->writeClientHello($secondHello, true)
-            $serverHello = $this->io->readServerHello($pending)
+            $serverHello = $this->io->readServerHello($pending, true)
             guard (!JossTLS13Hello::isHelloRetry($serverHello)) : {
                 throw "TLS peer sent a second HelloRetryRequest"
             }
             $clientHello = $secondHello
-            $p256Sent = true
+            $p256Sent = count($secondP256) == 65
             $didRetry = true
         }
         guard ($pending->empty()) : {
@@ -182,7 +190,7 @@ public class JossTLS13Connection {
             }
             $this->peer = $ticket->identity()
         }
-        JossTLS13KeySchedule $schedule = $server->resumed? $ticket->schedule($shared, $this->cipher) : new JossTLS13KeySchedule($shared, $this->cipher)
+        JossTLS13KeySchedule $schedule = $server->resumed? $ticket->schedule($shared, $this->cipher): new JossTLS13KeySchedule($shared, $this->cipher)
         JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic($schedule->transcriptHash($transcript))
         JossTLS13RecordCipher $serverCipher = new JossTLS13RecordCipher($secrets->server, $this->cipher)
         JossTLS13RecordCipher $clientCipher = new JossTLS13RecordCipher($secrets->client, $this->cipher)

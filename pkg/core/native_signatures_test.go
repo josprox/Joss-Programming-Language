@@ -62,6 +62,8 @@ func TestBuiltinCatalogHasUniqueDefinitionsAndReachableHandlers(t *testing.T) {
 			switch definition.name {
 			case "cancel":
 				args = []interface{}{&Future{}}
+			case "__joss_ult":
+				args = []interface{}{int64(-1), int64(0)}
 			case "__joss_string_size":
 				args = []interface{}{"ñ"}
 			case "__joss_view_load":
@@ -268,5 +270,56 @@ func TestTCPConnectBuiltinPreservesSocketObject(t *testing.T) {
 	callable, ok := buildAnalysisEnvironment().Builtins["__joss_tcp_connect"]
 	if !ok || callable.ReturnType.Kind != typesystem.Mixed {
 		t.Fatalf("__joss_tcp_connect must preserve the mixed result, got %v (present=%v)", callable.ReturnType, ok)
+	}
+}
+
+func TestUnsignedLessBuiltin(t *testing.T) {
+	fn, ok := buildAnalysisEnvironment().Builtins["__joss_ult"]
+	if !ok || fn.ReturnType.Kind != typesystem.Int {
+		t.Fatal("__joss_ult must be a catalogued integer intrinsic")
+	}
+	runtime := NewRuntime()
+	defer runtime.Free()
+	values := []int64{0, 1, 1<<63 - 1, -1 << 63, -2, -1}
+	for _, x := range values {
+		for _, y := range values {
+			got, handled := runtime.callBuiltin("__joss_ult", []interface{}{x, y})
+			var want int64
+			if uint64(x) < uint64(y) {
+				want = 1
+			}
+			if !handled || got != want {
+				t.Fatalf("__joss_ult(%d, %d) = %v, handled %t, want %d", x, y, got, handled, want)
+			}
+		}
+	}
+}
+
+func TestUnsignedLessRejectsInvalidArguments(t *testing.T) {
+	runtime := NewRuntime()
+	defer runtime.Free()
+	for _, tc := range []struct {
+		src  string
+		args []any
+		code string
+	}{
+		{"__joss_ult(1)", []any{1}, "JOSS-CALL-001"},
+		{"__joss_ult(1, 2, 3)", []any{1, 2, 3}, "JOSS-CALL-001"},
+		{`__joss_ult("1", 2)`, []any{"1", 2}, "JOSS-TYPE-003"},
+		{`__joss_ult(1, false)`, []any{1, false}, "JOSS-TYPE-003"},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			p := parser.NewParser(parser.NewLexer(tc.src))
+			report := AnalyzeProgram(p.ParseProgram())
+			if len(report.Diagnostics) == 0 || report.Diagnostics[0].Code != tc.code {
+				t.Errorf("want %s, got %#v", tc.code, report.Diagnostics)
+			}
+			defer func() {
+				if err, ok := recover().(*JossError); !ok || err.Type != "TypeError" {
+					t.Error("expected runtime TypeError")
+				}
+			}()
+			runtime.callBuiltin("__joss_ult", tc.args)
+		})
 	}
 }

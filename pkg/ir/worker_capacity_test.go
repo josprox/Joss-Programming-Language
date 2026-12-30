@@ -75,6 +75,9 @@ func TestWorkerCapacityOwners(t *testing.T) {
 			if platform != "darwin" {
 				want["__joss_affinity_bits"] = capacitySource
 			}
+			if platform == "darwin" {
+				want["__joss_darwin_cpu_value"] = "<std/sys/worker_capacity.darwin.joss>"
+			}
 			if platform == "linux" {
 				want["__joss_worker_affinity"] = "<std/sys/worker_capacity.linux-" + arch + ".joss>"
 			}

@@ -181,12 +181,8 @@ public class JossX509Store {
 
     private static func bytesFromString(string $text) : JossBytes {
         JossBytes $out = new JossBytes()
-        int $i = 0
-        int $len = strlen($text)
-        while ($i < $len) {
-            $out->writeU8(__joss_string_byte_at($text, $i))
-            $i++
-        }
+        $out->data = __joss_view_bytes($text)
+        $out->len = count($out->data)
         return $out
     }
 

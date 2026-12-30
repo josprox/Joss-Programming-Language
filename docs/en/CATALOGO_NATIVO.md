@@ -952,6 +952,7 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `__joss_tcp_read_line`
 - `__joss_tcp_write`
 - `__joss_timezone_data`
+- `__joss_ult`
 - `__joss_umulh`
 - `__joss_value_kind`
 - `__joss_view_copy`
@@ -1090,4 +1091,4 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `values`
 - `view`
 
-Total: 55 classes, 559 methods and 182 built-ins.
+Total: 55 classes, 559 methods and 183 built-ins.

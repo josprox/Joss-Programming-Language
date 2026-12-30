@@ -613,6 +613,19 @@ func (r *Runtime) callBuiltinString(name string, args []interface{}) (interface{
 		}
 		return sample.Add(sample, low).Int64(), true
 
+	case "__joss_ult":
+		if len(args) == 2 {
+			a, leftOK := runtimeInteger(args[0])
+			b, rightOK := runtimeInteger(args[1])
+			if leftOK && rightOK {
+				if uint64(a) < uint64(b) {
+					return int64(1), true
+				}
+				return int64(0), true
+			}
+		}
+		panic(&JossError{Type: "TypeError", Message: "Expected two integer words for __joss_ult"})
+
 	case "__joss_bit_and", "__joss_bit_or", "__joss_bit_xor", "__joss_umulh":
 		var a, b int64
 		if len(args) >= 1 {

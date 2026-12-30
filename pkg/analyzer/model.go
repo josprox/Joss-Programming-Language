@@ -21,6 +21,8 @@ type Parameter struct {
 	Type        typesystem.Type
 	HasDefault  bool
 	ByReference bool
+	// ExactType is for physical intrinsics that cannot coerce their inputs.
+	ExactType bool
 }
 
 type Callable struct {

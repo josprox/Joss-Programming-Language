@@ -495,6 +495,15 @@ foreach ($embedded as $block) {
     $index++
 }
 JossX509Store $embeddedStore = new JossX509Store()
+JossX509Store $partial = new JossX509Store()
+string $bad = "-----BEGIN CERTIFICATE-----\nAA?=\n-----END CERTIFICATE-----\n"
+string $truncated = "-----BEGIN CERTIFICATE-----\nAAAA"
+guard ($partial->addPEMBundle("") == 0 && $partial->addPEMBundle($bad) == 0 && $partial->addPEMBundle($truncated) == 0) : {
+    throw "Malformed PEM accepted"
+}
+guard ($partial->addPEMBundle($bad . $embedded[0] . $bad . $embedded[81] . $truncated) == 2 && $partial->count() == 2) : {
+    throw "PEM bundle lost valid neighbors or accepted an incomplete certificate"
+}
 int $embeddedLoaded = 0
 foreach ($embedded as $pemBlock) {
     $embeddedLoaded += $embeddedStore->addPEMBundle($pemBlock)

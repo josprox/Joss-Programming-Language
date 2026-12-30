@@ -2,7 +2,8 @@
 public record JossTLS13KeyShare(int $group, array<int> $key)
 
 public record JossTLS13ServerHello(int $cipher, int $group, array<int> $key, bool $resumed)
-public record JossTLS13HelloRetry(int $cipher, int $group, array<int> $cookie)
+
+public record JossTLS13HelloRetry(int $cipher, int $group, array<int> $cookie, bool $explicitKey)
 
 public class JossTLS13Hello {
     private static func writeBytes(JossBytes $target, array<int> $value): void {
@@ -64,11 +65,13 @@ public class JossTLS13Hello {
         self::writeBytes($certificateSignatures, [0, 14, 8, 4, 8, 5, 4, 3, 5, 3, 4, 1, 5, 1, 6, 1])
         JossBytes $key = new JossBytes()
         ($retryGroup == 23) ? {
-            guard ($offerP256) : { throw "TLS P256 HelloRetryRequest key share is unavailable" }
+            guard ($offerP256) : {
+                throw "TLS P256 HelloRetryRequest key share is unavailable"
+            }
             self::writeBytes($key, [0, 69, 0, 23, 0, 65])
             self::writeBytes($key, $p256)
         } : {
-            self::writeBytes($key, [0, 36, 0, 29, 0, 32])
+            self::writeBytes($key, $offerP256 ? [0, 105, 0, 29, 0, 32] : [0, 36, 0, 29, 0, 32])
             self::writeBytes($key, $keyShare)
             ($offerP256) ? {
                 self::writeBytes($key, [0, 23, 0, 65])
@@ -90,12 +93,6 @@ public class JossTLS13Hello {
             self::writeBytes($extensions, [0, 45, 0, 2, 1, 1])
         }
         self::writeExtension($extensions, 51, $key)
-        ($ticket != null) ? {
-            guard ($allowTickets) : {
-                throw "TLS PSK requires psk_dhe_ke"
-            }
-            self::writeExtension($extensions, 41, $ticket->offer())
-        }
         (count($cookie) > 0) ? {
             guard (count($cookie) <= 256) : {
                 throw "Invalid TLS HelloRetryRequest cookie"
@@ -105,19 +102,31 @@ public class JossTLS13Hello {
             self::writeBytes($cookieBytes, $cookie)
             self::writeExtension($extensions, 44, $cookieBytes)
         }
+        // pre_shared_key must be last, including when the retry carries a cookie.
+        ($ticket != null) ? {
+            guard ($allowTickets) : {
+                throw "TLS PSK requires psk_dhe_ke"
+            }
+            self::writeExtension($extensions, 41, $ticket->offer())
+        }
 
         JossBytes $body = new JossBytes()
         $body->writeU16BE(771)
         self::writeBytes($body, $random)
         $body->writeU8(count($session))
         self::writeBytes($body, $session)
-        // Advertise ChaCha20, AES-128 and AES-256 unless the caller pins one suite.
-        ($offer12) ? {
-            self::writeBytes($body, [0, 14, 19, 3, 19, 1, 19, 2])
-            JossTLS12Handshake::writeSuites($body)
-        }
-        : ($onlySuite == 0) ? {
-            self::writeBytes($body, [0, 6, 19, 3, 19, 1, 19, 2])
+        // Keep the portable preference (ChaCha20, AES-128, AES-256), but prefer
+        // AES-GCM when both AES and CLMUL are available. Checking both is
+        // deliberate: AES without accelerated GHASH can be slower than ChaCha.
+        ($offer12 || $onlySuite == 0) ? {
+            JossCryptoHardware $hardware = new JossCryptoHardware()
+            bool $preferAESGCM = $hardware->hasAES() && $hardware->hasCLMUL()
+            array<int> $suites = $preferAESGCM ? [19, 1, 19, 2, 19, 3] : [19, 3, 19, 1, 19, 2]
+            self::writeBytes($body, $offer12 ? [0, 14] : [0, 6])
+            self::writeBytes($body, $suites)
+            ($offer12) ? {
+                JossTLS12Handshake::writeSuites($body)
+            }
         } : {
             JossTLS13KeySchedule::hashLength($onlySuite)
             $body->writeU16BE(2)
@@ -183,22 +192,36 @@ public class JossTLS13Hello {
         bool $keySeen = false
         bool $cookieSeen = false
         while ($offset < $total) {
-            guard ($total - $offset >= 4) : { throw "Truncated TLS HelloRetryRequest extension" }
+            guard ($total - $offset >= 4) : {
+                throw "Truncated TLS HelloRetryRequest extension"
+            }
             int $type = $message->readU16BE($offset)
             int $length = $message->readU16BE($offset + 2)
             $offset += 4
-            guard ($length <= $total - $offset) : { throw "Truncated TLS HelloRetryRequest extension body" }
+            guard ($length <= $total - $offset) : {
+                throw "Truncated TLS HelloRetryRequest extension body"
+            }
             ($type == 43) ? {
-                guard (!$versionSeen && $length == 2 && $message->readU16BE($offset) == 772) : { throw "Invalid TLS HelloRetryRequest supported version" }
+                guard (!$versionSeen && $length == 2 && $message->readU16BE($offset) == 772) : {
+                    throw "Invalid TLS HelloRetryRequest supported version"
+                }
                 $versionSeen = true
-            } : ($type == 51) ? {
-                guard (!$keySeen && $length == 2) : { throw "Invalid TLS HelloRetryRequest key share" }
+            }
+            : ($type == 51) ? {
+                guard (!$keySeen && $length == 2) : {
+                    throw "Invalid TLS HelloRetryRequest key share"
+                }
                 $group = $message->readU16BE($offset)
                 $keySeen = true
-            } : ($type == 44) ? {
-                guard (!$cookieSeen && $length >= 2) : { throw "Invalid TLS HelloRetryRequest cookie" }
+            }
+            : ($type == 44) ? {
+                guard (!$cookieSeen && $length >= 2) : {
+                    throw "Invalid TLS HelloRetryRequest cookie"
+                }
                 int $cookieLength = $message->readU16BE($offset)
-                guard ($cookieLength == $length - 2 && $cookieLength <= 256) : { throw "Invalid TLS HelloRetryRequest cookie length" }
+                guard ($cookieLength > 0 && $cookieLength == $length - 2 && $cookieLength <= 256) : {
+                    throw "Invalid TLS HelloRetryRequest cookie length"
+                }
                 $cookie = $message->slice($offset + 2, $cookieLength)->data
                 $cookieSeen = true
             } : {
@@ -206,15 +229,21 @@ public class JossTLS13Hello {
             }
             $offset += $length
         }
-        guard ($versionSeen && $keySeen && ($group == 23 || $group == 29)) : { throw "TLS HelloRetryRequest selected an unsupported group" }
-        return new JossTLS13HelloRetry($cipher, $group, $cookie)
+        int $selectedGroup = $keySeen ? $group : 29
+        guard ($versionSeen && ($keySeen || $cookieSeen) && ($selectedGroup == 23 || $selectedGroup == 29)) : {
+            throw "TLS HelloRetryRequest selected an unsupported group"
+        }
+        guard (!$keySeen || $group == 23) : {
+            throw "TLS HelloRetryRequest did not request a new key share"
+        }
+        return new JossTLS13HelloRetry($cipher, $selectedGroup, $cookie, $keySeen)
     }
 
-    public static func serverKeyShare(JossBytes $message, array<int> $session) : array<int> {
+    public static func serverKeyShare(JossBytes $message, array<int> $session): array<int> {
         return self::serverShare($message, $session, false)->key
     }
 
-    public static func serverShare(JossBytes $message, array<int> $session, bool $offerP256) : JossTLS13KeyShare {
+    public static func serverShare(JossBytes $message, array<int> $session, bool $offerP256): JossTLS13KeyShare {
         JossTLS13ServerHello $hello = self::serverHello($message, $session, $offerP256)
         return new JossTLS13KeyShare($hello->group, $hello->key)
     }

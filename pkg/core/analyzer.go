@@ -448,6 +448,13 @@ func analysisEnvironmentFromRuntime(runtime *Runtime) semanticanalyzer.Environme
 			callable.Variadic = false
 			callable.Parameters = []semanticanalyzer.Parameter{{Name: "collection", Type: typesystem.Type{Kind: typesystem.Mixed}}}
 		}
+		if definition.name == "__joss_ult" {
+			callable.Variadic = false
+			callable.Parameters = []semanticanalyzer.Parameter{
+				{Name: "left", Type: typesystem.Type{Kind: typesystem.Int}, ExactType: true},
+				{Name: "right", Type: typesystem.Type{Kind: typesystem.Int}, ExactType: true},
+			}
+		}
 		environment.Builtins[definition.name] = callable
 	}
 

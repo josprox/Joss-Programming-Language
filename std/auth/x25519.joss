@@ -51,7 +51,6 @@ public class JossX25519 {
         array<int> $da = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         array<int> $cb = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         array<int> $tmp = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        array<int> $product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         array<int> $secret = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
         int $swap = 0
@@ -63,30 +62,27 @@ public class JossX25519 {
             self::cswap($z2, $z3, $mask)
             $swap = $value
 
-            self::addTo($a, $x2, $z2)
-            self::subTo($b, $x2, $z2)
-            self::squareTo($aa, $a, $product)
-            self::squareTo($bb, $b, $product)
+            self::sumDiff($a, $b, $x2, $z2)
+            self::squareTo($aa, $a)
+            self::squareTo($bb, $b)
             self::subTo($e, $aa, $bb)
-            self::subTo($c, $x3, $z3)
-            self::addTo($d, $x3, $z3)
-            self::multiplyTo($da, $c, $a, $product)
-            self::multiplyTo($cb, $d, $b, $product)
-            self::addTo($c, $da, $cb)
-            self::subTo($d, $da, $cb)
-            self::squareTo($x3, $c, $product)
-            self::squareTo($tmp, $d, $product)
-            self::multiplyTo($z3, $x, $tmp, $product)
-            self::multiplyTo($x2, $aa, $bb, $product)
+            self::sumDiff($d, $c, $x3, $z3)
+            self::multiplyTo($da, $c, $a)
+            self::multiplyTo($cb, $d, $b)
+            self::sumDiff($c, $d, $da, $cb)
+            self::squareTo($x3, $c)
+            self::squareTo($tmp, $d)
+            self::multiplyTo($z3, $x, $tmp)
+            self::multiplyTo($x2, $aa, $bb)
             self::mul121665To($tmp, $e)
             self::addTo($tmp, $aa, $tmp)
-            self::multiplyTo($z2, $e, $tmp, $product)
+            self::multiplyTo($z2, $e, $tmp)
             $bit--
         }
         self::cswap($x2, $x3, 0 - $swap)
         self::cswap($z2, $z3, 0 - $swap)
-        self::inverseTo($a, $z2, $product)
-        self::multiplyTo($b, $x2, $a, $product)
+        self::inverseTo($a, $z2, $b, $c, $d)
+        self::multiplyTo($b, $x2, $a)
         self::encodeInto($secret, $b, $c)
 
         int $nonzero = 0
@@ -99,6 +95,17 @@ public class JossX25519 {
             throw "X25519 rejected an all-zero shared secret"
         }
         return $secret
+    }
+
+    private static func sumDiff(array<int> $sum, array<int> $diff, array<int> $a, array<int> $b): void {
+        int $i = 0
+        while ($i < 16) {
+            int $left = $a[$i]
+            int $right = $b[$i]
+            $sum[$i] = $left + $right
+            $diff[$i] = $left - $right
+            $i++
+        }
     }
 
     private static func addTo(array<int> $dst, array<int> $a, array<int> $b): void {
@@ -150,147 +157,258 @@ public class JossX25519 {
         $out[0] = $out[0] + $high * 38
     }
 
-    // Fold high coefficients and propagate the first carry as each
-    // limb is written. All products are complete before $dst is changed.
-    private static func reduceProduct(array<int> $dst, array<int> $product): void {
-        int $carry = 0
-        int $i = 0
-        while ($i < 15) {
-            int $limb = $product[$i] + 38 * $product[$i + 16] + $carry
-            $dst[$i] = __joss_bit_and($limb, 65535)
-            $carry = $limb >> 16
-            $i++
-        }
-        int $top = $product[15] + $carry
-        $dst[15] = __joss_bit_and($top, 65535)
-        $dst[0] = $dst[0] + ($top >> 16) * 38
-        self::carry($dst)
+    // After the column carries, the top column has 16 unweighted terms
+    // below 2^36 plus a carry of magnitude <= 2^30. Thus |top| < 2^41,
+    // |high| <= 2^25. Fold 2^256 = 38 (mod p) into the low digits.
+    // |first| < 2^31 and |second| < 2^17, so digit 2 ends in [-1,65536].
+    // The other digits are in [0,65535]. This also bounds every ladder
+    // sum/difference by 2^17, preserving the input bound below. Fixed
+    // work for either sign. Only encodeInto needs full normalization.
+    private static func foldTop(array<int> $dst, int $high): void {
+        int $first = $dst[0] + $high * 38
+        int $second = $dst[1] + ($first >> 16)
+        $dst[0] = __joss_bit_and($first, 65535)
+        $dst[1] = __joss_bit_and($second, 65535)
+        $dst[2] = $dst[2] + ($second >> 16)
     }
 
-    // Each row completes one coefficient. Keep its remaining 15 partial
-    // sums in locals and slide them down one position for the next row.
-    // This overwrites all 31 scratch words and permits $dst to alias either input.
-    private static func multiplyTo(array<int> $dst, array<int> $a, array<int> $b, array<int> $product): void {
-        int $p0 = 0
-        int $p1 = 0
-        int $p2 = 0
-        int $p3 = 0
-        int $p4 = 0
-        int $p5 = 0
-        int $p6 = 0
-        int $p7 = 0
-        int $p8 = 0
-        int $p9 = 0
-        int $p10 = 0
-        int $p11 = 0
-        int $p12 = 0
-        int $p13 = 0
-        int $p14 = 0
-        int $i = 0
-        while ($i < 16) {
-            int $ai = $a[$i]
-            $product[$i] = $p0 + $ai * $b[0]
-            $p0 = $p1 + $ai * $b[1]
-            $p1 = $p2 + $ai * $b[2]
-            $p2 = $p3 + $ai * $b[3]
-            $p3 = $p4 + $ai * $b[4]
-            $p4 = $p5 + $ai * $b[5]
-            $p5 = $p6 + $ai * $b[6]
-            $p6 = $p7 + $ai * $b[7]
-            $p7 = $p8 + $ai * $b[8]
-            $p8 = $p9 + $ai * $b[9]
-            $p9 = $p10 + $ai * $b[10]
-            $p10 = $p11 + $ai * $b[11]
-            $p11 = $p12 + $ai * $b[12]
-            $p12 = $p13 + $ai * $b[13]
-            $p13 = $p14 + $ai * $b[14]
-            $p14 = $ai * $b[15]
-            $i++
-        }
-        $product[16] = $p0
-        $product[17] = $p1
-        $product[18] = $p2
-        $product[19] = $p3
-        $product[20] = $p4
-        $product[21] = $p5
-        $product[22] = $p6
-        $product[23] = $p7
-        $product[24] = $p8
-        $product[25] = $p9
-        $product[26] = $p10
-        $product[27] = $p11
-        $product[28] = $p12
-        $product[29] = $p13
-        $product[30] = $p14
-        self::reduceProduct($dst, $product)
+    // Read both operands before writing so dst may alias either input.
+    // For each k, fold coefficient k+16 into k using 2^256 = 38 mod p.
+    // Inputs have magnitude < 2^18 (sum/difference of carried limbs).
+    // Even 16 terms weighted by 38 plus carry stay below 2^46.
+    private static func multiplyTo(array<int> $dst, array<int> $a, array<int> $b): void {
+        int $a0 = $a[0]
+        int $a1 = $a[1]
+        int $a2 = $a[2]
+        int $a3 = $a[3]
+        int $a4 = $a[4]
+        int $a5 = $a[5]
+        int $a6 = $a[6]
+        int $a7 = $a[7]
+        int $a8 = $a[8]
+        int $a9 = $a[9]
+        int $a10 = $a[10]
+        int $a11 = $a[11]
+        int $a12 = $a[12]
+        int $a13 = $a[13]
+        int $a14 = $a[14]
+        int $a15 = $a[15]
+        int $b0 = $b[0]
+        int $b1 = $b[1]
+        int $b2 = $b[2]
+        int $b3 = $b[3]
+        int $b4 = $b[4]
+        int $b5 = $b[5]
+        int $b6 = $b[6]
+        int $b7 = $b[7]
+        int $b8 = $b[8]
+        int $b9 = $b[9]
+        int $b10 = $b[10]
+        int $b11 = $b[11]
+        int $b12 = $b[12]
+        int $b13 = $b[13]
+        int $b14 = $b[14]
+        int $b15 = $b[15]
+
+        int $lo0 = $a0 * $b0
+        int $hi0 = $a1 * $b15 + $a2 * $b14 + $a3 * $b13 + $a4 * $b12 + $a5 * $b11 + $a6 * $b10 + $a7 * $b9 + $a8 * $b8 + $a9 * $b7 + $a10 * $b6 + $a11 * $b5 + $a12 * $b4 + $a13 * $b3 + $a14 * $b2 + $a15 * $b1
+        int $limb = $lo0 + 38 * $hi0
+        $dst[0] = __joss_bit_and($limb, 65535)
+        int $lo1 = $a0 * $b1 + $a1 * $b0
+        int $hi1 = $a2 * $b15 + $a3 * $b14 + $a4 * $b13 + $a5 * $b12 + $a6 * $b11 + $a7 * $b10 + $a8 * $b9 + $a9 * $b8 + $a10 * $b7 + $a11 * $b6 + $a12 * $b5 + $a13 * $b4 + $a14 * $b3 + $a15 * $b2
+        $limb = $lo1 + 38 * $hi1 + ($limb >> 16)
+        $dst[1] = __joss_bit_and($limb, 65535)
+        int $lo2 = $a0 * $b2 + $a1 * $b1 + $a2 * $b0
+        int $hi2 = $a3 * $b15 + $a4 * $b14 + $a5 * $b13 + $a6 * $b12 + $a7 * $b11 + $a8 * $b10 + $a9 * $b9 + $a10 * $b8 + $a11 * $b7 + $a12 * $b6 + $a13 * $b5 + $a14 * $b4 + $a15 * $b3
+        $limb = $lo2 + 38 * $hi2 + ($limb >> 16)
+        $dst[2] = __joss_bit_and($limb, 65535)
+        int $lo3 = $a0 * $b3 + $a1 * $b2 + $a2 * $b1 + $a3 * $b0
+        int $hi3 = $a4 * $b15 + $a5 * $b14 + $a6 * $b13 + $a7 * $b12 + $a8 * $b11 + $a9 * $b10 + $a10 * $b9 + $a11 * $b8 + $a12 * $b7 + $a13 * $b6 + $a14 * $b5 + $a15 * $b4
+        $limb = $lo3 + 38 * $hi3 + ($limb >> 16)
+        $dst[3] = __joss_bit_and($limb, 65535)
+        int $lo4 = $a0 * $b4 + $a1 * $b3 + $a2 * $b2 + $a3 * $b1 + $a4 * $b0
+        int $hi4 = $a5 * $b15 + $a6 * $b14 + $a7 * $b13 + $a8 * $b12 + $a9 * $b11 + $a10 * $b10 + $a11 * $b9 + $a12 * $b8 + $a13 * $b7 + $a14 * $b6 + $a15 * $b5
+        $limb = $lo4 + 38 * $hi4 + ($limb >> 16)
+        $dst[4] = __joss_bit_and($limb, 65535)
+        int $lo5 = $a0 * $b5 + $a1 * $b4 + $a2 * $b3 + $a3 * $b2 + $a4 * $b1 + $a5 * $b0
+        int $hi5 = $a6 * $b15 + $a7 * $b14 + $a8 * $b13 + $a9 * $b12 + $a10 * $b11 + $a11 * $b10 + $a12 * $b9 + $a13 * $b8 + $a14 * $b7 + $a15 * $b6
+        $limb = $lo5 + 38 * $hi5 + ($limb >> 16)
+        $dst[5] = __joss_bit_and($limb, 65535)
+        int $lo6 = $a0 * $b6 + $a1 * $b5 + $a2 * $b4 + $a3 * $b3 + $a4 * $b2 + $a5 * $b1 + $a6 * $b0
+        int $hi6 = $a7 * $b15 + $a8 * $b14 + $a9 * $b13 + $a10 * $b12 + $a11 * $b11 + $a12 * $b10 + $a13 * $b9 + $a14 * $b8 + $a15 * $b7
+        $limb = $lo6 + 38 * $hi6 + ($limb >> 16)
+        $dst[6] = __joss_bit_and($limb, 65535)
+        int $lo7 = $a0 * $b7 + $a1 * $b6 + $a2 * $b5 + $a3 * $b4 + $a4 * $b3 + $a5 * $b2 + $a6 * $b1 + $a7 * $b0
+        int $hi7 = $a8 * $b15 + $a9 * $b14 + $a10 * $b13 + $a11 * $b12 + $a12 * $b11 + $a13 * $b10 + $a14 * $b9 + $a15 * $b8
+        $limb = $lo7 + 38 * $hi7 + ($limb >> 16)
+        $dst[7] = __joss_bit_and($limb, 65535)
+        int $lo8 = $a0 * $b8 + $a1 * $b7 + $a2 * $b6 + $a3 * $b5 + $a4 * $b4 + $a5 * $b3 + $a6 * $b2 + $a7 * $b1 + $a8 * $b0
+        int $hi8 = $a9 * $b15 + $a10 * $b14 + $a11 * $b13 + $a12 * $b12 + $a13 * $b11 + $a14 * $b10 + $a15 * $b9
+        $limb = $lo8 + 38 * $hi8 + ($limb >> 16)
+        $dst[8] = __joss_bit_and($limb, 65535)
+        int $lo9 = $a0 * $b9 + $a1 * $b8 + $a2 * $b7 + $a3 * $b6 + $a4 * $b5 + $a5 * $b4 + $a6 * $b3 + $a7 * $b2 + $a8 * $b1 + $a9 * $b0
+        int $hi9 = $a10 * $b15 + $a11 * $b14 + $a12 * $b13 + $a13 * $b12 + $a14 * $b11 + $a15 * $b10
+        $limb = $lo9 + 38 * $hi9 + ($limb >> 16)
+        $dst[9] = __joss_bit_and($limb, 65535)
+        int $lo10 = $a0 * $b10 + $a1 * $b9 + $a2 * $b8 + $a3 * $b7 + $a4 * $b6 + $a5 * $b5 + $a6 * $b4 + $a7 * $b3 + $a8 * $b2 + $a9 * $b1 + $a10 * $b0
+        int $hi10 = $a11 * $b15 + $a12 * $b14 + $a13 * $b13 + $a14 * $b12 + $a15 * $b11
+        $limb = $lo10 + 38 * $hi10 + ($limb >> 16)
+        $dst[10] = __joss_bit_and($limb, 65535)
+        int $lo11 = $a0 * $b11 + $a1 * $b10 + $a2 * $b9 + $a3 * $b8 + $a4 * $b7 + $a5 * $b6 + $a6 * $b5 + $a7 * $b4 + $a8 * $b3 + $a9 * $b2 + $a10 * $b1 + $a11 * $b0
+        int $hi11 = $a12 * $b15 + $a13 * $b14 + $a14 * $b13 + $a15 * $b12
+        $limb = $lo11 + 38 * $hi11 + ($limb >> 16)
+        $dst[11] = __joss_bit_and($limb, 65535)
+        int $lo12 = $a0 * $b12 + $a1 * $b11 + $a2 * $b10 + $a3 * $b9 + $a4 * $b8 + $a5 * $b7 + $a6 * $b6 + $a7 * $b5 + $a8 * $b4 + $a9 * $b3 + $a10 * $b2 + $a11 * $b1 + $a12 * $b0
+        int $hi12 = $a13 * $b15 + $a14 * $b14 + $a15 * $b13
+        $limb = $lo12 + 38 * $hi12 + ($limb >> 16)
+        $dst[12] = __joss_bit_and($limb, 65535)
+        int $lo13 = $a0 * $b13 + $a1 * $b12 + $a2 * $b11 + $a3 * $b10 + $a4 * $b9 + $a5 * $b8 + $a6 * $b7 + $a7 * $b6 + $a8 * $b5 + $a9 * $b4 + $a10 * $b3 + $a11 * $b2 + $a12 * $b1 + $a13 * $b0
+        int $hi13 = $a14 * $b15 + $a15 * $b14
+        $limb = $lo13 + 38 * $hi13 + ($limb >> 16)
+        $dst[13] = __joss_bit_and($limb, 65535)
+        int $lo14 = $a0 * $b14 + $a1 * $b13 + $a2 * $b12 + $a3 * $b11 + $a4 * $b10 + $a5 * $b9 + $a6 * $b8 + $a7 * $b7 + $a8 * $b6 + $a9 * $b5 + $a10 * $b4 + $a11 * $b3 + $a12 * $b2 + $a13 * $b1 + $a14 * $b0
+        int $hi14 = $a15 * $b15
+        $limb = $lo14 + 38 * $hi14 + ($limb >> 16)
+        $dst[14] = __joss_bit_and($limb, 65535)
+        int $lo15 = $a0 * $b15 + $a1 * $b14 + $a2 * $b13 + $a3 * $b12 + $a4 * $b11 + $a5 * $b10 + $a6 * $b9 + $a7 * $b8 + $a8 * $b7 + $a9 * $b6 + $a10 * $b5 + $a11 * $b4 + $a12 * $b3 + $a13 * $b2 + $a14 * $b1 + $a15 * $b0
+        $limb = $lo15 + ($limb >> 16)
+        $dst[15] = __joss_bit_and($limb, 65535)
+        self::foldTop($dst, $limb >> 16)
     }
 
-    // The first row initializes coefficients 0..15. Each subsequent
-    // row introduces one new high coefficient and updates prior sums.
-    private static func squareTo(array<int> $dst, array<int> $a, array<int> $product): void {
-        int $first = $a[0]
-        $product[0] = $first * $first
-        int $twice = $first + $first
-        int $i = 1
-        while ($i < 16) {
-            $product[$i] = $twice * $a[$i]
-            $i++
-        }
-        $i = 1
-        while ($i < 15) {
-            int $ai = $a[$i]
-            int $diag = $i + $i
-            $product[$diag] = $product[$diag] + $ai * $ai
-            int $twoAi = $ai + $ai
-            int $j = $i + 1
-            while ($j + 3 < 15) {
-                int $index = $i + $j
-                $product[$index] = $product[$index] + $twoAi * $a[$j]
-                $product[$index + 1] = $product[$index + 1] + $twoAi * $a[$j + 1]
-                $product[$index + 2] = $product[$index + 2] + $twoAi * $a[$j + 2]
-                $product[$index + 3] = $product[$index + 3] + $twoAi * $a[$j + 3]
-                $j += 4
-            }
-            while ($j < 15) {
-                int $index = $i + $j
-                $product[$index] = $product[$index] + $twoAi * $a[$j]
-                $j++
-            }
-            $product[$i + 15] = $twoAi * $a[15]
-            $i++
-        }
-        $product[30] = $a[15] * $a[15]
-        self::reduceProduct($dst, $product)
+    private static func squareTo(array<int> $dst, array<int> $a): void {
+        int $a0 = $a[0]
+        int $a1 = $a[1]
+        int $a2 = $a[2]
+        int $a3 = $a[3]
+        int $a4 = $a[4]
+        int $a5 = $a[5]
+        int $a6 = $a[6]
+        int $a7 = $a[7]
+        int $a8 = $a[8]
+        int $a9 = $a[9]
+        int $a10 = $a[10]
+        int $a11 = $a[11]
+        int $a12 = $a[12]
+        int $a13 = $a[13]
+        int $a14 = $a[14]
+        int $a15 = $a[15]
+
+        int $lo0 = $a0 * $a0
+        int $hi0 = $a8 * $a8 + 2 * ($a1 * $a15 + $a2 * $a14 + $a3 * $a13 + $a4 * $a12 + $a5 * $a11 + $a6 * $a10 + $a7 * $a9)
+        int $limb = $lo0 + 38 * $hi0
+        $dst[0] = __joss_bit_and($limb, 65535)
+        int $lo1 = 2 * ($a0 * $a1)
+        int $hi1 = 2 * ($a2 * $a15 + $a3 * $a14 + $a4 * $a13 + $a5 * $a12 + $a6 * $a11 + $a7 * $a10 + $a8 * $a9)
+        $limb = $lo1 + 38 * $hi1 + ($limb >> 16)
+        $dst[1] = __joss_bit_and($limb, 65535)
+        int $lo2 = $a1 * $a1 + 2 * ($a0 * $a2)
+        int $hi2 = $a9 * $a9 + 2 * ($a3 * $a15 + $a4 * $a14 + $a5 * $a13 + $a6 * $a12 + $a7 * $a11 + $a8 * $a10)
+        $limb = $lo2 + 38 * $hi2 + ($limb >> 16)
+        $dst[2] = __joss_bit_and($limb, 65535)
+        int $lo3 = 2 * ($a0 * $a3 + $a1 * $a2)
+        int $hi3 = 2 * ($a4 * $a15 + $a5 * $a14 + $a6 * $a13 + $a7 * $a12 + $a8 * $a11 + $a9 * $a10)
+        $limb = $lo3 + 38 * $hi3 + ($limb >> 16)
+        $dst[3] = __joss_bit_and($limb, 65535)
+        int $lo4 = $a2 * $a2 + 2 * ($a0 * $a4 + $a1 * $a3)
+        int $hi4 = $a10 * $a10 + 2 * ($a5 * $a15 + $a6 * $a14 + $a7 * $a13 + $a8 * $a12 + $a9 * $a11)
+        $limb = $lo4 + 38 * $hi4 + ($limb >> 16)
+        $dst[4] = __joss_bit_and($limb, 65535)
+        int $lo5 = 2 * ($a0 * $a5 + $a1 * $a4 + $a2 * $a3)
+        int $hi5 = 2 * ($a6 * $a15 + $a7 * $a14 + $a8 * $a13 + $a9 * $a12 + $a10 * $a11)
+        $limb = $lo5 + 38 * $hi5 + ($limb >> 16)
+        $dst[5] = __joss_bit_and($limb, 65535)
+        int $lo6 = $a3 * $a3 + 2 * ($a0 * $a6 + $a1 * $a5 + $a2 * $a4)
+        int $hi6 = $a11 * $a11 + 2 * ($a7 * $a15 + $a8 * $a14 + $a9 * $a13 + $a10 * $a12)
+        $limb = $lo6 + 38 * $hi6 + ($limb >> 16)
+        $dst[6] = __joss_bit_and($limb, 65535)
+        int $lo7 = 2 * ($a0 * $a7 + $a1 * $a6 + $a2 * $a5 + $a3 * $a4)
+        int $hi7 = 2 * ($a8 * $a15 + $a9 * $a14 + $a10 * $a13 + $a11 * $a12)
+        $limb = $lo7 + 38 * $hi7 + ($limb >> 16)
+        $dst[7] = __joss_bit_and($limb, 65535)
+        int $lo8 = $a4 * $a4 + 2 * ($a0 * $a8 + $a1 * $a7 + $a2 * $a6 + $a3 * $a5)
+        int $hi8 = $a12 * $a12 + 2 * ($a9 * $a15 + $a10 * $a14 + $a11 * $a13)
+        $limb = $lo8 + 38 * $hi8 + ($limb >> 16)
+        $dst[8] = __joss_bit_and($limb, 65535)
+        int $lo9 = 2 * ($a0 * $a9 + $a1 * $a8 + $a2 * $a7 + $a3 * $a6 + $a4 * $a5)
+        int $hi9 = 2 * ($a10 * $a15 + $a11 * $a14 + $a12 * $a13)
+        $limb = $lo9 + 38 * $hi9 + ($limb >> 16)
+        $dst[9] = __joss_bit_and($limb, 65535)
+        int $lo10 = $a5 * $a5 + 2 * ($a0 * $a10 + $a1 * $a9 + $a2 * $a8 + $a3 * $a7 + $a4 * $a6)
+        int $hi10 = $a13 * $a13 + 2 * ($a11 * $a15 + $a12 * $a14)
+        $limb = $lo10 + 38 * $hi10 + ($limb >> 16)
+        $dst[10] = __joss_bit_and($limb, 65535)
+        int $lo11 = 2 * ($a0 * $a11 + $a1 * $a10 + $a2 * $a9 + $a3 * $a8 + $a4 * $a7 + $a5 * $a6)
+        int $hi11 = 2 * ($a12 * $a15 + $a13 * $a14)
+        $limb = $lo11 + 38 * $hi11 + ($limb >> 16)
+        $dst[11] = __joss_bit_and($limb, 65535)
+        int $lo12 = $a6 * $a6 + 2 * ($a0 * $a12 + $a1 * $a11 + $a2 * $a10 + $a3 * $a9 + $a4 * $a8 + $a5 * $a7)
+        int $hi12 = $a14 * $a14 + 2 * ($a13 * $a15)
+        $limb = $lo12 + 38 * $hi12 + ($limb >> 16)
+        $dst[12] = __joss_bit_and($limb, 65535)
+        int $lo13 = 2 * ($a0 * $a13 + $a1 * $a12 + $a2 * $a11 + $a3 * $a10 + $a4 * $a9 + $a5 * $a8 + $a6 * $a7)
+        int $hi13 = 2 * ($a14 * $a15)
+        $limb = $lo13 + 38 * $hi13 + ($limb >> 16)
+        $dst[13] = __joss_bit_and($limb, 65535)
+        int $lo14 = $a7 * $a7 + 2 * ($a0 * $a14 + $a1 * $a13 + $a2 * $a12 + $a3 * $a11 + $a4 * $a10 + $a5 * $a9 + $a6 * $a8)
+        int $hi14 = $a15 * $a15
+        $limb = $lo14 + 38 * $hi14 + ($limb >> 16)
+        $dst[14] = __joss_bit_and($limb, 65535)
+        int $lo15 = 2 * ($a0 * $a15 + $a1 * $a14 + $a2 * $a13 + $a3 * $a12 + $a4 * $a11 + $a5 * $a10 + $a6 * $a9 + $a7 * $a8)
+        $limb = $lo15 + ($limb >> 16)
+        $dst[15] = __joss_bit_and($limb, 65535)
+        self::foldTop($dst, $limb >> 16)
     }
 
+    // |AA - BB| <= 65537, so each column including carry is below 2^34.
     private static func mul121665To(array<int> $dst, array<int> $a): void {
         int $i = 0
+        int $limb = 0
         while ($i < 16) {
-            $dst[$i] = $a[$i] * 121665
+            $limb = $a[$i] * 121665 + ($limb >> 16)
+            $dst[$i] = __joss_bit_and($limb, 65535)
             $i++
         }
-        self::carry($dst)
-        self::carry($dst)
+        self::foldTop($dst, $limb >> 16)
     }
 
-    // Fermat inversion with public exponent 2^255 - 21 (zero bits 2 and 4); $dst must differ from $value.
-    private static func inverseTo(array<int> $dst, array<int> $value, array<int> $product): void {
-        int $i = 0
-        while ($i < 16) {
-            $dst[$i] = $value[$i]
+    private static func squareNTo(array<int> $dst, array<int> $src, int $n): void {
+        self::squareTo($dst, $src)
+        int $i = 1
+        while ($i < $n) {
+            self::squareTo($dst, $dst)
             $i++
-        }
-        int $bit = 253
-        while ($bit >= 0) {
-            self::squareTo($dst, $dst, $product)
-            ($bit != 2 && $bit != 4) ? {
-                self::multiplyTo($dst, $dst, $value, $product)
-            }
-            $bit--
         }
     }
 
-    private static func encodeInto(array<int> $out, array<int> $value, array<int> $reduced) : void {
+    // Fixed addition chain for p-2. Reuse three disjoint ladder buffers.
+    private static func inverseTo(array<int> $dst, array<int> $value, array<int> $z11, array<int> $saved, array<int> $tmp): void {
+        self::squareTo($z11, $value)
+        self::squareNTo($dst, $z11, 2)
+        self::multiplyTo($dst, $dst, $value) // z^9
+        self::multiplyTo($z11, $dst, $z11)
+        self::squareTo($tmp, $z11)
+        self::multiplyTo($dst, $tmp, $dst) // z^(2^5 - 1)
+
+        self::squareNTo($tmp, $dst, 5)
+        self::multiplyTo($saved, $tmp, $dst) // z^(2^10 - 1)
+        self::squareNTo($tmp, $saved, 10)
+        self::multiplyTo($dst, $tmp, $saved) // z^(2^20 - 1)
+        self::squareNTo($tmp, $dst, 20)
+        self::multiplyTo($dst, $tmp, $dst) // z^(2^40 - 1)
+        self::squareNTo($tmp, $dst, 10)
+        self::multiplyTo($saved, $tmp, $saved) // z^(2^50 - 1)
+        self::squareNTo($tmp, $saved, 50)
+        self::multiplyTo($dst, $tmp, $saved) // z^(2^100 - 1)
+        self::squareNTo($tmp, $dst, 100)
+        self::multiplyTo($dst, $tmp, $dst) // z^(2^200 - 1)
+        self::squareNTo($tmp, $dst, 50)
+        self::multiplyTo($dst, $tmp, $saved) // z^(2^250 - 1)
+        self::squareNTo($tmp, $dst, 5)
+        self::multiplyTo($dst, $tmp, $z11) // z^(2^255 - 21)
+    }
+
+    private static func encodeInto(array<int> $out, array<int> $value, array<int> $reduced): void {
         self::carry($value)
         self::carry($value)
         self::carry($value)

@@ -1064,7 +1064,22 @@ private func emitParamMoves(array<NativeMachineInstruction> $out, NativeWireFunc
     }
 }
 
-private func selectFunction(NativeWireFunction $fn) : NativeMachineFunction {
+private func selectFunction(NativeWireFunction $input) : NativeMachineFunction {
+    // Keep entry first and move only terminal, uncaught literal throws.
+    // Preserve every guard and edge. Do this before computing live ranges.
+    array<NativeWireBlock> $hot = []
+    array<NativeWireBlock> $cold = []
+    foreach ($input->blocks as $block) {
+        (count($hot) > 0 && $block->termOp == "unreachable" && count($block->insts) == 1 && $block->insts[0]->opcode == "throw" && $block->insts[0]->callee == "" && count($block->insts[0]->args) == 1 && $block->insts[0]->args[0]->kind == 4) ? {
+            $cold[] = $block
+        } : {
+            $hot[] = $block
+        }
+    }
+    foreach ($cold as $block) {
+        $hot[] = $block
+    }
+    NativeWireFunction $fn = new NativeWireFunction($input->name, $input->returnType, $input->paramNames, $hot)
     $this->valVReg = {
 }
 $this->allocaPromoted = {
@@ -1239,6 +1254,12 @@ while ($bIdx < $numBlocks) {
     }
     $fusedBlock[] = $fused
     $bIdx++
+}
+
+// Preserve actual uses before loop weights turn counts into spill costs.
+array<bool> $singleUse = []
+foreach ($useCount as $uses) {
+    $singleUse[] = $uses == 1
 }
 
 // Pass 2: assign positions (parameter definitions precede all calls),
@@ -1623,7 +1644,24 @@ while ($bi < $numBlocks) {
     int $limit = $fusedBlock[$bi] ? ($nInst - 1) : $nInst
     int $ii = 0
     while ($ii < $limit) {
-        $this->emitWireInst($minsts, $fn->name, $wb->insts[$ii])
+        // A single use immediately after a signed shift may discard exactly
+        // its sign extension. The replacement reads the same source at the
+        // original position and defines the masked result in its own slot.
+        NativeWireInst $shiftInst = $wb->insts[$ii]
+        ($ii + 1 < $limit && ($shiftInst->opcode == "shr" || ($shiftInst->opcode == "call_builtin" && $shiftInst->callee == "__joss_bit_shr")) && $shiftInst->dest != "" && count($shiftInst->args) == 2 && $shiftInst->args[1]->kind == 1) ? {
+            NativeWireInst $maskInst = $wb->insts[$ii + 1]
+            int $bits = $shiftInst->args[1]->intVal
+            int $num = $this->valVReg[$shiftInst->dest]
+            ($num > 0 && $singleUse[$num - 1] && $bits > 0 && $bits < 64 && ($maskInst->opcode == "and" || ($maskInst->opcode == "call_builtin" && $maskInst->callee == "__joss_bit_and")) && count($maskInst->args) == 2 && $maskInst->args[0]->kind == 5 && $maskInst->args[0]->strVal == $shiftInst->dest && $maskInst->args[1]->kind == 1 && $maskInst->args[1]->intVal == (9223372036854775807 >> ($bits - 1))) ? {
+                int $left = $this->readOperandReg($minsts, $shiftInst->args[0], $this->scratchA)
+                int $dst = $this->resolveDestReg($maskInst->dest)
+                $minsts[] = mInst("mach.ushr_imm", [mOpReg($dst), mOpReg($left), mOpImm($bits)])
+                $this->storeRegIntoDest($minsts, $maskInst->dest, $dst)
+                $ii += 2
+                continue
+            }
+        }
+        $this->emitWireInst($minsts, $fn->name, $shiftInst)
         $ii++
     }
     string $nextLabel = ($bi + 1 < $numBlocks) ? $fn->blocks[$bi + 1]->label : ""
@@ -3301,6 +3339,14 @@ private func emitWireInst(array<NativeMachineInstruction> $out, string $fnName, 
             int $right = $this->readOperandReg($out, $inst->args[1], $this->scratchB)
             int $dst = $this->resolveDestReg($inst->dest)
             $out[] = mInst("mach." . $bop, [mOpReg($dst), mOpReg($left), mOpReg($right)])
+            $this->storeRegIntoDest($out, $inst->dest, $dst)
+            return
+        }
+        ($inst->callee == "__joss_ult" && count($inst->args) == 2) ? {
+            int $left = $this->readOperandReg($out, $inst->args[0], $this->scratchA)
+            int $right = $this->readOperandReg($out, $inst->args[1], $this->scratchB)
+            int $dst = $this->resolveDestReg($inst->dest)
+            $out[] = mInst("mach.cmp_set", [mOpReg($dst), mOpReg($left), mOpReg($right)], 64, $this->cmpOpcodeCond("cmp_ult"))
             $this->storeRegIntoDest($out, $inst->dest, $dst)
             return
         }

@@ -24,8 +24,20 @@ JossBytes $client = JossTLS13Hello::client("db.example", $random, $session, $sha
 guard ($client->readU8(0) == 1 && $client->readU16BE(2) == $client->len() - 4 && $client->readU16BE(4) == 771) : {
     throw "Invalid ClientHello handshake header"
 }
-guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(42) == 6 && $client->readU16BE(44) == 4867 && $client->readU16BE(46) == 4865 && $client->readU16BE(48) == 4866) : {
+guard ($client->readU8(38) == 3 && $client->readU8(39) == 44 && $client->readU8(41) == 66 && $client->readU16BE(42) == 6) : {
     throw "Invalid ClientHello compatibility fields"
+}
+JossCryptoHardware $hardware = new JossCryptoHardware()
+bool $acceleratedGCM = $hardware->hasAES() && $hardware->hasCLMUL()
+guard (($acceleratedGCM && $client->readU16BE(44) == 4865 && $client->readU16BE(46) == 4866 && $client->readU16BE(48) == 4867) || (!$acceleratedGCM && $client->readU16BE(44) == 4867 && $client->readU16BE(46) == 4865 && $client->readU16BE(48) == 4866)) : {
+    throw "TLS 1.3 cipher preference does not match hardware capabilities"
+}
+JossBytes $dual = JossTLS13Hello::client("db.example", $random, $session, $share, [], 0, false, null, true)
+guard ($dual->readU16BE(42) == 14 && (($acceleratedGCM && $dual->readU16BE(44) == 4865 && $dual->readU16BE(46) == 4866 && $dual->readU16BE(48) == 4867) || (!$acceleratedGCM && $dual->readU16BE(44) == 4867 && $dual->readU16BE(46) == 4865 && $dual->readU16BE(48) == 4866))) : {
+    throw "TLS 1.2 offer changed TLS 1.3 cipher preference"
+}
+guard ($dual->readU16BE(50) == 49199 && $dual->readU16BE(52) == 49195 && $dual->readU16BE(54) == 52392 && $dual->readU16BE(56) == 52393) : {
+    throw "TLS 1.2 cipher suffix was not preserved"
 }
 guard ($client->readU16BE(52) == $client->len() - 54 && $client->readU16BE(54) == 0 && $client->readU16BE(56) == 15 && $client->readU16BE(61) == 10 && $client->readU8(63) == 100) : {
     throw "Invalid ClientHello SNI extension"
@@ -113,6 +125,48 @@ try {
 guard ($rejected) : {
     throw "ServerHello selected an unknown PSK index"
 }
+JossBytes $cookieOnly = new JossBytes()
+foreach ([2, 0, 0, 54, 3, 3] as $byte) { $cookieOnly->writeU8($byte) }
+foreach ([207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145, 194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156] as $byte) { $cookieOnly->writeU8($byte) }
+foreach ([0, 19, 3, 0, 0, 14, 0, 43, 0, 2, 3, 4, 0, 44, 0, 4, 0, 2, 9, 8] as $byte) { $cookieOnly->writeU8($byte) }
+JossTLS13HelloRetry $cookieRetry = JossTLS13Hello::helloRetry($cookieOnly, [], 0)
+guard ($cookieRetry->group == 29 && !$cookieRetry->explicitKey && count($cookieRetry->cookie) == 2) : { throw "Cookie-only HRR was not accepted" }
+JossBytes $ticketMessage = new JossBytes()
+foreach ([4, 0, 0, 14, 0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 1, 7, 0, 0] as $byte) {
+    $ticketMessage->writeU8($byte)
+}
+JossTLSIdentity $peer = new JossTLSIdentity("db.example", 0, 0, 0)
+JossTLS13Ticket $ticket = new JossTLS13Ticket($peer, $random, $ticketMessage, 15, 1)
+JossBytes $resumed = JossTLS13Hello::client("db.example", $random, [], $share, [], 0, true, $ticket, false, $cookieRetry->cookie, $cookieOnly->data, 29)
+// One ticket byte, four age bytes and a 32-byte binder make a 44-byte PSK payload.
+int $psk = $resumed->len() - 48
+guard ($resumed->readU16BE($psk - 8) == 44 && $resumed->readU16BE($psk - 6) == 4 && $resumed->readU16BE($psk - 4) == 2 && $resumed->readU16BE($psk - 2) == 2312) : {
+    throw "HRR cookie did not survive PSK binding"
+}
+guard ($resumed->readU16BE($psk) == 41 && $resumed->readU16BE($psk + 2) == 44 && $resumed->readU16BE($psk + 13) == 33 && $resumed->readU8($psk + 15) == 32) : {
+    throw "PSK must be the last ClientHello extension"
+}
+JossBytes $emptyCookie = $cookieOnly->slice(0, 56)
+$emptyCookie->writeAt(3, 52)
+$emptyCookie->writeAt(43, 12)
+$emptyCookie->writeAt(53, 2)
+$emptyCookie->writeAt(55, 0)
+$rejected = false
+try {
+    JossTLS13Hello::helloRetry($emptyCookie, [], 0)
+} catch ($error) {
+    $rejected = strval($error) == "Invalid TLS HelloRetryRequest cookie length"
+}
+guard ($rejected) : { throw "Empty HRR cookie was accepted" }
+$emptyCookie->writeAt(51, 51)
+$emptyCookie->writeAt(55, 29)
+$rejected = false
+try {
+    JossTLS13Hello::helloRetry($emptyCookie, [], 0)
+} catch ($error) {
+    $rejected = strval($error) == "TLS HelloRetryRequest did not request a new key share"
+}
+guard ($rejected) : { throw "HRR repeated the initial key share" }
 print("TLS_HELLO_OK")
 `
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {

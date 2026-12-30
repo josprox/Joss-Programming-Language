@@ -126,6 +126,9 @@ func LinkWorkerCapacity(prog *Program, osName, arch string) (*Program, error) {
 		{"__joss_worker_capacity", capacitySource, TypeI64, []Type{TypeI64}},
 		{"__joss_worker_query", "<std/sys/worker_capacity." + osName + ".joss>", TypeI64, []Type{TypeI64}},
 	}
+	if osName == "darwin" {
+		entries = append(entries, runtimeEntry{"__joss_darwin_cpu_value", "<std/sys/worker_capacity.darwin.joss>", TypeI64, []Type{TypeString}})
+	}
 	if osName != "darwin" {
 		entries = append(entries, runtimeEntry{"__joss_affinity_bits", capacitySource, TypeI64, []Type{TypeI64}})
 	}

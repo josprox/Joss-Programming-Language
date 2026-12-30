@@ -1,6 +1,7 @@
 package native_test
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	"fmt"
@@ -53,20 +54,39 @@ guard ($rejected) : {
 	var cases strings.Builder
 	cases.WriteString(source)
 	arr := func(b []byte) string { return strings.ReplaceAll(fmt.Sprint(b), " ", ", ") }
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 16; i++ {
 		a, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := ecdh.X25519().GenerateKey(rand.Reader)
+		peer := make([]byte, 32)
+		switch {
+		case i < 8:
+			b, err := ecdh.X25519().GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer = b.PublicKey().Bytes()
+		case i < 12:
+			// Alternate maximal and zero radix-2^16 limbs at each byte offset.
+			for j := range peer {
+				if (i+j)%4 < 2 {
+					peer[j] = 255
+				}
+			}
+		default:
+			if _, err := rand.Read(peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := ecdh.X25519().NewPublicKey(peer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		shared, err := a.ECDH(b.PublicKey())
+		shared, err := a.ECDH(b)
 		if err != nil {
 			t.Fatal(err)
 		}
-		peer := b.PublicKey().Bytes()
 		if i%2 == 1 {
 			peer[31] |= 128
 		} // RFC 7748 masks the peer's high bit.
@@ -85,6 +105,52 @@ while ($i < 32) {
     $i++
 }
 `, arr(a.Bytes()), arr(peer), arr(a.PublicKey().Bytes()), arr(shared), i)
+	}
+	// Include both ends of scalar clamping and peer coordinates around p.
+	for _, fill := range []byte{0, 255} {
+		key, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{fill}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, low := range []byte{236, 237, 238, 239, 246, 255} {
+			peer := bytes.Repeat([]byte{255}, 32)
+			peer[0] = low
+			pk, err := ecdh.X25519().NewPublicKey(peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared, err := key.ECDH(pk)
+			fmt.Fprintf(&cases, "\n$key = %s\n$peer = %s\n", arr(key.Bytes()), arr(peer))
+			if low <= 238 {
+				if err == nil {
+					t.Fatal("crypto/ecdh accepted low-order peer")
+				}
+				cases.WriteString(`
+$rejected = false
+try {
+    JossX25519::sharedSecret($key, $peer)
+} catch ($error) {
+    $rejected = strval($error) == "X25519 rejected an all-zero shared secret"
+}
+guard ($rejected) : { throw "X25519 accepted low-order peer" }
+`)
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&cases, `
+$secretExpected = %s
+$secret = JossX25519::sharedSecret($key, $peer)
+$i = 0
+while ($i < 32) {
+    guard ($secret[$i] == $secretExpected[$i]) : {
+        throw "X25519 boundary mismatch scalar %d peer %d at byte " . strval($i)
+    }
+    $i++
+}
+`, arr(shared), fill, low)
+		}
 	}
 	cases.WriteString(`print("X25519_OK")`)
 	if err := os.WriteFile(path, []byte(cases.String()), 0600); err != nil {

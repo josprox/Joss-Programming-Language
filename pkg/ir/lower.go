@@ -3793,7 +3793,7 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 			unboxedArgs := make([]Value, len(args))
 			for idx, a := range args {
 				if calleeName == "floatval" || calleeName == "boolval" || calleeName == "chr" ||
-					calleeName == "__joss_bit_and" || calleeName == "__joss_bit_or" || calleeName == "__joss_bit_xor" || calleeName == "__joss_umulh" ||
+					calleeName == "__joss_bit_and" || calleeName == "__joss_bit_or" || calleeName == "__joss_bit_xor" || calleeName == "__joss_ult" || calleeName == "__joss_umulh" ||
 					(idx > 0 && (calleeName == "substr" || calleeName == "array_slice")) {
 					unboxedArgs[idx] = l.unboxIfMixed(a)
 				} else if idx == 0 && needsTaggedOperand(calleeName) {

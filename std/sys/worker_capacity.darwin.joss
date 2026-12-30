@@ -1,5 +1,5 @@
 extern "C" library "/usr/lib/libSystem.B.dylib" {
-public func sysctlbyname(string $name, explicit * int $result, explicit * int $size, int $newValue, int $newSize): int
+private func sysctlbyname(string $name, explicit * int $result, explicit * int $size, int $newValue, int $newSize): int
 }
 
 public func __joss_darwin_cpu_value(string $name): int {
