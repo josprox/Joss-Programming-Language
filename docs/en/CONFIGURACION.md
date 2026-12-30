@@ -89,7 +89,8 @@ CORS_WEB="https://app.example.com"
 - `SESSION_TTL_SECONDS`, `SESSION_GUEST_TTL_SECONDS`, `SESSION_MAX_ENTRIES`, and `SESSION_SECURE` control session expiration, in-memory entry limits, and the cookie `Secure` flag.
 - `JWT_TTL_SECONDS` sets JWT token expiration in seconds.
 - `TRUST_PROXY="true"` enables reading the real client IP from `X-Forwarded-For` behind a reverse proxy.
-- `JOSS_HTTP_WORKERS` sets the number of concurrent HTTP workers; `JOSS_HTTP_SERIAL="1"` forces serial request handling.
+- A positive `JOSS_HTTP_WORKERS` sets the maximum number of HTTP workers. The default is twice the available CPU count. The server starts workers on demand and reuses them. When the Mini-GC detects memory pressure, the server allows the first worker to start and defers additional workers until pressure subsides. After 30 seconds with no queued or active requests, the server retires one worker per second until one remains. Under memory pressure, retirement starts as soon as the server becomes idle. The scheduler reuses operating system threads until shutdown, so resident memory may stay the same. The queue bounds pending requests according to CPU capacity and the configured maximum. When it fills up, the server waits before accepting more connections. `JOSS_HTTP_SERIAL="1"` takes precedence and handles requests serially.
+- When reserving an HTTPS connection, `Http::request` discards connections that have been idle for 30 seconds. If the Mini-GC detects memory pressure, it discards all idle connections at that time. While the HTTP server is running, its event loop also periodically attempts to close expired connections. A busy loop can delay cleanup. There is no global timer outside the server.
 - `JOSS_DEBUG_ROUTES="1"` prints detailed registered route information at startup.
 - TLS certificate and key must be configured together.
 - `CORS_WEB=*` allows any origin without credentials;a comma separated list creates an exact whitelist.

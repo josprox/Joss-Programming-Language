@@ -131,6 +131,56 @@ User $same = $format($user)`, Environment{Classes: map[string]Class{"User": {Nam
 	}
 }
 
+func TestIndirectCallRejectsKnownScalarValues(t *testing.T) {
+	environment := NewEnvironment()
+	for _, source := range []string{
+		`string $f = "__joss_ult"
+print($f(1, 2))`,
+		`int $f = 1
+print($f(1, 2))`,
+	} {
+		items := analyzeSource(t, source, environment)
+		if !hasCode(items, "JOSS-CALL-002") {
+			t.Fatalf("expected non-callable scalar diagnostic, got %#v", items)
+		}
+	}
+}
+
+func TestIntrinsicReferenceRequiresDirectCall(t *testing.T) {
+	environment := NewEnvironment()
+	environment.Builtins["__joss_ult"] = Callable{
+		Name: "__joss_ult", ReturnType: typesystem.Type{Kind: typesystem.Int},
+		Parameters: []Parameter{
+			{Name: "left", Type: typesystem.Type{Kind: typesystem.Int}, ExactType: true},
+			{Name: "right", Type: typesystem.Type{Kind: typesystem.Int}, ExactType: true},
+		},
+	}
+	items := analyzeSource(t, `mixed $f = __joss_ult`, environment)
+	if !hasCode(items, "JOSS-CALL-002") {
+		t.Fatalf("expected direct-only intrinsic diagnostic, got %#v", items)
+	}
+	valid := analyzeSource(t, `print(__joss_ult(1, 2))`, environment)
+	if hasCode(valid, "JOSS-CALL-002") || hasCode(valid, "JOSS-TYPE-003") {
+		t.Fatalf("direct intrinsic call produced diagnostics: %#v", valid)
+	}
+}
+
+func TestIndirectCallPreservesDynamicAndNamedFunctionValues(t *testing.T) {
+	environment := NewEnvironment()
+	for _, source := range []string{
+		`mixed $f = "not known statically"
+print($f(1, 2))`,
+		`public func add(int $a, int $b): int { return $a + $b }
+var $f = add
+print($f(1, 2))`,
+	} {
+		items := analyzeSource(t, source, environment)
+		if hasCode(items, "JOSS-CALL-002") {
+			t.Fatalf("dynamic or named callable produced non-callable diagnostic: %#v", items)
+		}
+	}
+}
+
 func TestTypedNumericStringLiteralUsesRuntimeCoercionPolicy(t *testing.T) {
 	items := analyzeSource(t, `int $age = "20"
 echo $age`, NewEnvironment())

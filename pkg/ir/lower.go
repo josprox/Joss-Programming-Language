@@ -6158,9 +6158,20 @@ func (l *Lowerer) lowerMissingReachableStdlibCalls() error {
 						}
 					}
 				case *CallBuiltinInst:
-					if owner := "__joss_builtin_" + c.BuiltinID; l.prog.Functions[owner] == nil {
-						if unit, ok := index[owner]; ok && strings.HasPrefix(unit.unitPath, "<std/") {
+					owner := "__joss_builtin_" + c.BuiltinID
+					if unit, ok := index[owner]; ok && strings.HasPrefix(unit.unitPath, "<std/") {
+						if l.prog.Functions[owner] == nil {
 							missing[owner] = true
+						}
+						// Make the checked adapter available before the final owner
+						// binding pass, including for newly reached builtins.
+						if check, ok := index[builtinStringCheck]; ok && strings.HasPrefix(check.unitPath, "<std/") && l.prog.Functions[builtinStringCheck] == nil {
+							for i, arg := range c.Args {
+								if i < len(unit.method.Parameters) && unit.method.Parameters[i].Type.Literal == "string" && arg != nil && arg.Type().Kind == TypeKindMixed {
+									missing[builtinStringCheck] = true
+									break
+								}
+							}
 						}
 					}
 					if c.BuiltinID == "strtotime" && l.prog.Functions["__joss_strtotime"] == nil {

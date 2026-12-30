@@ -46,7 +46,7 @@
 | Privilege Kind | Tracked Sources | Total References |
 |---|---:|---:|
 | `go.plugin` | 27 | 27 |
-| `go.unsafe` | 8 | 8 |
+| `go.unsafe` | 9 | 9 |
 | `joss.extern` | 325 | 325 |
 | `joss.plugin` | 2 | 2 |
-| `joss.unsafe` | 270 | 314 |
+| `joss.unsafe` | 272 | 316 |

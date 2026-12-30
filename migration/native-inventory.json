@@ -37,7 +37,8 @@
       "pkg/jit/allocator_darwin.go": 1,
       "pkg/jit/allocator_unix.go": 1,
       "pkg/jit/host_bridge.go": 1,
-      "pkg/mobile/mobile_cgo.go": 1
+      "pkg/mobile/mobile_cgo.go": 1,
+      "pkg/tester/build_cache_windows.go": 1
     },
     "joss.extern": {
       "std/auth/crypto_host.joss:joss_csprng_bytes": 1,
@@ -371,7 +372,8 @@
       "std/http/runtime_helpers.joss:__joss_host_Plugin_path": 1
     },
     "joss.unsafe": {
-      "std/auth/rsa_private_pure.joss:__joss_bi_mont_mul_into": 1,
+      "std/auth/rsa_private_pure.joss:__joss_bi_add_row": 1,
+      "std/auth/rsa_private_pure.joss:__joss_bi_select_table": 1,
       "std/date/posix_clock.joss:__joss_posix_instant": 1,
       "std/date/posix_clock.joss:__joss_posix_local_offset": 1,
       "std/date/posix_clock.joss:__joss_posix_monotonic": 1,
@@ -482,6 +484,7 @@
       "std/net/socket_events.posix.joss:__joss_socket_unwatch": 1,
       "std/net/socket_events.posix.joss:__joss_socket_watch": 2,
       "std/net/socket_events.posix.joss:__joss_worker_tcp_dispatch": 1,
+      "std/net/socket_events.windows.joss:__joss_send_final_record": 1,
       "std/net/socket_events.windows.joss:__joss_socket_unwatch": 1,
       "std/net/socket_events.windows.joss:__joss_socket_watch": 1,
       "std/net/socket_events.windows.joss:__joss_win_socket_dispatch": 1,
@@ -606,7 +609,7 @@
       "std/sys/process_task.posix.joss:__joss_process_run_task": 1,
       "std/sys/process_wait.posix.joss:__joss_process_wait": 1,
       "std/sys/readiness.windows.joss:__joss_ready_wait": 1,
-      "std/sys/socket_io.darwin.joss:__joss_darwin_accept_once": 1,
+      "std/sys/socket_io.darwin.joss:__joss_darwin_no_sigpipe": 1,
       "std/sys/socket_io.darwin.joss:__joss_darwin_socket_result": 1,
       "std/sys/socket_io.linux-amd64.joss:__joss_platform_socket_event": 1,
       "std/sys/socket_io.linux-arm64.joss:__joss_platform_socket_event": 1,
@@ -1906,7 +1909,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/socket_io.darwin.joss:__joss_darwin_accept_once"
+        "std/sys/socket_io.darwin.joss:__joss_darwin_no_sigpipe"
       ],
       "variants": [
         {
@@ -2153,7 +2156,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/sys/socket_io.darwin.joss:__joss_darwin_accept_once"
+        "std/sys/socket_io.darwin.joss:__joss_darwin_no_sigpipe"
       ],
       "variants": [
         {
@@ -2901,7 +2904,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/net/socket_transfer.joss:__joss_socket_transfer"
+        "std/net/socket_transfer.joss:__joss_socket_transfer",
+        "std/net/socket_transfer.joss:__joss_socket_try_send"
       ],
       "variants": [
         {
@@ -3450,6 +3454,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/net/socket_events.windows.joss:__joss_send_final_record",
         "std/net/socket_events.windows.joss:__joss_win_socket_restore"
       ],
       "variants": [
@@ -3506,6 +3511,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/net/socket_events.windows.joss:__joss_send_final_record",
         "std/net/socket_events.windows.joss:__joss_win_socket_dispatch",
         "std/net/socket_events.windows.joss:__joss_win_socket_perform"
       ],
@@ -5382,6 +5388,7 @@
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
         "std/mem/diagnostics.joss:__joss_memory_collect_if_due",
         "std/mem/diagnostics.joss:__joss_memory_loop_poll",
+        "std/mem/diagnostics.joss:__joss_memory_under_pressure",
         "std/mem/diagnostics.joss:__joss_memory_watchdog_tick",
         "std/system/profiler.joss:JossProfiler_enter",
         "std/system/profiler.joss:JossProfiler_exit"
@@ -5844,6 +5851,7 @@
         "std/mem/views.joss:__joss_checked_view_load",
         "std/net/socket_buffer.joss:__joss_view_receive",
         "std/net/socket_native.joss:JossTCPBufferedReader_readByte",
+        "std/net/socket_native.joss:JossTCPBufferedReader_readCRLFText",
         "std/net/socket_native.joss:JossTCPBufferedReader_readExact",
         "std/net/socket_native.joss:JossTCPBufferedReader_readLine",
         "std/strings/utf8.joss:__joss_ascii_case",
@@ -5967,6 +5975,7 @@
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_retainSuffix",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_acquire",
+        "std/auth/tls_pure_http.joss:JossHTTPSPool_expireIdle",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_shutdown",
         "std/auth/x509_store.joss:JossX509Store_cacheMutex",
         "std/auth/x509_store.joss:JossX509Store_defaultStore",
@@ -6044,6 +6053,7 @@
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_retainSuffix",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_acquire",
+        "std/auth/tls_pure_http.joss:JossHTTPSPool_expireIdle",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_shutdown",
         "std/auth/x509_store.joss:JossX509Store_cacheMutex",
         "std/auth/x509_store.joss:JossX509Store_defaultStore",
@@ -6099,6 +6109,8 @@
       "status": "pending",
       "callers": [
         "std/auth/x509_store.joss:JossX509Store_publishMutex",
+        "std/http/runtime_helpers.joss:JossHTTPClientLifetime_notify",
+        "std/http/runtime_helpers.joss:JossHTTPClientLifetime_register",
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/system/worker_pool.joss:__joss_pool_start",
@@ -6129,6 +6141,8 @@
       "status": "pending",
       "callers": [
         "std/auth/x509_store.joss:JossX509Store_publishMutex",
+        "std/http/runtime_helpers.joss:JossHTTPClientLifetime_notify",
+        "std/http/runtime_helpers.joss:JossHTTPClientLifetime_register",
         "std/mem/scheduler_events.joss:__joss_sched_event_pool",
         "std/mem/scheduler_submit.joss:__joss_sched_submit",
         "std/system/worker_pool.joss:__joss_pool_start",
@@ -6987,7 +7001,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/http/runtime_helpers.joss:__joss_http_serve_concurrent",
+        "std/http/runtime_helpers.joss:JossHttpWorkers_start",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_dispatch",
         "std/system/generator.joss:JossGenerator_next",
         "std/system/generator.joss:JossGenerator_publish"
@@ -7009,7 +7023,8 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/http/runtime_helpers.joss:__joss_http_serve_concurrent",
+        "std/http/runtime_helpers.joss:JossHttpWorkers_dispatch",
+        "std/http/runtime_helpers.joss:JossHttpWorkers_trim",
         "std/net/socket_events.windows.joss:__joss_worker_tcp_send_once",
         "std/system/generator.joss:JossGenerator_next",
         "std/system/generator.joss:JossGenerator_publish"
@@ -8545,6 +8560,7 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "dynamic": [
+            "CallInst.Callee(builtinStringCheck)",
             "CallInst.Callee(owner.Name)"
           ]
         }
@@ -17870,6 +17886,7 @@
       "status": "partial",
       "callers": [
         "std/net/socket_transfer.joss:__joss_socket_transfer",
+        "std/net/socket_transfer.joss:__joss_socket_try_send",
         "symbol:__joss_socket_transfer"
       ],
       "joss_owners": [
@@ -18536,6 +18553,7 @@
         "std/database/sqlite_value.joss:JossSQLiteValue_toBytes",
         "std/http/client_host.joss:__joss_http_decode_chunks",
         "std/http/client_reply.joss:JossHTTPReply_length",
+        "std/http/client_reply.joss:JossHTTPReply_line",
         "std/http/client_reply.joss:JossHTTPReply_token",
         "std/http/client_reply.joss:JossHTTPReply_validText",
         "std/math/number_text.joss:__joss_parse_float",
@@ -19322,6 +19340,7 @@
         "std/auth/rsa_public.joss:JossRsaPublic_rsaModulus",
         "std/auth/rsa_public.joss:JossRsaPublic_verifyPKCS1",
         "std/auth/rsa_public.joss:JossRsaPublic_verifyPSS",
+        "std/auth/sha384.joss:__JossTLS13Transcript_digest",
         "std/auth/sha384.joss:__joss_hmac_sha384_bytes",
         "std/auth/sha384.joss:__joss_sha512_digest",
         "std/auth/tls12_connection.joss:JossTLS12Connection_matches",
@@ -19360,6 +19379,7 @@
         "std/auth/tls13_hello.joss:JossTLS13Hello_serverHello",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_Init",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_finished",
+        "std/auth/tls13_keys.joss:JossTLS13KeySchedule_resumptionFromHash",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_traffic",
         "std/auth/tls13_keys.joss:JossTLS13KeySchedule_verifyFinished",
         "std/auth/tls13_record.joss:JossTLS13RecordCipher_Init",
@@ -19369,6 +19389,7 @@
         "std/auth/tls13_socket.joss:JossTLS13Socket_readServerHello",
         "std/auth/tls13_socket.joss:JossTLS13Socket_writeAll",
         "std/auth/tls_pure_http.joss:JossHTTPSPool_request",
+        "std/auth/tls_pure_http.joss:JossHTTPSPool_sweep",
         "std/auth/tls_pure_session.joss:JossPureTLSSession_writeBytes",
         "std/auth/tls_resume.joss:JossTLS13Ticket_Init",
         "std/auth/tls_resume.joss:JossTLS13Ticket_bind",
@@ -19487,6 +19508,9 @@
         "std/compiler/native/selector.joss:NativeIRSelector_registerTempVReg",
         "std/compiler/native/selector.joss:NativeIRSelector_selectFunction",
         "std/compiler/native/selector.joss:NativeIRSelector_selectProgram",
+        "std/compiler/native/selector.joss:NativeIRSelector_spanBranch",
+        "std/compiler/native/selector.joss:NativeIRSelector_spanValidEdges",
+        "std/compiler/native/selector.joss:NativeIRSelector_versionWordLoop",
         "std/compiler/native/verifier.joss:NativeMachineVerifier_verifyFunction",
         "std/compiler/native/verifier.joss:NativeMachineVerifier_verifyFunctions",
         "std/compiler/native/verifier.joss:NativeMachineVerifier_verifyInstruction",
@@ -19765,6 +19789,7 @@
         "std/net/ip_address.joss:JossIPAddress_ipv4",
         "std/net/socket_native.joss:JossTCPBufferedReader_readExact",
         "std/net/socket_native.joss:__joss_socket_send_bytes",
+        "std/net/socket_native.joss:__joss_tcp_final_notice",
         "std/net/socket_native.joss:__joss_tcp_read_byte_array",
         "std/storage/vfs.joss:JossVFS_count",
         "std/strings/strings.joss:implode",
@@ -19988,7 +20013,6 @@
         "std/date/datetime.joss:__joss_host_DateInterval_totalSeconds",
         "std/date/datetime.joss:__joss_host_DateTime_add",
         "std/date/datetime.joss:__joss_host_DateTime_sub",
-        "std/http/client_host.joss:__joss_host_Http_get",
         "std/http/client_host.joss:__joss_host_Http_json",
         "std/http/client_host.joss:__joss_host_Http_post",
         "std/http/client_host.joss:__joss_host_Http_request_impl",
@@ -20091,6 +20115,7 @@
         "std/json/encoder.joss:JSONEncoder_encodeValue",
         "std/mem/diagnostics.joss:__joss_host_Memory_sizeOf",
         "std/mem/index_present.joss:__joss_index_present",
+        "std/strings/web_builtins.joss:__joss_builtin_require_string",
         "std/sys/os.joss:__joss_builtin_file_exists",
         "std/system/cache.joss:JossCache_cloneValue",
         "std/system/io_streams.joss:__joss_open_stream_adapter"
@@ -21481,7 +21506,7 @@
       "family": "system",
       "status": "partial",
       "callers": [
-        "std/http/client_host.joss:__joss_host_Http_request",
+        "std/http/client_host.joss:__joss_http_client_request",
         "std/http/server.joss:HttpServer_readHttpRequest",
         "std/system/cpu.joss:CPUWatch_requestMetrics",
         "std/system/cpu.joss:JossRequestMetrics_record"
@@ -21681,6 +21706,7 @@
         "std/compiler/native/regalloc.joss:NativeLinearScanAllocator_getLocation",
         "std/compiler/native/relocation.joss:NativeRelocationResolver_patchARM64AdrpPair",
         "std/compiler/native/selector.joss:NativeIRSelector_readOperandReg",
+        "std/compiler/native/selector.joss:NativeIRSelector_versionWordLoop",
         "std/compiler/native/verifier.joss:NativeMachineVerifier_verifyInstruction",
         "std/compiler/parser.joss:CompilerParser_collectScalarDeclarations",
         "std/compiler/parser.joss:CompilerParser_parseArrayLiteral",
@@ -21902,6 +21928,7 @@
         "std/http/response_host.joss:__joss_host_WebResponse_with",
         "std/http/response_host.joss:__joss_host_WebResponse_withCookie",
         "std/http/response_host.joss:__joss_http_raw",
+        "std/http/runtime_helpers.joss:JossHttpWorkers_dispatch",
         "std/http/runtime_helpers.joss:JossMiddlewareRegistry_invoke",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_expireSnapshots",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_loadMemory",

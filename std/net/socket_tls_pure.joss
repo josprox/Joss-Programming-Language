@@ -74,15 +74,19 @@ public static func ensureHooks(): void {
         return $chunk
     }
     JossTLSSocketHooks::$close = func(int $id, mixed $socket) : void {
-        __joss_view_set_tls_id($socket, 0)
-        JossPureTLSSession|null $session = JossPureTLSRegistry::take($id)
-        ($session != null) ? {
-            $session->close()
-            return
-        }
-        __joss_tcp_close_plain($socket)
+        JossPureTLSRegistry::finish($id, $socket, false)
     }
     JossPureTLSRegistry::$hooksRegistered = true
+}
+
+public static func finish(int $id, mixed $socket, bool $expired) : void {
+    __joss_view_set_tls_id($socket, 0)
+    JossPureTLSSession|null $session = JossPureTLSRegistry::take($id)
+    ($session != null) ? {
+        $session->close($expired)
+        return
+    }
+    __joss_tcp_close_plain($socket)
 }
 
 public static func register(JossPureTLSSession $session) : int {

@@ -61,7 +61,14 @@ public class JossTLS13KeySchedule {
     }
 
     public func resumptionMaster(array<int> $transcript): array<int> {
-        return JossHKDF::expandTLS13Label($this->master, "res master", $this->transcriptHash($transcript), $this->hashLen, $this->hashLen)
+        return $this->resumptionFromHash($this->transcriptHash($transcript))
+    }
+
+    public func resumptionFromHash(array<int> $hash): array<int> {
+        guard (count($hash) == $this->hashLen) : {
+            throw "Invalid TLS resumption transcript hash length"
+        }
+        return JossHKDF::expandTLS13Label($this->master, "res master", $hash, $this->hashLen, $this->hashLen)
     }
 
     public static func finished(array<int> $trafficSecret, array<int> $hash): array<int> {

@@ -155,7 +155,7 @@ public class JossPureTLSSession {
         return null
     }
 
-    public func close() : void {
+    public func close(bool $expired = false) : void {
         ($this->closed) ? {
             return
         }
@@ -165,11 +165,11 @@ public class JossPureTLSSession {
         $this->tls13 = null
         $this->tls12 = null
         ($c13 != null) ? {
-            $c13->close()
+            $c13->close($expired)
             return
         }
         ($c12 != null) ? {
-            $c12->close()
+            $c12->close($expired)
         }
     }
 }

@@ -340,11 +340,15 @@ public class JossTLS12Connection {
         }
     }
 
-    public func close() : void {
+    public func close(bool $expired = false) : void {
         (!$this->closed) ? {
             ($this->ready) ? {
                 try {
-                    $this->io->writeRecord($this->tx->seal(21, [1, 0]))
+                    ($expired) ? {
+                        __joss_tcp_final_notice($this->socket, $this->tx->seal(21, [1, 0]))
+                    } : {
+                        $this->io->writeRecord($this->tx->seal(21, [1, 0]))
+                    }
                 }  catch ($e) {
                 }
             }

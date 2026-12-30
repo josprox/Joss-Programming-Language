@@ -21,7 +21,8 @@ func textWorkloads() []string {
 		}
 		for _, stmt := range unit.Program.Statements {
 			f, ok := stmt.(*parser.MethodStatement)
-			if !ok || len(f.Parameters) == 0 || (len(f.Parameters) > 1 && f.Parameters[1].DefaultValue == nil) {
+			// Private adapters also use the builtin prefix but have no public call.
+			if !ok || f.Visibility != "public" || len(f.Parameters) == 0 || (len(f.Parameters) > 1 && f.Parameters[1].DefaultValue == nil) {
 				continue
 			}
 			typ := f.Parameters[0].Type.Literal

@@ -274,10 +274,57 @@ public class JossTCPBufferedReader {
         return $byte
     }
 
+    // Limit counts data octets only. Accept HTAB, printable ASCII and high bytes.
+    public func readCRLFText(int $limit) : string {
+        own<JossBuffer> $line = new JossBuffer(128)
+        while ($limit >= 0) {
+            guard ($this->fill()) : {
+                throw "Invalid or incomplete TCP text line"
+            }
+            int $cursor = $this->offset
+            int $end = $this->available
+            string $data = $this->pending
+            int $base = __joss_view_base($data)
+            while ($cursor < $end && $limit >= 0) {
+                int $byte = joss_raw_byte($base + $cursor)
+                ($byte == 13) ? {
+                    $line->appendSlice($data, $this->offset, $cursor - $this->offset)
+                    $this->offset = $cursor + 1
+                    guard ($this->readByte() == 10) : {
+                        throw "Malformed TCP CRLF"
+                    }
+                    return $line->toString()
+                }
+                guard (($byte >= 32 && $byte != 127) || $byte == 9) : {
+                    throw "Invalid or incomplete TCP text line"
+                }
+                $cursor++
+                $limit--
+            }
+            $line->appendSlice($data, $this->offset, $cursor - $this->offset)
+            $this->offset = $cursor
+        }
+        throw "TCP text line exceeds byte limit"
+    }
+
     // Do not reserve a peer-supplied length. Grow only as bytes arrive.
-    public func readStringExact(int $length) : string|null {
+    public func readStringExact(int $length): string|null {
         ($length < 0) ? {
             return null
+        }
+        ($length == 0) ? {
+            return ""
+        }
+        (!$this->fill()) ? {
+            return null
+        }
+        ($length <= $this->remaining()) ? {
+            int $start = $this->offset
+            $this->offset += $length
+            ($start == 0 && $length == $this->available) ? {
+                return $this->pending
+            }
+            return JossBuffer::byteSlice($this->pending, $start, $length)
         }
         own<JossBuffer> $out = new JossBuffer(256)
         while ($length > 0) {
@@ -349,4 +396,23 @@ public class JossTCPBufferedReader {
         }
         return $result
     }
+}
+
+// A peer may have stopped reading. Only attempt an alert on an exclusively
+// owned socket about to be closed. Never enter the blocking send loop.
+public func __joss_tcp_final_notice(mixed $socket, array<int> $record) : void {
+    int $obj = $socket
+    int $fd = __joss_mem_read_word($obj + 8)
+    int $size = count($record)
+    own<JossBuffer> $buf = new JossBuffer($size)
+    foreach ($record as $octet) {
+        $buf->appendByte($octet)
+    }
+    string $payload = $buf->toString()
+    int $scratch = __joss_buffer_create(8)
+    guard ($scratch != 0) : {
+        return
+    }
+    defer __joss_buffer_destroy($scratch)
+    __joss_send_final_record($fd, __joss_view_base($payload), $size, __joss_mem_read_word($scratch))
 }

@@ -46,10 +46,38 @@ func runSHA2Probe(t *testing.T, source string) {
 	}
 }
 
+func TestNativeTLS13TranscriptSHA384(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("var $ctx = __joss_tls13_transcript(4866)\n")
+	var msg []byte
+	for i, n := range []int{0, 1, 111, 112, 113, 127, 128, 129, 239, 240, 255, 256, 257, 640, 640, 692} {
+		start := len(msg)
+		for len(msg) < n {
+			msg = append(msg, byte(197*len(msg)+91))
+		}
+		fmt.Fprintf(&src, "array<int> $part%d = %s\n$ctx->add($part%d)\n", i, sha2Literal(msg[start:]), i)
+		if n > start {
+			fmt.Fprintf(&src, "$part%d[0] = 0\n", i)
+		}
+		digest := sha512.Sum384(msg)
+		fmt.Fprintf(&src, "guard (JossX509RSA::sameBytes($ctx->digest(), %s)) : { throw \"SHA384 transcript length %d\" }\n", sha2Literal(digest[:]), n)
+	}
+	runSHA2Probe(t, src.String())
+}
+
 func TestNativeSHA384And512(t *testing.T) {
 	// FIPS 180-4 examples and both sides of the 128-bit length padding boundary.
 	var src strings.Builder
-	for i, msg := range [][]byte{nil, []byte("abc"), bytes.Repeat([]byte{0xff}, 111), []byte("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"), bytes.Repeat([]byte{128}, 128), bytes.Repeat([]byte{0x5a}, 257)} {
+	messages := [][]byte{nil, []byte("abc"), bytes.Repeat([]byte{0xff}, 111), []byte("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"), bytes.Repeat([]byte{128}, 128), bytes.Repeat([]byte{0x5a}, 257)}
+	// Distinct bytes across halves and blocks, including the second padding boundary.
+	for _, n := range []int{112, 113, 127, 129, 239, 240, 241, 255, 256} {
+		msg := make([]byte, n)
+		for j := range msg {
+			msg[j] = byte(197*j + 91)
+		}
+		messages = append(messages, msg)
+	}
+	for i, msg := range messages {
 		d384 := sha512.Sum384(msg)
 		d512 := sha512.Sum512(msg)
 		fmt.Fprintf(&src, "array<int> $msg%d = %s\n", i, sha2Literal(msg))

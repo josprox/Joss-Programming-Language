@@ -250,6 +250,33 @@ func TestBuiltinJSONBindsWithDynamicStatus(t *testing.T) {
 	}
 }
 
+func TestBuiltinMixedStringCheckStaysInTry(t *testing.T) {
+	program := NewProgram("mixed_argument")
+	owner := NewFunction("__joss_builtin_probe", TypeString)
+	owner.AddParam("first", TypeMixed)
+	owner.AddParam("second", TypeString)
+	main := NewFunction("main", TypeString)
+	first := main.AddParam("first", TypeMixed)
+	second := main.AddParam("second", TypeMixed)
+	result := main.NewTemp(TypeString, "result")
+	body := NewBasicBlock(1, "try")
+	body.AddInstruction(&CallBuiltinInst{Dest: result, BuiltinID: "probe", Args: []Value{first, second}})
+	main.EntryBlock.AddInstruction(&TryCatchInst{TryBlocks: []*BasicBlock{body}})
+	program.Functions[main.Name] = main
+	program.Functions[owner.Name] = owner
+	program.Functions[builtinStringCheck] = NewFunction(builtinStringCheck, TypeString)
+	(&Lowerer{prog: program}).lowerJossHostServiceCalls()
+	if len(main.EntryBlock.Instructions) != 1 || len(body.Instructions) != 2 {
+		t.Fatal("expected one argument check and one call inside try")
+	}
+	check, ok := body.Instructions[0].(*CallInst)
+	call, bound := body.Instructions[1].(*CallInst)
+	if !ok || check.Callee != "__joss_builtin_require_string" || check.Args[0] != second ||
+		!bound || call.Callee != owner.Name || call.Args[0] != first || call.Args[1] != check.Dest || call.Dest != result {
+		t.Fatalf("invalid checked call: %v", body.Instructions)
+	}
+}
+
 func TestBuiltinOrdBindsToCanonicalJossOwner(t *testing.T) {
 	program := NewProgram("ord_owner")
 	owner := NewFunction("__joss_builtin_ord", TypeI64)
@@ -306,7 +333,7 @@ func TestHostServiceScalarResultToMixed(t *testing.T) {
 			caller := NewFunction("main", TypeMixed)
 			owner := NewFunction("__joss_host_Sample_read", typ)
 			dst := caller.NewTemp(TypeMixed, "result")
-			ins, ok := hostServiceOwnerCall(caller, owner, &CallHostServiceInst{Dest: dst})
+			ins, ok := hostServiceOwnerCall(caller, owner, &CallHostServiceInst{Dest: dst}, false)
 			if !ok || len(ins) != 2 {
 				t.Fatalf("missing typed call: %v", ins)
 			}
@@ -322,7 +349,7 @@ func TestHostServiceScalarResultToMixed(t *testing.T) {
 				t.Fatalf("missing scalar box: %v", ins[1])
 			}
 			wrong := caller.NewTemp(TypeString, "wrong")
-			if _, ok := hostServiceOwnerCall(caller, owner, &CallHostServiceInst{Dest: wrong}); ok {
+			if _, ok := hostServiceOwnerCall(caller, owner, &CallHostServiceInst{Dest: wrong}, false); ok {
 				t.Fatal("accepted a scalar result as a string")
 			}
 		})

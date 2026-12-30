@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -141,10 +142,43 @@ func checkRSAPureParity(t *testing.T, bits int) {
 		t.Fatalf("write pkcs8 PEM: %v", err)
 	}
 
+	// Keep the CRT fields intact but give d an OCTET STRING tag. Even though
+	// CRT signing does not need a copy of d, the DER reader must require INTEGER.
+	var sequence asn1.RawValue
+	if _, err := asn1.Unmarshal(pkcs1DER, &sequence); err != nil {
+		t.Fatal(err)
+	}
+	remaining := sequence.Bytes
+	for i := 0; i < 3; i++ {
+		var field asn1.RawValue
+		remaining, err = asn1.Unmarshal(remaining, &field)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(remaining) == 0 || remaining[0] != asn1.TagInteger {
+		t.Fatal("missing private exponent")
+	}
+	malformed := append([]byte(nil), pkcs1DER...)
+	malformed[len(malformed)-len(remaining)] = asn1.TagOctetString
+	badPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: malformed})
+	if err := os.WriteFile(filepath.Join(dir, "bad_d.pem"), badPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	src := fmt.Sprintf(`
 string $pem1 = file_get_contents("%s")
 string $pem8 = file_get_contents("%s")
 string $msg = "%s"
+string $badKey = file_get_contents("bad_d.pem")
+bool $badTagRejected = false
+try {
+    string $unexpected = rsa_sign_sha256($msg, $badKey)
+    guard ($unexpected == "") : { throw "Unexpected signature" }
+} catch ($tagError) {
+    $badTagRejected = strval($tagError) == "Unexpected DER element tag"
+}
+guard ($badTagRejected) : { throw "RSA private exponent tag not validated" }
 bool $badWidthRejected = false
 try {
     __joss_rsa_public_65537([1], [3])

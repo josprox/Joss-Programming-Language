@@ -1,16 +1,20 @@
 // Canonical HTTP client policy written in pure Joss. Platform adapters expose
 // only Socket transport primitives; HTTP parsing and request construction stay here.
 public func __joss_host_Http_request(string $method, string $url, mixed $bodyOrOpts = "", mixed $headers = null): map {
+    return __joss_http_client_request($method, $url, $bodyOrOpts, $headers, false)
+}
+
+private func __joss_http_client_request(string $method, string $url, mixed $bodyOrOpts, mixed $headers, bool $throwReadError): map {
     JossRequestMetrics? $trace = JossRequestMetrics::$active
     ($trace == null) ? {
-        return __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers)
+        return __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers, $throwReadError)
     }
     float $started = microtime(true)
     int $sample = CPUWatch::micros()
     map $result = {
 }
 try {
-    $result = __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers)
+    $result = __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers, $throwReadError)
 }  catch ($failure) {
     $trace->record(true, $started, $sample)
     throw $failure
@@ -19,7 +23,7 @@ $trace->record(true, $started, $sample)
 return $result
 }
 
-private func __joss_host_Http_request_impl(string $method, string $url, mixed $bodyOrOpts = "", mixed $headers = null) : map {
+private func __joss_host_Http_request_impl(string $method, string $url, mixed $bodyOrOpts, mixed $headers, bool $throwReadError) : map {
     string $body = ""
     map $hdrs = {
 }
@@ -65,7 +69,7 @@ private func __joss_host_Http_request_impl(string $method, string $url, mixed $b
         $body = strval($bodyOrOpts)
     }
 }
-return JossHTTPSPool::request($method, $url, $hdrs, $body)
+return JossHTTPSPool::request($method, $url, $hdrs, $body, $throwReadError)
 }
 
 // Chunk lengths and framing offsets are octets, even for UTF-8 bodies.
@@ -143,8 +147,8 @@ public func __joss_http_decode_chunks(string $body) : string {
 }
 
 public func __joss_host_Http_get(string $url, mixed $headers = null) : string {
-    mixed $res = Http::request("GET", $url, "", $headers)
-    (is_map($res) && isset($res["body"])) ? {
+    map $res = __joss_http_client_request("GET", $url, "", $headers, true)
+    (isset($res["body"])) ? {
         return strval($res["body"])
     }
     return ""

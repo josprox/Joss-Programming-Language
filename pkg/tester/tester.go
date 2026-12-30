@@ -45,8 +45,10 @@ type TestReport struct {
 }
 
 type Runner struct {
-	Filter string
-	Env    map[string]string
+	// CacheBuilds reuses compilation only. Each suite still runs in its own process.
+	CacheBuilds bool
+	Filter      string
+	Env         map[string]string
 }
 
 func NewRunner() *Runner {
@@ -65,8 +67,13 @@ func (r *Runner) Run(targetPath string) (*TestReport, error) {
 	report := &TestReport{}
 	start := time.Now()
 
+	var cache *testBuildCache
+	if r.CacheBuilds && len(testFiles) != 0 {
+		cache = newTestBuildCache()
+	}
+	prelude := nativeTestPrelude(r.Filter)
 	for _, file := range testFiles {
-		suite, err := r.runTestFile(file)
+		suite, err := r.runTestFile(file, prelude, cache)
 		if err != nil {
 			suite = TestSuite{
 				File: file,
@@ -126,7 +133,7 @@ func nativeTestPrelude(filter string) string {
 	return strings.Replace(nativeTestPreludeSource, "__JOSS_TEST_FILTER__", filterEsc, 1)
 }
 
-func (r *Runner) runTestFile(filePath string) (TestSuite, error) {
+func (r *Runner) runTestFile(filePath, prelude string, cache *testBuildCache) (TestSuite, error) {
 	suiteStart := time.Now()
 	suite := TestSuite{File: filePath}
 
@@ -135,36 +142,14 @@ func (r *Runner) runTestFile(filePath string) (TestSuite, error) {
 		return suite, err
 	}
 
-	// Validate user test file syntax first so error messages refer cleanly to user code.
-	userParser := parser.NewParser(parser.NewLexer(string(data)))
-	_ = userParser.ParseProgram()
-	if len(userParser.Errors()) > 0 {
-		return suite, fmt.Errorf("syntax error in test file: %v", userParser.Errors()[0])
-	}
-
-	combined := nativeTestPrelude(r.Filter) + "\n" + string(data)
-	p := parser.NewParser(parser.NewLexer(combined))
-	prog := p.ParseProgram()
-	if len(p.Errors()) > 0 {
-		return suite, fmt.Errorf("syntax error in test file: %v", p.Errors()[0])
-	}
-
-	units := []semanticanalyzer.SourceUnit{{
-		Path:    filePath,
-		Program: prog,
-	}}
-	report := core.AnalyzeSourceUnits(units)
-	if report.HasErrors() {
-		for _, d := range report.Diagnostics {
-			if d.Severity == "error" {
-				return suite, fmt.Errorf("semantic error in test file: %s", d.String())
-			}
+	entry := cache.entry(filePath, prelude, data)
+	image := entry.load()
+	var irProg *ir.Program
+	if image == nil {
+		irProg, err = prepareTestFile(filePath, prelude, data)
+		if err != nil {
+			return suite, err
 		}
-	}
-
-	irProg, err := ir.LowerAndVerify(report.Prepared, filepath.Base(filePath), nil)
-	if err != nil {
-		return suite, fmt.Errorf("native IR lowering failed: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "joss-native-test-*")
@@ -178,14 +163,22 @@ func (r *Runner) runTestFile(filePath string) (TestSuite, error) {
 		binPath += ".exe"
 	}
 
-	if _, err := native.BuildProgram(irProg, native.BuildOptions{
-		Target:     native.HostTarget(),
-		Backend:    native.BackendAuto,
-		OutputPath: binPath,
-	}); err != nil {
-		return suite, fmt.Errorf("native test build failed: %w", err)
-	}
+	// Never execute the shared cache path. Every run uses a fresh file.
+	if image != nil {
+		if err := os.WriteFile(binPath, image, 0700); err != nil {
+			return suite, fmt.Errorf("native test build failed: %w", err)
+		}
+	} else {
+		if _, err := native.BuildProgram(irProg, native.BuildOptions{
+			Target:     native.HostTarget(),
+			Backend:    native.BackendAuto,
+			OutputPath: binPath,
+		}); err != nil {
+			return suite, fmt.Errorf("native test build failed: %w", err)
+		}
 
+		entry.store(binPath)
+	}
 	cmd := exec.Command(binPath)
 	cmd.Env = os.Environ()
 	for k, v := range r.Env {
@@ -222,12 +215,52 @@ func (r *Runner) runTestFile(filePath string) (TestSuite, error) {
 		}
 	}
 
-	if runErr != nil && len(suite.Cases) == 0 {
-		return suite, fmt.Errorf("native test binary failed: %v\n%s", runErr, strings.TrimSpace(errBuf.String()))
+	if runErr != nil {
+		failure := fmt.Errorf("native test binary failed: %v\n%s", runErr, strings.TrimSpace(errBuf.String()))
+		if len(suite.Cases) == 0 {
+			return suite, failure
+		}
+		suite.Cases = append(suite.Cases, TestCase{Name: "Test process", File: filePath, Error: failure.Error()})
 	}
 
 	suite.Duration = time.Since(suiteStart)
 	return suite, nil
+}
+
+func prepareTestFile(filePath, prelude string, data []byte) (*ir.Program, error) {
+	// Validate user test file syntax first so error messages refer cleanly to user code.
+	userParser := parser.NewParser(parser.NewLexer(string(data)))
+	_ = userParser.ParseProgram()
+	if len(userParser.Errors()) > 0 {
+		return nil, fmt.Errorf("syntax error in test file: %v", userParser.Errors()[0])
+	}
+
+	combined := prelude + "\n" + string(data)
+	p := parser.NewParser(parser.NewLexer(combined))
+	prog := p.ParseProgram()
+	if len(p.Errors()) > 0 {
+		return nil, fmt.Errorf("syntax error in test file: %v", p.Errors()[0])
+	}
+
+	units := []semanticanalyzer.SourceUnit{{
+		Path:    filePath,
+		Program: prog,
+	}}
+	report := core.AnalyzeSourceUnits(units)
+	if report.HasErrors() {
+		for _, d := range report.Diagnostics {
+			if d.Severity == "error" {
+				return nil, fmt.Errorf("semantic error in test file: %s", d.String())
+			}
+		}
+	}
+
+	irProg, err := ir.LowerAndVerify(report.Prepared, filepath.Base(filePath), nil)
+	if err != nil {
+		return nil, fmt.Errorf("native IR lowering failed: %w", err)
+	}
+
+	return irProg, nil
 }
 
 func (report *TestReport) PrintSummary() {

@@ -1064,7 +1064,288 @@ private func emitParamMoves(array<NativeMachineInstruction> $out, NativeWireFunc
     }
 }
 
-private func selectFunction(NativeWireFunction $input) : NativeMachineFunction {
+// Elide scratch slots only when their first use each iteration is a store.
+// No such slot escapes the function or is read at the header or exit.
+private func spanFastBody(array<NativeWireInst> $body, NativeWireBlock $head, map<string, bool> $slots): array<NativeWireInst> {
+    map<string, bool> $live = {}
+    foreach ($head->insts as $inst) {
+        ($inst->opcode == "load") ? { $live[$inst->args[0]->strVal] = true }
+    }
+    map<string, NativeWireOperand> $values = {}
+    map<string, NativeWireOperand> $replace = {}
+    array<NativeWireInst> $out = []
+    foreach ($body as $inst) {
+        array<NativeWireOperand> $args = []
+        foreach ($inst->args as $arg) {
+            ($arg->kind == 5 && isset($replace[$arg->strVal])) ? {
+                $args[] = $replace[$arg->strVal]
+            } : { $args[] = $arg }
+        }
+        ($inst->opcode == "store" && isset($slots[$inst->args[1]->strVal]) && !isset($live[$inst->args[1]->strVal])) ? {
+            $values[$inst->args[1]->strVal] = $args[0]
+            continue
+        }
+        ($inst->opcode == "load" && $args[0]->kind == 5 && isset($slots[$args[0]->strVal]) && !isset($live[$args[0]->strVal])) ? {
+            guard (isset($values[$args[0]->strVal])) : { return $this->spanClone($body, $slots) }
+            $replace[$inst->dest] = $values[$args[0]->strVal]
+            continue
+        }
+        ($inst->opcode == "move" && $args[0]->kind == 5) ? {
+            $replace[$inst->dest] = $args[0]
+            continue
+        }
+        $out[] = new NativeWireInst($inst->opcode, $inst->dest, $inst->destType, $inst->callee, $inst->extra, $args)
+    }
+    return $this->spanClone($out, $slots)
+}
+
+private func spanRename(NativeWireOperand $arg, map<string, bool> $slots): NativeWireOperand {
+    ($arg->kind != 5 || isset($slots[$arg->strVal])) ? { return $arg }
+    return new NativeWireOperand(5, 0, false, "_vs" . $arg->strVal, -1, $arg->valType)
+}
+
+private func spanClone(array<NativeWireInst> $src, map<string, bool> $slots): array<NativeWireInst> {
+    array<NativeWireInst> $out = []
+    foreach ($src as $inst) {
+        array<NativeWireOperand> $args = []
+        foreach ($inst->args as $arg) {
+            $args[] = $this->spanRename($arg, $slots)
+        }
+        string $dest = ($inst->dest == "") ? "" : "_vs" . $inst->dest
+        $out[] = new NativeWireInst($inst->opcode, $dest, $inst->destType, $inst->callee, $inst->extra, $args)
+    }
+    return $out
+}
+
+private func spanBranch(NativeWireBlock $blk, string $op, int $rhs): bool {
+    int $n = count($blk->insts)
+    guard ($n > 0 && $blk->termOp == "branch" && count($blk->succs) == 2 && count($blk->termOps) == 1 && $blk->termOps[0]->kind == 5) : { return false }
+    NativeWireInst $cmp = $blk->insts[$n - 1]
+    return $cmp->opcode == $op && $cmp->dest == $blk->termOps[0]->strVal && count($cmp->args) == 2 && $cmp->args[0]->kind == 5 && $cmp->args[1]->kind == 1 && $cmp->args[1]->intVal == $rhs
+}
+
+// Check the new edges and definitions before handing the transformed graph
+// to liveness. The fast exit is checked before the body: only the header
+// dominates both successors. The next iteration observes state via slots.
+private func spanDominated(NativeWireBlock $block, map<string, bool> $defined): bool {
+    foreach ($block->insts as $inst) {
+        foreach ($inst->args as $arg) {
+            ($arg->kind == 5 && !isset($defined[$arg->strVal])) ? { return false }
+        }
+        ($inst->dest != "") ? {
+            guard (!isset($defined[$inst->dest])) : { return false }
+            $defined[$inst->dest] = true
+        }
+    }
+    foreach ($block->termOps as $arg) {
+        ($arg->kind == 5 && !isset($defined[$arg->strVal])) ? { return false }
+    }
+    return true
+}
+
+private func spanValidEdges(array<NativeWireBlock> $blocks, int $at, string $original): bool {
+    NativeWireBlock $check = $blocks[$at]
+    NativeWireBlock $head = $blocks[$at + 1]
+    NativeWireBlock $body = $blocks[$at + 2]
+    NativeWireBlock $exit = $blocks[$at + 3]
+    guard ($check->termOp == "branch" && count($check->succs) == 2 && $check->succs[0] == $head->label && $check->succs[1] == $original) : { return false }
+    guard ($head->termOp == "branch" && count($head->succs) == 2 && $head->succs[0] == $body->label && $head->succs[1] == $exit->label) : { return false }
+    guard ($body->termOp == "jump" && count($body->succs) == 1 && $body->succs[0] == $head->label && $exit->termOp == "return" && count($exit->succs) == 0) : { return false }
+    map<string, bool> $defined = {}
+    foreach ($blocks[0]->insts as $inst) {
+        ($inst->opcode == "alloca") ? { $defined[$inst->dest] = true }
+    }
+    return $this->spanDominated($head, $defined) && $this->spanDominated($exit, $defined) && $this->spanDominated($body, $defined)
+}
+
+// Require one closed natural loop with a single normal exit. All other exits
+// are terminal literal throws. Run the original body before testing bounds.
+private func versionWordLoop(NativeWireFunction $fn): NativeWireFunction {
+    int $n = count($fn->blocks)
+    guard ($n >= 12 && $n <= 20 && $n % 4 == 0) : { return $fn }
+    NativeWireBlock $entry = $fn->blocks[0]
+    NativeWireBlock $head = $fn->blocks[1]
+    guard ($entry->termOp == "jump" && count($entry->succs) == 1 && $entry->succs[0] == $head->label && $head->termOp == "branch" && count($head->succs) == 2 && count($head->termOps) == 1 && $head->termOps[0]->kind == 5 && count($head->insts) >= 2) : { return $fn }
+    NativeWireInst $test = $head->insts[count($head->insts) - 1]
+    guard ($test->opcode == "cmp_lt" && $test->dest == $head->termOps[0]->strVal && count($test->args) == 2 && $test->args[0]->kind == 5 && $test->args[1]->kind == 6 && $test->args[1]->valType == "i64") : { return $fn }
+    string $iv = $test->args[0]->strVal
+    map<string, int> $labels = {}
+    map<string, bool> $defs = {}
+    map<string, int> $uses = {}
+    map<string, bool> $slots = {}
+    int $bi = 0
+    foreach ($fn->blocks as $block) {
+        guard (!isset($labels[$block->label]) && $block->label != "_vs_head" && $block->label != "_vs_body" && $block->label != "_vs_done") : { return $fn }
+        $labels[$block->label] = $bi
+        foreach ($block->insts as $inst) {
+            ($inst->dest != "") ? {
+                guard (!isset($defs[$inst->dest])) : { return $fn }
+                $defs[$inst->dest] = true
+                ($inst->opcode == "alloca") ? {
+                    guard ($bi == 0) : { return $fn }
+                    $slots[$inst->dest] = true
+                }
+            }
+        }
+        $bi++
+    }
+    // An addressable slot must never escape. Only direct scalar loads and
+    // stores are admitted, so arbitrary aliasing between user spans is safe.
+    foreach ($fn->blocks as $block) {
+        foreach ($block->insts as $inst) {
+            guard ($inst->dest == "" || !isset($defs["_vs" . $inst->dest])) : { return $fn }
+            int $ai = 0
+            foreach ($inst->args as $arg) {
+                ($arg->kind == 5) ? {
+                    guard (isset($defs[$arg->strVal])) : { return $fn }
+                    (isset($slots[$arg->strVal])) ? {
+                        guard (($inst->opcode == "load" && $ai == 0) || ($inst->opcode == "store" && $ai == 1)) : { return $fn }
+                    }
+                    $uses[$arg->strVal] = isset($uses[$arg->strVal]) ? $uses[$arg->strVal] + 1 : 1
+                }
+                $ai++
+            }
+        }
+        foreach ($block->termOps as $term) {
+            ($term->kind == 5) ? {
+                guard (isset($defs[$term->strVal]) && !isset($slots[$term->strVal])) : { return $fn }
+                $uses[$term->strVal] = isset($uses[$term->strVal]) ? $uses[$term->strVal] + 1 : 1
+            }
+        }
+    }
+    foreach ($entry->insts as $inst) {
+        guard ($inst->opcode == "source" || $inst->opcode == "alloca" || ($inst->opcode == "store" && count($inst->args) == 2 && $inst->args[0]->kind != 5 && $inst->args[1]->kind == 5 && isset($slots[$inst->args[1]->strVal]))) : { return $fn }
+    }
+    string $counter = ""
+    foreach ($head->insts as $inst) {
+        ($inst->dest != $test->dest) ? {
+            guard ($inst->opcode == "load" && count($inst->args) == 1 && $inst->args[0]->kind == 5 && isset($slots[$inst->args[0]->strVal])) : { return $fn }
+            ($inst->dest == $iv && $inst->destType == "i64") ? { $counter = $inst->args[0]->strVal }
+        }
+    }
+    guard ($counter != "" && isset($labels[$head->succs[1]])) : { return $fn }
+    NativeWireBlock $done = $fn->blocks[$labels[$head->succs[1]]]
+    guard ($done->termOp == "return" && count($done->insts) == 0 && count($done->termOps) == 1 && $done->termOps[0]->kind == 5) : { return $fn }
+
+    map<string, bool> $seen = {}
+    $seen[$head->label] = true
+    $seen[$done->label] = true
+    $seen[$entry->label] = true
+    array<NativeWireOperand> $bounds = [$test->args[1]]
+    array<NativeWireInst> $body = []
+    map<string, int> $affine = {}
+    map<string, int> $saved = {}
+    map<string, bool> $step = {}
+    int $updates = 0
+    string $next = $head->succs[0]
+    int $pairs = 0
+    int $tailIdx = 0
+    while ($tailIdx == 0) {
+        guard (isset($labels[$next]) && !isset($seen[$next])) : { return $fn }
+        $seen[$next] = true
+        NativeWireBlock $blk = $fn->blocks[$labels[$next]]
+        int $limit = count($blk->insts)
+        ($blk->termOp == "jump") ? {
+            guard (count($blk->succs) == 1 && $blk->succs[0] == $head->label) : { return $fn }
+            $tailIdx = $labels[$next]
+        } : {
+            guard ($this->spanBranch($blk, "cmp_ge", 4096)) : { return $fn }
+            $limit--
+        }
+        int $ii = 0
+        while ($ii < $limit) {
+            NativeWireInst $item = $blk->insts[$ii]
+            string $op = $item->opcode
+            string $id = $item->dest
+            int $argc = count($item->args)
+            guard ($argc > 0 && $argc <= 2) : { return $fn }
+            NativeWireOperand $a = $item->args[0]
+            ($op == "add" && $argc == 2) ? {
+                NativeWireOperand $b = $item->args[1]
+                ($a->kind == 6 && $a->valType == "i64" && $b->kind == 5 && $b->strVal == $iv && $item->destType == "i64") ? {
+                    $affine[$id] = count($bounds)
+                    $bounds[] = $a
+                }
+                ($a->kind == 5 && $a->strVal == $iv && $b->kind == 1 && $b->intVal == 8 && $item->destType == "i64") ? { $step[$id] = true }
+            }
+            : ($op == "move" && $argc == 1) ? {
+                ($a->kind == 5 && isset($affine[$a->strVal])) ? { $affine[$id] = $affine[$a->strVal] }
+            }
+            : ($op == "store" && $argc == 2) ? {
+                NativeWireOperand $ptr = $item->args[1]
+                guard ($ptr->kind == 5) : { return $fn }
+                (isset($slots[$ptr->strVal])) ? {
+                    ($ptr->strVal == $counter) ? {
+                        guard ($tailIdx != 0 && $a->kind == 5 && isset($step[$a->strVal])) : { return $fn }
+                        $updates++
+                    }
+                    $saved[$ptr->strVal] = ($a->kind == 5 && isset($affine[$a->strVal])) ? $affine[$a->strVal] : 0
+                }
+            }
+            : ($op == "load" && $argc == 1) ? {
+                ($a->kind == 5 && isset($saved[$a->strVal]) && $saved[$a->strVal] > 0) ? { $affine[$id] = $saved[$a->strVal] }
+            }
+            : ($argc != 2 || !($op == "mul" || $op == "sub" || $op == "and" || $op == "or" || $op == "xor" || ($op == "call_builtin" && ($item->callee == "__joss_umulh" || $item->callee == "__joss_ult")))) ? { return $fn }
+            $body[] = $item
+            $ii++
+        }
+        ($tailIdx == 0) ? {
+            NativeWireInst $lower = $blk->insts[$limit]
+            string $addr = $lower->args[0]->strVal
+            guard (isset($affine[$addr]) && $uses[$lower->dest] == 1 && isset($labels[$blk->succs[0]]) && !isset($seen[$blk->succs[0]])) : { return $fn }
+            NativeWireBlock $align = $fn->blocks[$labels[$blk->succs[0]]]
+            $seen[$align->label] = true
+            guard (count($align->insts) == 2 && $this->spanBranch($align, "cmp_eq", 0)) : { return $fn }
+            NativeWireInst $mask = $align->insts[0]
+            NativeWireInst $eq = $align->insts[1]
+            guard ($mask->opcode == "and" && count($mask->args) == 2 && $mask->args[0]->kind == 5 && $mask->args[0]->strVal == $addr && $mask->args[1]->kind == 1 && $mask->args[1]->intVal == 7 && $eq->args[0]->strVal == $mask->dest && $uses[$mask->dest] == 1 && $uses[$eq->dest] == 1) : { return $fn }
+            array<string> $fails = [$blk->succs[1], $align->succs[1]]
+            foreach ($fails as $fail) {
+                guard (isset($labels[$fail]) && !isset($seen[$fail])) : { return $fn }
+                $seen[$fail] = true
+                NativeWireBlock $trap = $fn->blocks[$labels[$fail]]
+                guard ($trap->termOp == "unreachable" && count($trap->insts) == 1 && $trap->insts[0]->opcode == "throw" && $trap->insts[0]->callee == "" && count($trap->insts[0]->args) == 1 && $trap->insts[0]->args[0]->kind == 4) : { return $fn }
+            }
+            $pairs++
+            $next = $align->succs[0]
+        }
+    }
+    guard ($updates == 1 && $pairs * 4 + 4 == $n && count($bounds) <= 5 && count($body) <= 64) : { return $fn }
+
+    // Only integers in [0, 2^62) pass. At each subsequent header with
+    // j < width, base+j and j+8 fit signed 64 bits. The original iteration
+    // proved base+j >= 4096 and alignment. Both persist under step +8.
+    NativeWireBlock $tail = $fn->blocks[$tailIdx]
+    array<NativeWireInst> $checked = []
+    foreach ($tail->insts as $inst) { $checked[] = $inst }
+    NativeWireOperand $bits = $test->args[0]
+    int $k = 0
+    foreach ($bounds as $bound) {
+        string $tmp = "_vb" . strval($k)
+        guard (!isset($defs[$tmp])) : { return $fn }
+        $checked[] = new NativeWireInst("or", $tmp, "i64", "", "", [$bits, $bound])
+        $bits = new NativeWireOperand(5, 0, false, $tmp, -1, "i64")
+        $k++
+    }
+    guard (!isset($defs["_vb_ok"])) : { return $fn }
+    NativeWireOperand $max = new NativeWireOperand(1, 4611686018427387904, false, "", -1, "i64")
+    $checked[] = new NativeWireInst("cmp_ult", "_vb_ok", "bool", "", "", [$bits, $max])
+    NativeWireOperand $ok = new NativeWireOperand(5, 0, false, "_vb_ok", -1, "bool")
+    array<NativeWireBlock> $out = []
+    foreach ($fn->blocks as $block) {
+        ($block->label == $tail->label) ? {
+            $out[] = new NativeWireBlock($tail->label, $checked, "branch", [$ok], ["_vs_head", $head->label])
+            $out[] = new NativeWireBlock("_vs_head", $this->spanClone($head->insts, $slots), "branch", [$this->spanRename($head->termOps[0], $slots)], ["_vs_body", "_vs_done"])
+            $out[] = new NativeWireBlock("_vs_body", $this->spanFastBody($body, $head, $slots), "jump", [], ["_vs_head"])
+            $out[] = new NativeWireBlock("_vs_done", [], "return", [$this->spanRename($done->termOps[0], $slots)], [])
+        } : { $out[] = $block }
+    }
+    guard ($this->spanValidEdges($out, $tailIdx, $head->label)) : { return $fn }
+    return new NativeWireFunction($fn->name, $fn->returnType, $fn->paramNames, $out)
+}
+
+private func selectFunction(NativeWireFunction $original) : NativeMachineFunction {
+    NativeWireFunction $input = $this->versionWordLoop($original)
     // Keep entry first and move only terminal, uncaught literal throws.
     // Preserve every guard and edge. Do this before computing live ranges.
     array<NativeWireBlock> $hot = []
@@ -1642,6 +1923,21 @@ while ($bi < $numBlocks) {
 
     int $nInst = count($wb->insts)
     int $limit = $fusedBlock[$bi] ? ($nInst - 1) : $nInst
+    bool $testBranch = false
+    ($this->abi->arch == "amd64" && $fusedBlock[$bi] && $limit > 0) ? {
+        NativeWireInst $test = $wb->insts[$limit - 1]
+        NativeWireInst $cmp = $wb->insts[$limit]
+        // TEST sign-extends its 32-bit immediate. Only zero/nonzero
+        // branches can discard the masked word and consume ZF directly.
+        bool $zeroTest = ($cmp->opcode == "cmp_eq" || $cmp->opcode == "cmp_ne") && $cmp->args[1]->kind == 1 && $cmp->args[1]->intVal == 0
+        ($zeroTest && $test->opcode == "and" && $test->dest != "" && count($test->args) == 2 && $cmp->args[0]->kind == 5 && $cmp->args[0]->strVal == $test->dest && $test->args[1]->kind == 1 && $test->args[1]->intVal > 0 && $test->args[1]->intVal <= 2147483647) ? {
+            int $testNum = $this->valVReg[$test->dest]
+            ($testNum > 0 && $singleUse[$testNum - 1]) ? {
+                $testBranch = true
+                $limit--
+            }
+        }
+    }
     int $ii = 0
     while ($ii < $limit) {
         // A single use immediately after a signed shift may discard exactly
@@ -1665,7 +1961,7 @@ while ($bi < $numBlocks) {
         $ii++
     }
     string $nextLabel = ($bi + 1 < $numBlocks) ? $fn->blocks[$bi + 1]->label : ""
-    $this->emitWireTerminator($minsts, $fn->name, $wb, $fusedBlock[$bi], $nextLabel)
+    $this->emitWireTerminator($minsts, $fn->name, $wb, $fusedBlock[$bi], $nextLabel, $testBranch)
     // Mantener los stores (son parte del contrato de raíces/guardas), pero
     // evitar recargar un slot cuyo valor aún vive en el mismo registro dentro
     // de este bloque. El reenvío se limita a un registro no clobberizado.
@@ -3608,7 +3904,7 @@ private func emitCmpBranchTarget(array<NativeMachineInstruction> $out, NativeWir
     $out[] = mInst("mach.cmp_jcc", [mOpReg($lReg), mOpReg($rReg), mOpLabel($target)], 64, $cond)
 }
 
-private func emitWireTerminator(array<NativeMachineInstruction> $out, string $fnName, NativeWireBlock $blk, bool $fusedCmp, string $nextLabel) : void {
+private func emitWireTerminator(array<NativeMachineInstruction> $out, string $fnName, NativeWireBlock $blk, bool $fusedCmp, string $nextLabel, bool $testBranch) : void {
     string $top = $blk->termOp
     ($top == "return") ? {
         (count($blk->termOps) > 0) ? {
@@ -3642,16 +3938,19 @@ private func emitWireTerminator(array<NativeMachineInstruction> $out, string $fn
         ($fusedCmp) ? {
             NativeWireInst $cmpInst = $blk->insts[count($blk->insts) - 1]
             int $cond = $this->cmpOpcodeCond($cmpInst->opcode)
-            ($trueLbl == $nextLabel) ? {
-                $this->emitCmpBranchTarget($out, $cmpInst->args[0], $cmpInst->args[1], $this->invertCond($cond), $falseLbl)
-                return
+            bool $direct = $falseLbl == $nextLabel && $trueLbl != $nextLabel
+            string $target = $direct ? $trueLbl : $falseLbl
+            int $cc = $direct ? $cond : $this->invertCond($cond)
+            ($testBranch) ? {
+                NativeWireInst $mask = $blk->insts[count($blk->insts) - 2]
+                int $src = $this->readOperandReg($out, $mask->args[0], $this->scratchA)
+                $out[] = mInst("mach.test_imm_jcc", [mOpReg($src), mOpImm($mask->args[1]->intVal), mOpLabel($target)], 64, $cc)
+            } : {
+                $this->emitCmpBranchTarget($out, $cmpInst->args[0], $cmpInst->args[1], $cc, $target)
             }
-            ($falseLbl == $nextLabel) ? {
-                $this->emitCmpBranchTarget($out, $cmpInst->args[0], $cmpInst->args[1], $cond, $trueLbl)
-                return
+            (!$direct && $trueLbl != $nextLabel) ? {
+                $out[] = mInst("mach.jmp", [mOpLabel($trueLbl)])
             }
-            $this->emitCmpBranchTarget($out, $cmpInst->args[0], $cmpInst->args[1], $this->invertCond($cond), $falseLbl)
-            $out[] = mInst("mach.jmp", [mOpLabel($trueLbl)])
             return
         }
         int $condReg = $this->readOperandReg($out, $blk->termOps[0], $this->scratchA)

@@ -181,10 +181,10 @@ public class ProbePureTLSSession {
         echo "recv:" . strval($limit)
         return "pong"
     }
-    public func close(): void {
+    public func close(bool $expired = false): void {
         (ProbeTrace::$lockDepth != 0) ? { ProbeTrace::$lockHeldDuringIO = true }
         ProbeTrace::$closeCalls = ProbeTrace::$closeCalls + 1
-        echo "tls_close"
+        echo ($expired ? "tls_expired" : "tls_close")
     }
 }
 `)
@@ -248,6 +248,11 @@ mixed $failed = __joss_native_Socket_tls("badcert", "443")
 guard ($failed === null) : { throw "badcert dial did not return null" }
 guard (ProbePureTLSRegistry::get(2) === null) : { throw "failed dial registered session" }
 
+mixed $idle = __joss_native_Socket_tls("valid", "443")
+guard (probe_view_tls_id($idle) == 2) : { throw "idle session missing" }
+ProbePureTLSRegistry::finish(2, $idle, true)
+guard (probe_view_tls_id($idle) == 0 && ProbePureTLSRegistry::get(2) === null) : { throw "idle session retained" }
+guard (ProbeTrace::$closeCalls == 2 && ProbeTrace::$plainCloseCalls == 2) : { throw "expiry close count" }
 guard (!ProbeTrace::$lockHeldDuringIO) : { throw "mutex held during blocking IO" }
 guard (ProbeTrace::$lockDepth == 0 && ProbeTrace::$arenaDepth == 0 && ProbeTrace::$mutexCreates == 1) : { throw "lock/arena imbalance lock=" . strval(ProbeTrace::$lockDepth) . " arena=" . strval(ProbeTrace::$arenaDepth) . " mutex=" . strval(ProbeTrace::$mutexCreates) }
 echo "LIFECYCLE_OK"
@@ -279,7 +284,7 @@ echo "LIFECYCLE_OK"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, result.OutputPath).CombinedOutput()
-	const want = "send:ping recv:16 recv:4096 tls_close plain_close plain_close LIFECYCLE_OK"
+	const want = "send:ping recv:16 recv:4096 tls_close plain_close plain_close tls_expired LIFECYCLE_OK"
 	if err != nil || strings.Join(strings.Fields(string(output)), " ") != want {
 		t.Fatalf("TLS lifecycle %q (want %q): %v", output, want, err)
 	}

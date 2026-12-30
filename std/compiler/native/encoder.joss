@@ -801,19 +801,23 @@ private func encodeX86(NativeMachineInstruction $inst) : void {
         $this->relocs [] = new NativeMachineReloc($relOff, 1, $target, 0)
         return
     }
-    ($op == "mach.cmp_imm_jcc") ? {
+    ($op == "mach.cmp_imm_jcc" || $op == "mach.test_imm_jcc") ? {
         int $valReg = $inst->operands [0]->reg
         int $cmpImm = $inst->operands [1]->imm
         string $target = $this->resolveBlockLabel($inst->operands [2]->symbol)
-        ($cmpImm >= - 128 && $cmpImm <= 127) ? {
-            $this->emit2("amd64.Compare64Imm8", $valReg, __joss_bit_and($cmpImm, 255))
+        ($op == "mach.test_imm_jcc") ? {
+            $this->emit2("amd64.Test64Imm32", $valReg, $cmpImm)
         } : {
-            ($cmpImm >= - 2147483648 && $cmpImm <= 2147483647) ? {
-                $this->emit2("amd64.Compare64Imm32", $valReg, __joss_bit_and($cmpImm, 4294967295))
+            ($cmpImm >= - 128 && $cmpImm <= 127) ? {
+                $this->emit2("amd64.Compare64Imm8", $valReg, __joss_bit_and($cmpImm, 255))
             } : {
-                int $tmp = ($valReg == 11) ? 10 : 11
-                $this->emitX86MovImm($tmp, $cmpImm)
-                $this->emit2("amd64.Compare", $valReg, $tmp)
+                ($cmpImm >= - 2147483648 && $cmpImm <= 2147483647) ? {
+                    $this->emit2("amd64.Compare64Imm32", $valReg, __joss_bit_and($cmpImm, 4294967295))
+                } : {
+                    int $tmp = ($valReg == 11) ? 10 : 11
+                    $this->emitX86MovImm($tmp, $cmpImm)
+                    $this->emit2("amd64.Compare", $valReg, $tmp)
+                }
             }
         }
         string $jForm = nativeX86ConditionJumpForm($inst->cond)

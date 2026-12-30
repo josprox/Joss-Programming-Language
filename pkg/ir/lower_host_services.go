@@ -1,5 +1,7 @@
 package ir
 
+const builtinStringCheck = "__joss_builtin_require_string"
+
 // lowerJossHostServiceCalls binds host-shaped API calls to their canonical
 // Joss implementation when a module provides one. The platform-facing
 // CallHostService instruction remains only for services without a Joss owner.
@@ -102,7 +104,8 @@ func (l *Lowerer) lowerJossHostServiceCalls() {
 						ownerCall.Recv = nil
 					}
 				}
-				if replacement, ok := hostServiceOwnerCall(fn, owner, &ownerCall); ok {
+				_, builtin := instruction.(*CallBuiltinInst)
+				if replacement, ok := hostServiceOwnerCall(fn, owner, &ownerCall, builtin && l.prog.Functions[builtinStringCheck] != nil); ok {
 					instructions = append(instructions, replacement...)
 					continue
 				}
@@ -173,7 +176,7 @@ func hostServiceArgumentMatches(parameter, argument Type) bool {
 
 // hostServiceOwnerCall adapts arguments and results at the call boundary when
 // a pure-Joss owner has compatible but non-identical static types.
-func hostServiceOwnerCall(fn *Function, owner *Function, call *CallHostServiceInst) ([]Instruction, bool) {
+func hostServiceOwnerCall(fn *Function, owner *Function, call *CallHostServiceInst, checkStrings bool) ([]Instruction, bool) {
 	if owner == nil || call == nil {
 		return nil, false
 	}
@@ -200,6 +203,14 @@ func hostServiceOwnerCall(fn *Function, owner *Function, call *CallHostServiceIn
 		}
 		if hostServiceArgumentMatches(paramType, arg.Type()) {
 			args = append(args, arg)
+			continue
+		}
+		// A mixed result can carry null or a tagged scalar. Validate it in
+		// the same exception region before entering the typed builtin.
+		if checkStrings && paramType.Kind == TypeKindString && arg.Type().Kind == TypeKindMixed {
+			checked := fn.NewTemp(TypeString, "checked_string")
+			preInsts = append(preInsts, &CallInst{Dest: checked, Callee: builtinStringCheck, Args: []Value{arg}})
+			args = append(args, checked)
 			continue
 		}
 		if !hostServiceArrayErasure(paramType, arg.Type()) {

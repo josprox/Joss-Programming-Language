@@ -223,6 +223,9 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 	"joss_socket_send_platform":          domainSocket,
 	"joss_socket_read_platform":          domainSocket,
 	"__joss_socket_io_address":           domainSocket,
+	"__joss_socket_try_send":             domainSocket,
+	"__joss_send_final_record":           domainSocket,
+	"__joss_tcp_final_notice":            domainSocket,
 	"__joss_socket_send_checked":         domainSocket,
 	"__joss_socket_read_checked":         domainSocket,
 	"joss_socket_storage":                domainSocket,
@@ -608,6 +611,10 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 // internalPrivilegedMembers is the canonical registry of static member calls
 // (Owner::Method) reserved for units authorized by sourceauth.Grant.
 var internalPrivilegedMembers = map[string]privilegedDomain{
+	"JossHTTPClientLifetime::register":   domainSocket,
+	"JossHTTPClientLifetime::notify":     domainSocket,
+	"JossPureTLSRegistry::finish":        domainSocket,
+	"JossHTTPSPool::expireIdle":          domainSocket,
 	"JossOS::allocRaw":                   domainOS,
 	"JossOS::freeRaw":                    domainOS,
 	"JossOS::reallocRaw":                 domainOS,

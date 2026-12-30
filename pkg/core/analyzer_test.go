@@ -100,3 +100,31 @@ GranDB::transaction(func(mixed $db) {
 		}
 	}
 }
+
+func TestStaticAnalyzerRejectsIndirectJossUltReference(t *testing.T) {
+	for _, source := range []string{
+		`var $f = __joss_ult
+print($f(1, 2))`,
+		`mixed $f = __joss_ult
+print($f(1, 2))`,
+	} {
+		report := AnalyzeProgram(parser.NewParser(parser.NewLexer(source)).ParseProgram())
+		found := false
+		for _, diagnostic := range report.Diagnostics {
+			if diagnostic.Code == "JOSS-CALL-002" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected JOSS-CALL-002 for indirect __joss_ult reference in %q, got %v", source, report.Diagnostics)
+		}
+	}
+
+	direct := AnalyzeProgram(parser.NewParser(parser.NewLexer(`print(__joss_ult(1, 2))`)).ParseProgram())
+	for _, diagnostic := range direct.Diagnostics {
+		if diagnostic.Code == "JOSS-CALL-002" || diagnostic.Code == "JOSS-TYPE-003" {
+			t.Fatalf("direct __joss_ult call produced invalid-call diagnostics: %v", direct.Diagnostics)
+		}
+	}
+}

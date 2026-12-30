@@ -372,7 +372,13 @@ func (a *Analyzer) inferIdentifier(identifier *parser.Identifier, current *scope
 	if _, exists := a.functions[name]; exists {
 		return typesystem.Type{Kind: typesystem.Object}
 	}
-	if _, exists := a.environment.Builtins[name]; exists {
+	if builtin, exists := a.environment.Builtins[name]; exists {
+		if hasExactTypeParameter(builtin) {
+			a.add("JOSS-CALL-002", diagnostics.SeverityError, a.file, identifier.Token,
+				fmt.Sprintf("Intrinsic `%s` can only be invoked directly.", name),
+				"Physical intrinsics with exact parameters are not first-class values.",
+				fmt.Sprintf("Call `%s(...)` directly instead of storing it in a variable.", name))
+		}
 		return typesystem.Type{Kind: typesystem.Object}
 	}
 	// Uppercase names can still come from runtime/environment integrations. They
@@ -386,6 +392,15 @@ func (a *Analyzer) inferIdentifier(identifier *parser.Identifier, current *scope
 			"The active lexical scope has no symbol with this name.", "Declare or assign the variable before this use.")
 	}
 	return typesystem.Type{Kind: typesystem.Unknown}
+}
+
+func hasExactTypeParameter(callable Callable) bool {
+	for _, parameter := range callable.Parameters {
+		if parameter.ExactType {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Analyzer) inferAssignment(assignment *parser.AssignExpression, current *scope) typesystem.Type {

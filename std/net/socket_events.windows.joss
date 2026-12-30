@@ -354,3 +354,16 @@ private func __joss_win_socket_read(int $fd, int $address, int $size, int $work)
     }
     return $result
 }
+
+// Caller owns an expired socket and immediately closes it. No wait or retry.
+public func __joss_send_final_record(int $fd, int $data, int $size, int $scratch) : int {
+    int $sent = - 1
+    unsafe {
+        __joss_mem_write_word($scratch, 1)
+        guard (__joss_win_ioctlsocket($fd, 2147772030, $scratch) == 0) : {
+            return - 1
+        }
+        $sent = __joss_win_socket_send($fd, $data, $size)
+    }
+    return $sent
+}

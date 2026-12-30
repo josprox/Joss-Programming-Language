@@ -273,6 +273,12 @@ joss test [--filter=nombre] [ruta]
 - `fix`: Aplica correcciones automáticas léxicamente seguras (migración de `let`, visibilidad requerida, formateo) sin tocar strings ni comentarios, con soporte para `--dry-run`.
 - `test`: Ejecuta archivos `*_test.joss` con `test`/`it`, `assert`, `assertTrue`, `assertFalse`, `assertEqual`, `assertNotEqual`, `assertNull`, `assertNotNull` y `assertThrows`. Coloca `--filter` antes de la ruta: el parser de flags deja de leer opciones tras el primer argumento posicional.
 
+**Caché de pruebas.** `joss test` ejecuta cada archivo en un proceso nuevo y conserva el orden de los archivos. Si el proceso falla después de aprobar un caso, el informe conserva ese caso, añade el fallo del proceso y el comando termina con código 1.
+
+La caché privada del usuario guarda una compilación de hasta 64 MiB por ruta. Cada invocación vuelve a ejecutar las pruebas seleccionadas con el entorno actual. Los cambios en el archivo, el filtro, las funciones de prueba integradas, el compilador, la plataforma o el directorio de trabajo invalidan la compilación. Usa `JOSS_NO_BUILD_CACHE=1` para forzar la recompilación sin leer ni escribir la caché.
+
+Se recompila si la caché no es privada, si el archivo está fuera del directorio de trabajo o si pertenece a un proyecto anidado con `joss.yaml`. También se recompila si se detectan `plugins`, `app/views`, `assets`, `public`, `env.joss` o `.env` en la ruta del proyecto, o si están activas la recarga en caliente, las opciones de diagnóstico del compilador o las claves externas de entorno.
+
 ---
 
 ## 8. Comandos de Plugins y Ayuda Dinámica

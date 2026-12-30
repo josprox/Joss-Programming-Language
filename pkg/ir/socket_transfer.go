@@ -61,6 +61,8 @@ type socketPolicy uint8
 const (
 	socketFull socketPolicy = iota
 	socketDialOnly
+	socketDialAndSend
+	socketSendOnly
 )
 
 // EmitSocketTransfer links only the poll and transfer policy referenced by
@@ -85,7 +87,7 @@ func EmitWindowsSocketOperations(prog *Program, arch string, emit func(*Function
 }
 
 func emitSocketPolicy(prog *Program, osName, arch string, label func(string), emit func(*Function) error, mode socketPolicy) error {
-	dialOnly := mode == socketDialOnly
+	workers := mode == socketFull
 	if prog == nil || prog.Functions == nil {
 		return fmt.Errorf("missing program for socket transfer")
 	}
@@ -108,13 +110,14 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 			platform = "<std/sys/socket_io.linux-" + arch + ".joss>"
 		}
 		owners = []owner{
-			{"__joss_socket_poll", socketPollSource, "", 1},
-			{"__joss_socket_connect_wait", socketConnectSource, "", 4},
 			{"__joss_socket_flags", socketAcceptSource, "", 3},
 			{"__joss_socket_mode", socketAcceptSource, "", 2},
 			{"__joss_platform_nonblock_mask", platform, "__joss_socket_nonblock_mask", 0},
 		}
-		if !dialOnly {
+		if mode != socketSendOnly {
+			owners = append(owners, owner{"__joss_socket_poll", socketPollSource, "", 1}, owner{"__joss_socket_connect_wait", socketConnectSource, "", 4})
+		}
+		if workers {
 			owners = append(owners,
 				owner{"__joss_socket_transfer", socketTransferSource, "", 4},
 				owner{"__joss_socket_accept_wait", socketAcceptSource, "", 2},
@@ -123,7 +126,7 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 				owner{"__joss_socket_release_event", socketPosixEvents, "", 1},
 			)
 		}
-		if osName == "darwin" && !dialOnly {
+		if osName == "darwin" && mode != socketDialOnly {
 			owners = append(owners, owner{"__joss_darwin_send_once", platform, "__joss_socket_send_once", 3})
 		}
 		if osName == "linux" {
@@ -142,7 +145,7 @@ func emitSocketPolicy(prog *Program, osName, arch string, label func(string), em
 	reserved := []string{"__joss_socket_poll_once", "__joss_socket_recv_once", "__joss_socket_send_once", "__joss_darwin_send_raw",
 		"__joss_socket_connect_once", "__joss_socket_error", "__joss_socket_accept_once", "__joss_socket_fcntl",
 		"__joss_socket_close_fd", "__joss_socket_nonblock_mask", "__joss_win_wait_multiple"}
-	if osName != "windows" && !dialOnly {
+	if osName != "windows" && workers {
 		reserved = append(reserved, "__joss_socket_event_pair", "__joss_socket_event_close",
 			"__joss_socket_event_cancelled", "__joss_socket_event_update")
 	}

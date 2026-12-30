@@ -40,3 +40,8 @@ public func __joss_socket_transfer(int $fds, int $buffer, int $size, int $wouldB
     }
     return $result
 }
+
+// Use the same native one-shot primitive without opening a polling session.
+public func __joss_socket_try_send(int $fd, int $data, int $size) : int {
+    return __joss_socket_send_once($fd, $data, $size)
+}

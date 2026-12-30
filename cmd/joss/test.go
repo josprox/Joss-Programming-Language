@@ -24,6 +24,7 @@ func handleTestCommand(args []string) {
 
 	runner := tester.NewRunner()
 	runner.Filter = *filter
+	runner.CacheBuilds = !buildCacheDisabled()
 
 	fmt.Println(i18n.Tr("testRunning", map[string]interface{}{"path": targetPath}))
 

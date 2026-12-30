@@ -88,7 +88,9 @@ $response = Http::request("POST", "https://api.ejemplo.com/v1/resource", {
 } : {}
 ```
 
-The HTTP client reads up to 32 KiB at a time. If the response exceeds 8 MiB including headers, it closes the connection and throws an error. It calculates `Content-Length` and chunk sizes in bytes. For `Transfer-Encoding: chunked`, it accepts extensions, checks CRLF separators and rejects incomplete messages.
+The HTTP client reads up to 32 KiB at a time. The 8 MiB limit includes headers. It calculates `Content-Length` and chunk sizes in bytes. For `Transfer-Encoding: chunked`, it accepts extensions, checks CRLF separators and rejects incomplete messages.
+
+In native execution, `Http::get` throws an exception if reading the response fails, for example when the body is truncated or the limit is exceeded. A complete response retains its body even with status 404. To inspect the error without catching a read exception, use `Http::request`. In that case the map contains a `status` of 0, an empty `body` and a description in `error`.
 
 ##Request
 

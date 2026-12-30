@@ -16,7 +16,8 @@ private func __joss_linux_recv_once(int $fd, int $buffer, int $size): int {
 }
 
 private func __joss_linux_send_once(int $fd, int $buffer, int $size): int {
-    return __joss_syscall(44, $fd, $buffer, $size, 64, 0, 0)
+    // MSG_DONTWAIT | MSG_NOSIGNAL. Report a broken pipe as an ordinary failure.
+    return __joss_syscall(44, $fd, $buffer, $size, 16448, 0, 0)
 }
 
 private func __joss_linux_accept_once(int $fd): int {

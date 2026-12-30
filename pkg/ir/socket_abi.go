@@ -87,14 +87,23 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 			active = append(active, entry)
 		}
 	}
-	if len(active) == 0 && len(lib.Functions) == 0 {
+	if len(active) == 0 && len(lib.Functions) == 0 && !(osName == "darwin" && needs("__joss_socket_send_once")) {
 		return nil
 	}
 	if prepare == nil || (osName == "android" && arch != "arm64") {
 		return fmt.Errorf("no socket ABI for %s/%s", osName, arch)
 	}
-	if !cancellable && osName == "darwin" && needs("joss_dial_connect") {
-		if err := EmitDarwinDial(prog, arch, mark, add); err != nil {
+	// A synchronous HTTPS client may retain a nonblocking final write without
+	// retaining the worker scheduler. Darwin shares the dial mode helpers.
+	if !cancellable && osName == "darwin" && (needs("joss_dial_connect") || needs("__joss_socket_send_once")) {
+		mode := socketDialOnly
+		if needs("__joss_socket_send_once") {
+			mode = socketDialAndSend
+			if !needs("joss_dial_connect") {
+				mode = socketSendOnly
+			}
+		}
+		if err := emitSocketPolicy(prog, osName, arch, mark, add, mode); err != nil {
 			return err
 		}
 	}
@@ -115,7 +124,7 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 		if len(selected) == 0 {
 			continue
 		}
-		if graph.LiveFiles[socketWindowsEvents] {
+		if cancellable && graph.LiveFiles[socketWindowsEvents] {
 			for _, entry := range entries {
 				if entry.source == socketWindowsEvents && strings.HasPrefix(entry.aliases[0], "__joss_win_") && !graph.LiveFunctions[entry.name] {
 					graph.LiveFunctions[entry.name] = true
@@ -146,7 +155,7 @@ func EmitSocketRuntime(prog *Program, osName, arch string, cancellable bool, ref
 				graph.LiveFiles["<std/sys/file_syscalls.darwin-"+arch+".joss>"] = true
 				graph.LiveFunctions["__joss_file_syscall_fcntl"] = true
 			}
-			if graph.LiveFunctions["__joss_darwin_connect_once"] || graph.LiveFunctions["__joss_darwin_socket_poll"] || graph.LiveFunctions["__joss_darwin_socket_error"] {
+			if graph.LiveFunctions["__joss_darwin_send_buffer"] || graph.LiveFunctions["__joss_darwin_connect_once"] || graph.LiveFunctions["__joss_darwin_socket_poll"] || graph.LiveFunctions["__joss_darwin_socket_error"] {
 				graph.LiveFunctions["__joss_darwin_socket_result"] = true
 				graph.LiveFiles["<std/mem/byte_view.joss>"] = true
 				graph.LiveFunctions["__joss_mem_read_u32_le"] = true
@@ -322,8 +331,11 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 		}
 		if osName == "windows" {
 			bind("__joss_socket_accept_descriptor", 1, "joss_socket_accept_fd")
+			source = socketWindowsEvents
+			bind("__joss_worker_tcp_send_once", 3, "__joss_win_socket_send")
 		} else {
 			source = "<std/sys/socket_io.darwin.joss>"
+			bind("__joss_darwin_send_buffer", 3, "__joss_darwin_send_raw")
 			bind("__joss_darwin_socket_open", 3, "__joss_sock_socket")
 			bind("__joss_darwin_socket_fcntl", 3, "__joss_socket_fcntl")
 			bind("__joss_darwin_connect_once", 3, "__joss_socket_connect_once")
@@ -331,15 +343,15 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 			bind("__joss_darwin_socket_error", 3, "__joss_socket_error")
 			if cancellable {
 				bind("__joss_platform_nonblock_mask", 0, "__joss_socket_nonblock_mask")
-				bind("__joss_darwin_receive_once", 3, "__joss_socket_recv_once")
 				bind("__joss_darwin_send_once", 3, "__joss_socket_send_once")
-				bind("__joss_darwin_send_buffer", 3, "__joss_darwin_send_raw")
+				bind("__joss_darwin_receive_once", 3, "__joss_socket_recv_once")
 				bind("__joss_darwin_accept_once", 1, "__joss_socket_accept_once")
 			}
 		}
 	} else {
 		bind("__joss_socket_listener_linux", 0, "joss_listener_open")
 		source = "<std/sys/socket_io.linux-" + arch + ".joss>"
+		bind("__joss_linux_send_once", 3, "__joss_socket_send_once")
 		bind("__joss_linux_socket_open", 3, "__joss_sock_socket")
 		if cancellable {
 			bind("__joss_linux_connect_once", 3, "__joss_socket_connect_once")
@@ -348,7 +360,6 @@ func socketABIEntries(osName, arch string, cancellable bool) []socketABIEntry {
 			bind("__joss_platform_nonblock_mask", 0, "__joss_socket_nonblock_mask")
 			bind("__joss_linux_socket_poll", 1, "__joss_socket_poll_once")
 			bind("__joss_linux_recv_once", 3, "__joss_socket_recv_once")
-			bind("__joss_linux_send_once", 3, "__joss_socket_send_once")
 			bind("__joss_linux_accept_once", 1, "__joss_socket_accept_once")
 		} else {
 			bind("__joss_linux_connect_once", 3, "__joss_sock_connect", "joss_linux_socket_connect")

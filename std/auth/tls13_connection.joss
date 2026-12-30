@@ -56,12 +56,6 @@ public class JossTLS13Connection {
         return $message
     }
 
-    private static func appendTranscript(array<int> $transcript, JossBytes $message): void {
-        foreach ($message->data as $byte) {
-            $transcript[] = $byte
-        }
-    }
-
     private static func helloRetryPrefix(JossBytes $clientHello, JossBytes $retry, int $suite): array<int> {
         array<int> $first = $clientHello->data
         array<int> $hash = ($suite == 4866) ? __joss_sha384_bytes($first) : __joss_sha256_bytes($first)
@@ -175,9 +169,10 @@ public class JossTLS13Connection {
         $this->cipher = $server->cipher
         array<int> $shared = ($server->group == 29) ? JossX25519::sharedSecret($scalar, $server->key) : JossP256::sharedSecret($p256, $server->key)
 
-        array<int> $transcript = $transcriptPrefix
-        self::appendTranscript($transcript, $clientHello)
-        self::appendTranscript($transcript, $serverHello)
+        var $transcript = __joss_tls13_transcript($this->cipher)
+        $transcript->add($transcriptPrefix)
+        $transcript->add($clientHello->data)
+        $transcript->add($serverHello->data)
         ($server->resumed) ? {
             guard ($ticket != null) : {
                 throw "Missing TLS PSK"
@@ -191,53 +186,51 @@ public class JossTLS13Connection {
             $this->peer = $ticket->identity()
         }
         JossTLS13KeySchedule $schedule = $server->resumed? $ticket->schedule($shared, $this->cipher): new JossTLS13KeySchedule($shared, $this->cipher)
-        JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic($schedule->transcriptHash($transcript))
+        JossTLS13TrafficSecrets $secrets = $schedule->handshakeTraffic($transcript->digest())
         JossTLS13RecordCipher $serverCipher = new JossTLS13RecordCipher($secrets->server, $this->cipher)
         JossTLS13RecordCipher $clientCipher = new JossTLS13RecordCipher($secrets->client, $this->cipher)
         JossTLS13Messages $messages = new JossTLS13Messages()
 
         JossBytes $extensions = $this->receiveHandshake($messages, $serverCipher, 8)
         JossTLS13Handshake::encryptedExtensions($extensions)
-        self::appendTranscript($transcript, $extensions)
+        $transcript->add($extensions->data)
         bool $clientCertificateRequested = false
         (!$server->resumed) ? {
             JossBytes $certificate = $this->nextHandshake($messages, $serverCipher)
             $clientCertificateRequested = $certificate->readU8(0) == 13
             ($clientCertificateRequested) ? {
                 JossTLS13Handshake::certificateRequest($certificate)
-                self::appendTranscript($transcript, $certificate)
+                $transcript->add($certificate->data)
                 $certificate = $this->receiveHandshake($messages, $serverCipher, 11)
             }
             guard ($certificate->readU8(0) == 11) : {
                 throw "Expected the TLS server certificate"
             }
             JossX509RSA $leaf = $this->verifyPeer($certificate, $anchor)
-            self::appendTranscript($transcript, $certificate)
+            $transcript->add($certificate->data)
             JossBytes $verify = $this->receiveHandshake($messages, $serverCipher, 15)
             JossTLS13CertVerify $certVerify = JossTLS13Handshake::parseCertificateVerify($verify)
-            guard ($leaf->verifyTLSCertificateVerify($schedule->transcriptHash($transcript), $certVerify->signature, $certVerify->scheme)) : {
+            guard ($leaf->verifyTLSCertificateVerify($transcript->digest(), $certVerify->signature, $certVerify->scheme)) : {
                 throw "Invalid TLS CertificateVerify signature"
             }
-            self::appendTranscript($transcript, $verify)
+            $transcript->add($verify->data)
         }
         JossBytes $finished = $this->receiveHandshake($messages, $serverCipher, 20)
         int $width = count($secrets->server)
         guard ($finished->len() == 4 + $width && $messages->empty()) : {
             throw "Invalid server TLS Finished message"
         }
-        JossTLS13KeySchedule::verifyFinished($secrets->server, $schedule->transcriptHash($transcript), $finished->slice(4, $width)->data)
-        self::appendTranscript($transcript, $finished)
-        array<int> $hash = $schedule->transcriptHash($transcript)
+        JossTLS13KeySchedule::verifyFinished($secrets->server, $transcript->digest(), $finished->slice(4, $width)->data)
+        $transcript->add($finished->data)
+        array<int> $hash = $transcript->digest()
         JossTLS13TrafficSecrets $application = $schedule->applicationTraffic($hash)
         ($clientCertificateRequested) ? {
             // The database credential is application authentication. Decline
             // optional TLS client authentication with an empty Certificate.
             array<int> $emptyCertificate = [11, 0, 0, 4, 0, 0, 0, 0]
             $this->io->writeEncrypted($clientCipher, 22, $emptyCertificate)
-            foreach ($emptyCertificate as $byte) {
-                $transcript[] = $byte
-            }
-            $hash = $schedule->transcriptHash($transcript)
+            $transcript->add($emptyCertificate)
+            $hash = $transcript->digest()
         }
         array<int> $clientFinished = JossTLS13Handshake::finished($secrets->client, $hash)
         $this->io->writeEncrypted($clientCipher, 22, $clientFinished)
@@ -246,10 +239,8 @@ public class JossTLS13Connection {
                 guard (JossX509Store::usable($this->peer, $store->tlsOrigin($host, $this->port), time())) : {
                     throw "TLS certificate identity expired during handshake"
                 }
-                foreach ($clientFinished as $byte) {
-                    $transcript[] = $byte
-                }
-                $this->resumption = $schedule->resumptionMaster($transcript)
+                $transcript->add($clientFinished)
+                $this->resumption = $schedule->resumptionFromHash($transcript->digest())
             }
         }
 
@@ -389,11 +380,15 @@ public class JossTLS13Connection {
         }
     }
 
-    public func close(): void {
+    public func close(bool $expired = false): void {
         (!$this->closed) ? {
             ($this->ready) ? {
                 try {
-                    $this->io->writeEncrypted($this->tx, 21, [1, 0])
+                    ($expired) ? {
+                        __joss_tcp_final_notice($this->socket, $this->tx->seal(21, [1, 0]))
+                    } : {
+                        $this->io->writeEncrypted($this->tx, 21, [1, 0])
+                    }
                 }  catch ($e) {
                 }
             }

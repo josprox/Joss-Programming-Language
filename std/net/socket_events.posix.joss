@@ -145,3 +145,7 @@ private func __joss_socket_unwatch(int $work, int $result, int $operation, int $
     }
     return $result
 }
+
+public func __joss_send_final_record(int $fd, int $data, int $size, int $scratch) : int {
+    return __joss_socket_try_send($fd, $data, $size)
+}

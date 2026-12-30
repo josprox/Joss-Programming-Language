@@ -1,3 +1,25 @@
+// The listener may shut down without ever reaching the HTTPS client.
+public class JossHTTPClientLifetime {
+    private static mixed $onStop = null
+    private static mixed $onIdle = null
+
+    public static func register(mixed $stop, mixed $idle): void {
+        joss_sched_event_lock()
+        JossHTTPClientLifetime::$onStop = $stop
+        JossHTTPClientLifetime::$onIdle = $idle
+        joss_sched_event_unlock()
+    }
+
+    public static func notify(bool $stop): void {
+        joss_sched_event_lock()
+        mixed $callback = $stop ? JossHTTPClientLifetime::$onStop : JossHTTPClientLifetime::$onIdle
+        joss_sched_event_unlock()
+        ($callback != null) ? {
+            $callback()
+        }
+    }
+}
+
 // Pure-Joss HTTP server runtime helpers (`std/http/runtime_helpers.joss`).
 // Replaces C11 `__joss_http_*`, `__joss_rate_limit_check`, `__joss_session_*`,
 // `__joss_jwt_parse_verified`, `__joss_socket_peer_ip`.
@@ -21,7 +43,7 @@ public static string $lastError = ""
 public static string $activeCsrf = ""
 public static int $lock = 0
 
-private static func sessionLock(): int {
+private static func sessionLock() : int {
     (JossSessionRuntimeState::$lock == 0) ? {
         JossSessionRuntimeState::$lock = fn_Mutex_new()
     }
@@ -332,7 +354,142 @@ public class JossHttpInbox {
     }
 }
 
-public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $spawnWorkers = true, bool $buffered = false): void {
+// The listener is the only producer. It starts workers outside request
+// arenas and never holds the demand lock across async, send or callbacks.
+private class JossHttpWorkers {
+    private int $lock
+    private int $outstanding = 0
+    private int $started = 0
+    private int $idleSince = - 1
+    private bool $retiring = false
+    private int $limit
+    private mixed $pending
+
+    public static func target(int $cpus, int $configured): int {
+        ($cpus <= 0) ? {
+            return 0
+        }
+        ($configured > 0) ? {
+            return $configured
+        }
+        guard ($cpus <= 4611686018427387903) : {
+            throw "HTTP worker count overflow"
+        }
+        return $cpus * 2
+    }
+
+    // The first worker must drain the queue even under memory pressure.
+    public static func canGrow(int $started, bool $pressure) : bool {
+        return $started == 0 || !$pressure
+    }
+
+    public static func queueSize(int $cpus, int $limit): int {
+        int $automatic = self::target($cpus, 0)
+        int $width = ($limit < $automatic) ? $limit : $automatic
+        guard ($width <= 576460752303423487) : {
+            throw "HTTP queue capacity overflow"
+        }
+        return $width * 16
+    }
+
+    public func Init(int $cpus, int $limit): void {
+        $this->lock = fn_Mutex_new()
+        $this->limit = $limit
+        $this->pending = make_chan(self::queueSize($cpus, $limit))
+    }
+
+    private func register(): int {
+        fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
+        $this->outstanding++
+        return $this->outstanding
+    }
+
+    private func complete(): void {
+        fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
+        $this->outstanding--
+    }
+
+    private func idle(): bool {
+        fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
+        return $this->outstanding == 0 && !$this->retiring
+    }
+
+    private func setRetiring(bool $value): void {
+        fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
+        $this->retiring = $value
+    }
+
+    // Only the listener dispatches peers or schedules a retirement. A null
+    // entry consumes one worker, never a peer. Wait for its acknowledgement
+    // before scheduling another, without parking the listener.
+    public func trim(int $now, bool $pressure): void {
+        guard ($this->started > 1 && $this->idle()) : {
+            return
+        }
+        ($this->idleSince < 0 || $now < $this->idleSince) ? {
+            $this->idleSince = $now
+        }
+        guard ($pressure || ($now >= 0 && $now - $this->idleSince >= 30000000000)) : {
+            return
+        }
+        mixed $pending = $this->pending
+        $this->setRetiring(true)
+        select {
+            case send($pending, null): $this->started--
+            default: $this->setRetiring(false)
+        }
+    }
+
+    private func serve(JossHttpPeer $peer, mixed $handler, bool $buffered): void {
+        defer $this->complete()
+        defer joss_http_clear_context()
+        $peer->serve($handler, $buffered)
+    }
+
+    private func start(mixed $handler, bool $buffered): void {
+        mixed $pending = $this->pending
+        JossHttpWorkers $pool = $this
+        async {
+            while (true) {
+                mixed $next = recv($pending)
+                ($next == null) ? {
+                    $pool->setRetiring(false)
+                    return
+                }
+                JossHttpPeer $client = $next
+                $pool->serve($client, $handler, $buffered)
+            }
+        }
+    }
+
+    public func dispatch(JossHttpPeer $peer, mixed $handler, bool $buffered) : void {
+        $this->idleSince = - 1
+        int $demand = $this->register()
+        ($demand > $this->started && $this->started < $this->limit) ? {
+            bool $grow = self::canGrow($this->started, __joss_memory_under_pressure())
+            ($grow) ? {
+                try {
+                    $this->start($handler, $buffered)
+                    $this->started++
+                }  catch ($error) {
+                    ($this->started == 0 || strpos(strval($error), "NativeTaskStartError") === false) ? {
+                        $this->complete()
+                        $peer->dispose()
+                        throw $error
+                    }
+                    // Existing workers can drain the bounded queue.
+                }
+            }
+        }
+        send($this->pending, $peer)
+    }
+}
+
+public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $spawnWorkers = true, bool $buffered = false) : void {
     int $stride = __joss_ready_stride()
     int $capacity = 32
     int $bytes = ($capacity + 1) * $stride
@@ -350,18 +507,10 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
     }
     var $cpuWatch = new CPUWatch()
     $cpuWatch->begin()
-    int $workers = $spawnWorkers ? joss_native_worker_capacity() : 0
-    ($workers > 0) ? {
-        int $envWorkers = intval(env("JOSS_HTTP_WORKERS", "0"))
-        ($envWorkers > 0) ? {
-            $workers = ($envWorkers > 256) ? 256 : $envWorkers
-        } : {
-            // Allow I/O-waiting handlers to overlap without starving CPU-bound work.
-            $workers = ($workers == 1) ? 2 : ($workers * 2)
-        }
-    }
-    mixed $pending = null
-    ($workers > 0) ? {
+    int $cpus = $spawnWorkers ? joss_native_worker_capacity() : 0
+    JossHttpWorkers? $pool = null
+    ($cpus > 0) ? {
+        int $workers = JossHttpWorkers::target($cpus, intval(env("JOSS_HTTP_WORKERS", "0")))
         (JossRateLimiterState::$lock == 0) ? {
             JossRateLimiterState::$lock = fn_Mutex_new()
         }
@@ -374,22 +523,7 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
         JossNativeChannel $fileGate = new JossNativeChannel(1)
         $fileGate->sendPermit()
         JossSessionRuntimeState::$fileGate = $fileGate
-        $pending = make_chan($workers * 16)
-        int $i = 0
-        while ($i < $workers) {
-            async {
-                while (true) {
-                    mixed $next = recv($pending)
-                    ($next == null) ? {
-                        return
-                    }
-                    JossHttpPeer $acceptedClient = $next
-                    $acceptedClient->serve($handler, $buffered)
-                    joss_http_clear_context()
-                }
-            }
-            $i = $i + 1
-        }
+        $pool = new JossHttpWorkers($cpus, $workers)
     }
     JossHttpInbox::begin()
     __joss_ready_set($base, $stride, 0, $server)
@@ -460,8 +594,8 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
                         $nextPeer->dispose()
                     } : {
                         $events--
-                        ($workers > 0) ? {
-                            send($pending, $nextPeer)
+                        ($pool != null) ? {
+                            $pool->dispatch($nextPeer, $handler, $buffered)
                         } : {
                             $nextPeer->serve($handler, $buffered)
                         }
@@ -469,6 +603,12 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
                 }
             }
             $index--
+        }
+        ($expire) ? {
+            JossHTTPClientLifetime::notify(false)
+            ($pool != null) ? {
+                $pool->trim(__joss_clock_monotonic_ns(), __joss_memory_under_pressure())
+            }
         }
         // Drain a burst without scanning every idle socket per accept.
         // Bound the batch so established peers get their next turn.

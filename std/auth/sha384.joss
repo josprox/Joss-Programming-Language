@@ -1,4 +1,4 @@
-// FIPS 180-4 sections 4.2.3, 5.3 and 6.4–6.5. Words are (high, low)
+// FIPS 180-4 sections 4.2.3, 5.3 and 6.4Ã¢â‚¬â€œ6.5. Words are (high, low)
 // unsigned 32-bit halves. Even the sum of five halves fits a signed Joss int.
 public class __JossSha512Consts {
     public static array<int> $k = [
@@ -49,46 +49,59 @@ private func __joss_sha512_compress(array<int> $state, array<int> $w): void {
         $i = $i + 2
     }
 
-    // Keep a circular window of eight words. Each round overwrites D and H.
-    array<int> $work = []
-    $i = 0
-    while ($i < 16) {
-        $work[] = $state[$i]
-        $i++
-    }
+    // Split each word into unsigned halves. Even seven terms and a carry
+    // fit in 35 bits, so compression does not rely on signed overflow.
+    int $ah = $state[0]
+    int $al = $state[1]
+    int $bh = $state[2]
+    int $bl = $state[3]
+    int $ch = $state[4]
+    int $cl = $state[5]
+    int $dh = $state[6]
+    int $dl = $state[7]
+    int $eh = $state[8]
+    int $el = $state[9]
+    int $fh = $state[10]
+    int $fl = $state[11]
+    int $gh = $state[12]
+    int $gl = $state[13]
+    int $hh = $state[14]
+    int $hl = $state[15]
     $i = 0
     while ($i < 160) {
-        int $a = __joss_bit_and(160 - $i, 15)
-        int $b = __joss_bit_and($a + 2, 15)
-        int $c = __joss_bit_and($a + 4, 15)
-        int $d = __joss_bit_and($a + 6, 15)
-        int $e = __joss_bit_and($a + 8, 15)
-        int $f = __joss_bit_and($a + 10, 15)
-        int $g = __joss_bit_and($a + 12, 15)
-        int $h = __joss_bit_and($a + 14, 15)
-        int $carryD = 0
-        int $carryH = 0
-        int $j = 1
-        while ($j >= 0) {
-            int $ax = $work[$a + $j]
-            int $ay = $work[$a + 1 - $j]
-            int $ex = $work[$e + $j]
-            int $ey = $work[$e + 1 - $j]
-            int $sigma1 = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($ex, $ey, 14), __joss_sha512_rot($ex, $ey, 18)), __joss_sha512_rot($ey, $ex, 9))
-            int $ch = __joss_bit_xor($work[$g + $j], __joss_bit_and($ex, __joss_bit_xor($work[$f + $j], $work[$g + $j])))
-            int $t1 = $work[$h + $j] + $sigma1 + $ch + $k[$i + $j] + $w[$i + $j]
-            int $sigma0 = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($ax, $ay, 28), __joss_sha512_rot($ay, $ax, 2)), __joss_sha512_rot($ay, $ax, 7))
-            int $maj = __joss_bit_xor(__joss_bit_and($ax, $work[$b + $j]), __joss_bit_and($work[$c + $j], __joss_bit_xor($ax, $work[$b + $j])))
-            int $nextD = $work[$d + $j] + $t1 + $carryD
-            int $nextH = $t1 + $sigma0 + $maj + $carryH
-            $work[$d + $j] = __joss_bit_and($nextD, 4294967295)
-            $work[$h + $j] = __joss_bit_and($nextH, 4294967295)
-            $carryD = $nextD >> 32
-            $carryH = $nextH >> 32
-            $j = $j - 1
-        }
-        $i = $i + 2
+        int $sigma1l = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($el, $eh, 14), __joss_sha512_rot($el, $eh, 18)), __joss_sha512_rot($eh, $el, 9))
+        int $chooseLow = __joss_bit_xor($gl, __joss_bit_and($el, __joss_bit_xor($fl, $gl)))
+        int $t1l = $hl + $sigma1l + $chooseLow + $k[$i + 1] + $w[$i + 1]
+        int $sigma0l = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($al, $ah, 28), __joss_sha512_rot($ah, $al, 2)), __joss_sha512_rot($ah, $al, 7))
+        int $majl = __joss_bit_xor(__joss_bit_and($al, $bl), __joss_bit_and($cl, __joss_bit_xor($al, $bl)))
+        int $nextEl = $dl + $t1l
+        int $nextAl = $t1l + $sigma0l + $majl
+        int $sigma1h = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($eh, $el, 14), __joss_sha512_rot($eh, $el, 18)), __joss_sha512_rot($el, $eh, 9))
+        int $chooseHigh = __joss_bit_xor($gh, __joss_bit_and($eh, __joss_bit_xor($fh, $gh)))
+        int $t1h = $hh + $sigma1h + $chooseHigh + $k[$i] + $w[$i]
+        int $sigma0h = __joss_bit_xor(__joss_bit_xor(__joss_sha512_rot($ah, $al, 28), __joss_sha512_rot($al, $ah, 2)), __joss_sha512_rot($al, $ah, 7))
+        int $majh = __joss_bit_xor(__joss_bit_and($ah, $bh), __joss_bit_and($ch, __joss_bit_xor($ah, $bh)))
+        int $nextEh = $dh + $t1h + ($nextEl >> 32)
+        int $nextAh = $t1h + $sigma0h + $majh + ($nextAl >> 32)
+        $hh = $gh
+        $hl = $gl
+        $gh = $fh
+        $gl = $fl
+        $fh = $eh
+        $fl = $el
+        $eh = __joss_bit_and($nextEh, 4294967295)
+        $el = __joss_bit_and($nextEl, 4294967295)
+        $dh = $ch
+        $dl = $cl
+        $ch = $bh
+        $cl = $bl
+        $bh = $ah
+        $bl = $al
+        $ah = __joss_bit_and($nextAh, 4294967295)
+        $al = __joss_bit_and($nextAl, 4294967295)
+        $i += 2
     }
+    array<int> $work = [$ah, $al, $bh, $bl, $ch, $cl, $dh, $dl, $eh, $el, $fh, $fl, $gh, $gl, $hh, $hl]
     $i = 0
     while ($i < 16) {
         int $sum = $state[$i + 1] + $work[$i + 1]
@@ -98,7 +111,7 @@ private func __joss_sha512_compress(array<int> $state, array<int> $w): void {
     }
 }
 
-private func __joss_sha512_digest(array<int> $msg, array<int> $state, int $words): array<int> {
+private func __joss_sha512_digest(array<int> $msg, array<int> $state, int $words, int $pos = 0, bool $stream = false): array<int> {
     int $size = count($msg)
     int $total = $size + 17
     while ($total % 128 != 0) {
@@ -108,8 +121,17 @@ private func __joss_sha512_digest(array<int> $msg, array<int> $state, int $words
     while (count($w) < 160) {
         $w[] = 0
     }
-    int $pos = 0
     while ($pos < $total) {
+        // Only complete message blocks advance the persistent state.
+        // Finalize the tail and either one or two padding blocks on a copy.
+        ($stream && $pos + 128 > $size) ? {
+            array<int> $copy = []
+            foreach ($state as $part) {
+                $copy[] = $part
+            }
+            $state = $copy
+            $stream = false
+        }
         int $i = 0
         while ($i < 32) {
             int $word = 0
@@ -147,12 +169,15 @@ private func __joss_sha512_digest(array<int> $msg, array<int> $state, int $words
     return $out
 }
 
-public func __joss_sha384_bytes(array<int> $msg) : array<int> {
-    array<int> $state = [
+private func __joss_sha384_initial() : array<int> {
+    return[
     3418070365, 3238371032, 1654270250, 914150663, 2438529370, 812702999, 355462360, 4144912697,
     1731405415, 4290775857, 2394180231, 1750603025, 3675008525, 1694076839, 1203062813, 3204075428
     ]
-    return __joss_sha512_digest($msg, $state, 12)
+}
+
+public func __joss_sha384_bytes(array<int> $msg) : array<int> {
+    return __joss_sha512_digest($msg, __joss_sha384_initial(), 12)
 }
 
 public func __joss_sha512_bytes(array<int> $msg): array<int> {
@@ -185,4 +210,40 @@ public func __joss_hmac_sha384_bytes(array<int> $key, array<int> $msg): array<in
         $outer[] = $value
     }
     return __joss_sha384_bytes($outer)
+}
+
+// Local to one handshake. Copy incoming bytes so a later change to a
+// fragment cannot invalidate the prefix already compressed at $pos.
+private class __JossTLS13Transcript {
+    private array<int> $data
+    private array<int> $state
+    private int $pos
+    private int $width
+
+    public func Init(int $suite) : void {
+        $this->data = []
+        $this->state = __joss_sha384_initial()
+        $this->pos = 0
+        $this->width = JossTLS13KeySchedule::hashLength($suite)
+    }
+
+    public func add(array<int> $fragment): void {
+        foreach ($fragment as $byte) {
+            $this->data[] = $byte
+        }
+    }
+
+    public func digest(): array<int> {
+        ($this->width == 32) ? {
+            return __joss_sha256_bytes($this->data)
+        }
+        array<int> $result = __joss_sha512_digest($this->data, $this->state, 12, $this->pos, true)
+        int $size = count($this->data)
+        $this->pos = $size - ($size % 128)
+        return $result
+    }
+}
+
+public func __joss_tls13_transcript(int $suite) : __JossTLS13Transcript {
+    return new __JossTLS13Transcript($suite)
 }

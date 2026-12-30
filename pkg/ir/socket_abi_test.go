@@ -144,3 +144,82 @@ func TestDarwinSharedFileSyscallFcntl(t *testing.T) {
 		})
 	}
 }
+
+// Synchronous HTTPS retains the final TLS alert even without an async listener.
+// An ordinary synchronous client must not acquire the worker wait machinery.
+func TestSocketFinalWriteReachability(t *testing.T) {
+	for _, target := range []string{"windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "android/arm64"} {
+		t.Run(target, func(t *testing.T) {
+			osName, arch, _ := strings.Cut(target, "/")
+			alias, owner := "__joss_socket_send_once", "__joss_linux_send_once"
+			switch osName {
+			case "windows":
+				alias, owner = "__joss_win_socket_send", "__joss_worker_tcp_send_once"
+			case "darwin":
+				owner = "__joss_darwin_send_once"
+			}
+			for _, tc := range []struct {
+				name              string
+				async, dial, send bool
+			}{
+				{"plain", false, true, false}, {"alert", false, false, true}, {"client", false, true, true}, {"worker", true, true, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					refs := func(names ...string) bool {
+						for _, n := range names {
+							if tc.send && n == alias || tc.dial && (n == "joss_dial_connect" || n == "joss_socket_send_platform") {
+								return true
+							}
+						}
+						return false
+					}
+					var labels []string
+					bound := map[string]string{}
+					emitted := map[string]bool{}
+					err := EmitSocketRuntime(NewProgram("final_write"), osName, arch, tc.async, refs, func(n string) { labels = append(labels, n) }, func(fn *Function) error {
+						if emitted[fn.Name] {
+							t.Fatalf("duplicate owner %s", fn.Name)
+						}
+						emitted[fn.Name] = true
+						for _, l := range labels {
+							if bound[l] != "" {
+								t.Fatalf("duplicate alias %s", l)
+							}
+							bound[l] = fn.Name
+						}
+						labels = nil
+						if !tc.async {
+							for _, block := range fn.Blocks {
+								for _, inst := range block.Instructions {
+									if call, ok := inst.(*ExternCallInst); ok {
+										switch call.Symbol {
+										case "WSAEventSelect", "__joss_win_WSAEventSelect", "WaitForMultipleObjects", "CreateThread", "__joss_win_wait_multiple", "__joss_win_socket_submit", "__joss_socket_event_pair":
+											t.Errorf("unexpected worker import %s in %s", call.Symbol, fn.Name)
+										}
+									}
+								}
+							}
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.send && bound[alias] != owner {
+						t.Errorf("%s bound to %q, want %s", alias, bound[alias], owner)
+					}
+					if !tc.send && (bound[alias] != "" || emitted[owner]) {
+						t.Errorf("unused final write %s retained", owner)
+					}
+					if !tc.async {
+						for _, name := range []string{"__joss_worker_tcp_dispatch", "__joss_socket_watch", "__joss_socket_unwatch", "__joss_socket_transfer", "__joss_win_socket_perform"} {
+							if emitted[name] {
+								t.Errorf("unexpected worker owner %s", name)
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+}

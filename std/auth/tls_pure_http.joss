@@ -1,3 +1,23 @@
+// The oldest release is a conservative deadline. Checkout may make it
+// stale, but only a sweep needs to recompute it. Protected by poolMutex.
+private class JossHTTPSIdle {
+    public static int $oldest = - 1
+
+    public static func remember(int $since): void {
+        ($since < 0) ? {
+            JossHTTPSIdle::$oldest = - 2
+        } : {
+            (JossHTTPSIdle::$oldest == - 1 || $since < JossHTTPSIdle::$oldest) ? {
+                JossHTTPSIdle::$oldest = $since
+            }
+        }
+    }
+
+    public static func expired(int $now, int $since) : bool {
+        return $since < 0 || $now < $since || $now - $since >= 30000000000
+    }
+}
+
 // A busy slot is held by exactly one request, including during dial and close.
 // Never keep a request reader, headers, body or callback in persistent storage.
 private class JossHTTPSLease {
@@ -19,6 +39,13 @@ private class JossHTTPSLease {
         __joss_tcp_close($socket)
     }
 
+    public func expire(): void {
+        mixed $sock = $this->socket
+        $this->socket = null
+        $this->identity = null
+        JossPureTLSRegistry::finish(__joss_view_tls_id($sock), $sock, true)
+    }
+
     public func release(bool $clean): void {
         (!$clean || $this->identity == null) ? {
             $this->discard()
@@ -34,6 +61,9 @@ private class JossHTTPSLease {
         defer fn_Mutex_unlock($lock)
         bool $closing = $this->retired
         $this->since = __joss_clock_monotonic_ns()
+        (!$closing) ? {
+            JossHTTPSIdle::remember($this->since)
+        }
         $this->busy = false
         return $closing
     }
@@ -41,7 +71,6 @@ private class JossHTTPSLease {
 
 private class JossHTTPSOrigin {
     public string $key
-    public int $used = 0
     public array<JossHTTPSLease> $slots = []
     private JossTLSResumeCache $cache
 
@@ -50,17 +79,7 @@ private class JossHTTPSOrigin {
         $this->cache = new JossTLSResumeCache()
     }
 
-    public func idle(): bool {
-        foreach ($this->slots as $slot) {
-            ($slot->busy) ? {
-                return false
-            }
-        }
-        return true
-    }
-
-    public func checkout(int $now) : JossHTTPSLease? {
-        $this->used = $now
+    public func checkout() : JossHTTPSLease {
         JossHTTPSLease? $choice = null
         foreach ($this->slots as $slot) {
             (!$slot->busy) ? {
@@ -83,41 +102,66 @@ private class JossHTTPSOrigin {
 
 public class JossHTTPSPool {
     private static array<JossHTTPSOrigin> $origins = []
+    private static bool $registered = false
 
-    // Retire only idle origins. The caller closes their sockets after unlocking.
-    private static func reserve(string $key, int $now, array<JossHTTPSLease> $retired) : JossHTTPSLease? {
+    // Called with the pool locked. A busy owner can mutate its socket
+    // outside the mutex, so never inspect that socket until release.
+    private static func sweep(int $now, bool $pressure, array<JossHTTPSLease> $retired) : void {
+        JossHTTPSIdle::$oldest = - 1
+        array<JossHTTPSOrigin> $kept = []
+        foreach (JossHTTPSPool::$origins as $origin) {
+            array<JossHTTPSLease> $live = []
+            foreach ($origin->slots as $slot) {
+                ($slot->busy) ? {
+                    $live[] = $slot
+                } : {
+                    ($pressure || JossHTTPSIdle::expired($now, $slot->since)) ? {
+                        ($slot->socket != null) ? {
+                            $retired[] = $slot
+                        }
+                    } : {
+                        // Even a closed connection can have a fresh session ticket.
+                        JossHTTPSIdle::remember($slot->since)
+                        $live[] = $slot
+                    }
+                }
+            }
+            (count($live) > 0) ? {
+                $origin->slots = $live
+                $kept[] = $origin
+            }
+        }
+        JossHTTPSPool::$origins = $kept
+    }
+
+    private static func reserve(string $key, array<JossHTTPSLease> $retired) : JossHTTPSLease {
         int $lock = JossX509Store::poolMutex()
         fn_Mutex_lock($lock)
         defer fn_Mutex_unlock($lock)
-        (JossHTTPClientLifetime::$onStop == null) ? {
-            JossHTTPClientLifetime::$onStop = func() : void {
+        (!JossHTTPSPool::$registered) ? {
+            JossHTTPClientLifetime::register(func() : void {
                 JossHTTPSPool::shutdown()
+            }, func() : void {
+                JossHTTPSPool::expireIdle()
+            })
+            JossHTTPSPool::$registered = true
+        }
+        int $oldest = JossHTTPSIdle::$oldest
+        ($oldest != - 1) ? {
+            int $now = __joss_clock_monotonic_ns()
+            bool $pressure = __joss_memory_under_pressure()
+            ($pressure || JossHTTPSIdle::expired($now, $oldest)) ? {
+                self::sweep($now, $pressure, $retired)
             }
         }
-        int $oldest = - 1
-        int $last = 0
-        int $i = 0
         foreach (JossHTTPSPool::$origins as $origin) {
             ($origin->key == $key) ? {
-                return $origin->checkout($now)
+                return $origin->checkout()
             }
-            (($oldest < 0 || $origin->used < $last) && $origin->idle()) ? {
-                $last = $origin->used
-                $oldest = $i
-            }
-            $i++
         }
         JossHTTPSOrigin $next = new JossHTTPSOrigin($key)
-        ($oldest >= 0 && $i >= 16) ? {
-            JossHTTPSOrigin $previous = JossHTTPSPool::$origins[$oldest]
-            foreach ($previous->slots as $item) {
-                $retired[] = $item
-            }
-            JossHTTPSPool::$origins[$oldest] = $next
-        } : {
-            JossHTTPSPool::$origins[] = $next
-        }
-        return $next->checkout($now)
+        JossHTTPSPool::$origins[] = $next
+        return $next->checkout()
     }
 
     private static func acquire(string $host, int $port) : JossHTTPSLease {
@@ -141,17 +185,13 @@ public class JossHTTPSPool {
         JossX509Store $store = JossX509Store::defaultStore()
         string $name = __joss_view_snapshot(__joss_view_base($host), __joss_view_size($host))
         string $key = $store->tlsOrigin($name, $port)
-        int $now = __joss_clock_monotonic_ns()
         array<JossHTTPSLease> $retired = []
-        JossHTTPSLease? $lease = self::reserve($key, $now, $retired)
-        guard ($lease != null) : {
-            throw "HTTPS pool is busy"
-        }
+        JossHTTPSLease $lease = self::reserve($key, $retired)
         try {
             foreach ($retired as $item) {
                 $item->discard()
             }
-            ($lease->socket != null && ($now < 0 || $now < $lease->since || $now - $lease->since >= 30000000000 || !JossX509Store::usable($lease->identity, $key, time()))) ? {
+            ($lease->socket != null && !JossX509Store::usable($lease->identity, $key, time())) ? {
                 $lease->discard()
             }
             ($lease->socket == null) ? {
@@ -170,6 +210,38 @@ public class JossHTTPSPool {
         }  catch ($failed) {
             $lease->release(false)
             throw $failed
+        }
+    }
+
+    private static func expiredLeases() : array<JossHTTPSLease> ? {
+        int $lock = JossX509Store::poolMutex()
+        fn_Mutex_lock($lock)
+        defer fn_Mutex_unlock($lock)
+        int $oldest = JossHTTPSIdle::$oldest
+        guard ($oldest != - 1) : {
+            return null
+        }
+        int $now = __joss_clock_monotonic_ns()
+        guard (JossHTTPSIdle::expired($now, $oldest)) : {
+            return null
+        }
+        array<JossHTTPSLease> $retired = []
+        self::sweep($now, false, $retired)
+        return $retired
+    }
+
+    public static func expireIdle() : void {
+        bool $previous = joss_req_arena_pause()
+        defer joss_req_arena_resume($previous)
+        array<JossHTTPSLease> ? $close = self::expiredLeases()
+        ($close != null) ? {
+            foreach ($close as $item) {
+                try {
+                    $item->expire()
+                }  catch ($error) {
+                    print("[HTTPS] Failed to close an expired connection")
+                }
+            }
         }
     }
 
@@ -195,11 +267,12 @@ public class JossHTTPSPool {
                 }
             }
         }
+        JossHTTPSIdle::$oldest = - 1
         JossHTTPSPool::$origins = []
         return $close
     }
 
-    public static func request(string $method, string $url, map $hdrs, string $body) : map {
+    public static func request(string $method, string $url, map $hdrs, string $body, bool $throwReadError = false) : map {
         string $verb = (strlen(trim($method)) > 0) ? strtoupper(trim($method)) : "GET"
         string $target = trim($url)
         guard (strlen($target) > 0) : {
@@ -290,6 +363,7 @@ guard ($sock != null) : {
 }
 bool $clean = false
 bool $released = false
+bool $reading = false
 defer {
     (!$released) ? {
         ($lease != null) ? {
@@ -332,12 +406,15 @@ try {
 Socket $socket = $sock
 var $reader = new JossTCPBufferedReader($socket, 32768)
 JossHTTPReply $reply = new JossHTTPReply($reader)
+// Http::get propagates response errors. Connection and write failures
+// retain the same result as Http::request.
+$reading = true
 map $response = $reply->receive($verb)
 $clean = $keep && $reply->reusable
 return $response
 }  catch ($failure) {
     string $message = strval($failure)
-    (strpos(strtolower($message), "executioncancelled") !== false || strpos(strtolower($message), "task cancelled") !== false) ? {
+    (($reading && $throwReadError) || strpos(strtolower($message), "executioncancelled") !== false || strpos(strtolower($message), "task cancelled") !== false) ? {
         $released = true
         ($lease != null) ? {
             $lease->release(false)

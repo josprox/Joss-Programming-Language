@@ -274,6 +274,12 @@ joss test [--filter=nombre] [ruta]
 - `fix`: Applies lexically safe automatic fixes (`let` migration, required visibility, formatting) without touching strings or comments, with `--dry-run` support.
 - `test`: Runs `*_test.joss` files with `test`/`it`, `assert`, `assertTrue`, `assertFalse`, `assertEqual`, `assertNotEqual`, `assertNull`, `assertNotNull`, and `assertThrows`. Place `--filter` before the path: the flag parser stops reading options after the first positional argument.
 
+**Test cache.** `joss test` runs each file in a fresh process and preserves file order. If a process fails after a case passes, the report keeps the passing case, adds the process failure and the command exits with code 1.
+
+The private user cache stores one compiled image of up to 64 MiB per path. Each invocation runs the selected tests again with the current environment. Changes to the file, filter, built-in test functions, compiler, platform or working directory invalidate the image. Set `JOSS_NO_BUILD_CACHE=1` to force recompilation without reading or writing the cache.
+
+The runner recompiles if the cache is not private, if the file is outside the working directory or if it belongs to a nested project with `joss.yaml`. It also recompiles when it finds `plugins`, `app/views`, `assets`, `public`, `env.joss` or `.env` along the project path, or when hot reload, compiler diagnostic options or external environment keys are active.
+
 ---
 
 ## 8. Plugin Commands and Dynamic Help

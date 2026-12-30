@@ -19,6 +19,7 @@ func TestWindowsTCPEventLifetime(t *testing.T) {
 		t.Fatal("missing Windows socket policy")
 	}
 	source := strings.NewReplacer(
+		"__joss_send_final_record(", "probe_final_record(",
 		"__joss_win_socket_wait_ready(", "probe_ready(",
 		"__joss_win_socket_", "probe_",
 		"__joss_socket_watch(", "probe_watch(",
@@ -39,6 +40,7 @@ func TestWindowsTCPEventLifetime(t *testing.T) {
 	).Replace("private func __joss_win_socket_restore(" + policy)
 	source += `
 public class ProbeState {
+    public static int $enabled = 0
     public static int $mode = 0
     public static int $record = 0
     public static bool $cancelled = false
@@ -89,6 +91,11 @@ private func probe_select(int $fd, int $handle, int $mask): int {
     return Events::$scenario == 4 ? -1 : 0
 }
 private func probe_mode(int $fd, int $command, int $value): int {
+    ($fd == 27) ? {
+        guard ($command == 2147772030 && __joss_mem_read_word($value) == 1) : { throw "expected FIONBIO" }
+        ProbeState::$enabled = ProbeState::$enabled + 1
+        return Events::$scenario == 25 ? -1 : 0
+    }
     return ($fd == 12 && Events::$scenario == 9) || ($fd == 1000 && Events::$scenario == 10) ? -1 : 0
 }
 private func probe_option(int $fd, int $level, int $name, int $value, int $length): int {
@@ -121,6 +128,9 @@ private func probe_connect(int $fd, int $addr, int $length): int {
     return -1
 }
 private func probe_send(int $fd, int $addr, int $length): int {
+    ($fd == 27) ? {
+        guard ($addr == 100 && $length == 24 && ProbeState::$enabled == Events::$tries + 2) : { throw "final write order" }
+    }
     Events::$tries = Events::$tries + 1
     return Events::$tries == 1 ? -1 : 3
 }
@@ -227,10 +237,17 @@ print(attemptRead($work, 21) == -1 && Events::$waits == 0)
 print(attemptRead($work, 22) == -9 && Events::$waits == 0)
 print(attemptRead($work, 23) == -9 && Events::$waits == 1)
 print(attemptRead($work, 24) == -1 && Events::$waits == 1)
+Events::$scenario = 25
+Events::$tries = 0
+Events::$waits = 0
+print(probe_final_record(27, 100, 24, $work) == -1 && Events::$tries == 0 && ProbeState::$enabled == 1)
+Events::$scenario = 26
+print(probe_final_record(27, 100, 24, $work) == -1 && Events::$tries == 1 && Events::$waits == 0)
+print(probe_final_record(27, 100, 24, $work) == 3 && Events::$tries == 2 && Events::$waits == 0)
 JossOS::freeRaw($work)
 `
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_events.windows.joss>", source)
-	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 28)) || stderr != "" {
+	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 31)) || stderr != "" {
 		t.Fatalf("Windows event trace stdout=%q stderr=%q", out, stderr)
 	}
 }

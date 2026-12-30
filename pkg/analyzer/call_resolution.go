@@ -87,6 +87,9 @@ func (a *Analyzer) inferCall(call *parser.CallExpression, current *scope) typesy
 			for _, argument := range call.Arguments {
 				a.inferExpression(argument, current)
 			}
+			if definitelyNonCallableScalar(variable.Type) {
+				a.addNonCallableCallDiagnostic(variable.Type, identifier.Token)
+			}
 			return typesystem.Type{Kind: typesystem.Unknown}
 		}
 		for _, argument := range call.Arguments {
@@ -161,7 +164,30 @@ func (a *Analyzer) inferCall(call *parser.CallExpression, current *scope) typesy
 	for _, argument := range call.Arguments {
 		a.inferExpression(argument, current)
 	}
+	if definitelyNonCallableScalar(functionType) {
+		a.addNonCallableCallDiagnostic(functionType, tokenOfExpression(call.Function))
+	}
 	return functionType
+}
+
+func (a *Analyzer) addNonCallableCallDiagnostic(value typesystem.Type, token parser.Token) {
+	a.add("JOSS-CALL-002", diagnostics.SeverityError, a.file, token,
+		fmt.Sprintf("Value of type `%s` is not invocable.", value.String()),
+		"Only callable values can be followed by call parentheses.",
+		"Use a function or closure, or keep the value as data instead of invoking it.")
+}
+
+// definitelyNonCallableScalar identifies only values whose runtime kind can
+// never represent a callable. Object/Class/Mixed/Unknown deliberately remain
+// dynamic because integrations may provide an invocable value at runtime.
+func definitelyNonCallableScalar(value typesystem.Type) bool {
+	switch value.Kind {
+	case typesystem.String, typesystem.Int, typesystem.Float, typesystem.Decimal,
+		typesystem.Bool, typesystem.Null:
+		return true
+	default:
+		return false
+	}
 }
 
 func closureCallable(name string, signature typesystem.Type) Callable {

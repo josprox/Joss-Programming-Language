@@ -249,6 +249,52 @@ func TestDifferential_FixedIntegerLayout(t *testing.T) {
 	}
 }
 
+func TestDifferential_NestedMixedBuiltinString(t *testing.T) {
+	const source = `print(ord(file_get_contents("main.joss")))
+try {
+    print(ord(file_get_contents("main.joss")))
+    print(ord(file_get_contents("missing.joss")))
+} catch ($error) {
+    print(strval($error))
+}`
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source, "112 112 Expected string argument")
+}
+
+func TestDifferential_NestedMixedBuiltinUncaught(t *testing.T) {
+	dir := t.TempDir()
+	const source = `print(ord(file_get_contents("missing.joss")))
+print("continued")`
+	if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr := jitAndAOTStreamsWithExit(t, wbBuildJossCLI(t), dir, 1)
+	if out != "" || !strings.Contains(stderr, "Panic: Expected string argument") {
+		t.Fatalf("stdout=%q stderr=%q", out, stderr)
+	}
+}
+
+func TestDifferential_NestedRSAFileArgument(t *testing.T) {
+	dir := t.TempDir()
+	// DER OCTET STRING instead of the required SEQUENCE.
+	const invalid = "-----BEGIN RSA PRIVATE KEY-----\nBAEA\n-----END RSA PRIVATE KEY-----\n"
+	const source = `string $msg = "msg"
+try {
+    string $unexpected = rsa_sign_sha256($msg, file_get_contents("bad.pem"))
+    print($unexpected)
+} catch ($error) {
+    print(strval($error))
+}`
+	for name, data := range map[string]string{"main.joss": source, "bad.pem": invalid} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr := jitAndAOTStreams(t, wbBuildJossCLI(t), dir)
+	if stderr != "" || strings.TrimSpace(out) != "Unexpected DER element tag" {
+		t.Fatalf("stdout=%q stderr=%q", out, stderr)
+	}
+}
+
 func TestDifferential_PureJossOrd(t *testing.T) {
 	const source = `echo ord("J"); echo ord("");`
 	interpreterOut, success, interpreterErr := runInterpreter(t, source)
@@ -3904,28 +3950,36 @@ public class Main {
 
 func TestDifferential_InternalMemoryRejectedBeforeEmission(t *testing.T) {
 	cli := buildJossCLIBinaryForTest(t)
-	dir := filepath.Join(t.TempDir(), "std", "mem")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, operation := range []string{"__joss_arr_new(8)", "__joss_socket_send_raw(null, 1, 1)", "__joss_socket_receive_into(null, 1, 1)", "__joss_socket_alloc_receive_buffer(1)", "__joss_managed_alloc(8)", "__joss_managed_array_push(1, 2)", "joss_unbox_value(8)", "__joss_word_payload(8)", "__joss_word_present(8)", "__joss_word_truthy(8)", "__joss_word_kind(8)", "__joss_word_is_float(8)", "__joss_word_is_null(8)", "__joss_word_is_int(8)", "__joss_word_is_map(8)", "__joss_word_is_array(8)", "__joss_word_is_string(8)", "fn___joss_decimal_truthy(8)", "joss_raw_byte(1)", "__joss_managed_map_set(1, 2, 3)"} {
-		source := `public class Main { Init main() { unsafe { ` + operation + ` } } }`
-		if err := os.WriteFile(filepath.Join(dir, "raw.joss"), []byte(source), 0600); err != nil {
-			t.Fatal(err)
-		}
-		for _, args := range [][]string{{"analyze", "raw.joss"}, {"run", "raw.joss"}, {"build", "raw.joss", "-o", "rejected.exe"}} {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			cmd := exec.CommandContext(ctx, cli, args...)
-			cmd.Dir = dir
-			out, err := cmd.CombinedOutput()
-			cancel()
-			if err == nil || !bytes.Contains(out, []byte("JOSS-MEM-006")) {
-				t.Errorf("%v: %v, %.1024s", args, err, out)
+	operations := []string{"__joss_arr_new(8)", "__joss_socket_send_raw(null, 1, 1)", "__joss_socket_receive_into(null, 1, 1)", "__joss_socket_alloc_receive_buffer(1)", "__joss_managed_alloc(8)", "__joss_managed_array_push(1, 2)", "joss_unbox_value(8)", "__joss_word_payload(8)", "__joss_word_present(8)", "__joss_word_truthy(8)", "__joss_word_kind(8)", "__joss_word_is_float(8)", "__joss_word_is_null(8)", "__joss_word_is_int(8)", "__joss_word_is_map(8)", "__joss_word_is_array(8)", "__joss_word_is_string(8)", "fn___joss_decimal_truthy(8)", "joss_raw_byte(1)", "__joss_managed_map_set(1, 2, 3)"}
+	for _, operation := range operations {
+		name, _, _ := strings.Cut(operation, "(")
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "std", "mem")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "rejected.exe")); !os.IsNotExist(err) {
-		t.Fatalf("unexpected output file: %v", err)
+			source := `public class Main { Init main() { unsafe { ` + operation + ` } } }`
+			if err := os.WriteFile(filepath.Join(dir, "raw.joss"), []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"analyze", "raw.joss"}, {"run", "raw.joss"}, {"build", "raw.joss", "-o", "rejected.exe"}} {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				cmd := exec.CommandContext(ctx, cli, args...)
+				cmd.Dir = dir
+				// Each parallel probe already occupies a Go test slot. Keep the child
+				// compiler on one P so it does not multiply the host CPU budget.
+				cmd.Env = append(os.Environ(), "GOMAXPROCS=1")
+				out, err := cmd.CombinedOutput()
+				cancel()
+				if ctx.Err() == context.DeadlineExceeded || err == nil || !bytes.Contains(out, []byte("JOSS-MEM-006")) {
+					t.Errorf("%v: %v, %.1024s", args, err, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "rejected.exe")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected output file: %v", err)
+			}
+		})
 	}
 }
 
@@ -4296,12 +4350,17 @@ func assertJITAndAOTOutput(t *testing.T, cli, source, want string) {
 
 func jitAndAOTStreams(t *testing.T, cli, dir string) (string, string) {
 	t.Helper()
+	return jitAndAOTStreamsWithExit(t, cli, dir, 0)
+}
+
+func jitAndAOTStreamsWithExit(t *testing.T, cli, dir string, wantExit int) (string, string) {
+	t.Helper()
 	file := filepath.Join(dir, "main.joss")
 	exe := filepath.Join(dir, "probe")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	run := func(name string, args ...string) (string, string) {
+	run := func(exitCode int, name string, args ...string) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -4309,14 +4368,15 @@ func jitAndAOTStreams(t *testing.T, cli, dir string) (string, string) {
 		cmd.Dir = dir
 		var out, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("%v failed: %v (context %v)\nstdout=%q\nstderr=%q", cmd.Args, err, ctx.Err(), out.String(), stderr.String())
+		err := cmd.Run()
+		if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exitCode || (exitCode == 0 && err != nil) {
+			t.Fatalf("%v expected exit %d, got %v: %v (context %v)\nstdout=%q\nstderr=%q", cmd.Args, exitCode, cmd.ProcessState, err, ctx.Err(), out.String(), stderr.String())
 		}
 		return out.String(), stderr.String()
 	}
-	run(cli, "build", file, "-o", exe)
-	aot, ae := run(exe)
-	jit, je := run(cli, "run", file)
+	run(0, cli, "build", file, "-o", exe)
+	aot, ae := run(wantExit, exe)
+	jit, je := run(wantExit, cli, "run", file)
 	if jit != aot || je != ae {
 		t.Fatalf("JIT (%q,%q), AOT (%q,%q)", jit, je, aot, ae)
 	}
@@ -6331,6 +6391,26 @@ public func main(): int {
 	if got := strings.ReplaceAll(runStdout.String(), "\r\n", "\n"); got != wantStdout {
 		t.Fatalf("stdout=%q, want %q", got, wantStdout)
 	}
+}
+
+func TestDifferential_MaskedZeroBranches(t *testing.T) {
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), `
+public func probeMask(int $x): void {
+    (($x & 7) == 0) ? { print("zero") } : { print("bits") }
+    (($x & 7) != 0) ? { print("nz") }
+    // Bit 31 must not extend into the high half of the word.
+    (($x & 2147483648) == 0) ? { print("wide") }
+    (($x & 7) == 2) ? { print("two") }
+    int $saved = $x & 7
+    ($saved == 0) ? { print("stored") }
+    print(strval($saved))
+}
+probeMask(0)
+probeMask(2)
+probeMask(2147483648)
+probeMask(4294967296)
+probeMask(- 1)
+`, "zero wide stored 0 bits nz wide two 2 zero stored 0 zero wide stored 0 bits nz 7")
 }
 
 func TestDifferential_MaskedShiftsAndColdThrows(t *testing.T) {

@@ -20,17 +20,24 @@ func TestPosixSocketEventLifetime(t *testing.T) {
 		t.Fatal("missing POSIX socket policy")
 	}
 	source := strings.NewReplacer(
+		"__joss_send_final_record(", "probe_final_record(",
 		"__joss_socket_", "probe_",
 		"check_cancellation()", "probe_cancel()",
 	).Replace(head + policy)
 	source += `
 public class ProbeEvents {
+    public static int $writes = 0
     public static int $reader = 0
     public static int $writer = 0
     public static int $open = 0
     public static int $token = 0
     public static int $updates = 0
     public static int $scenario = 0
+}
+private func probe_try_send(int $fd, int $data, int $size): int {
+    guard ($fd == 27 && $data == 100 && $size == 24) : { throw "final write arguments" }
+    ProbeEvents::$writes = ProbeEvents::$writes + 1
+    return ProbeEvents::$writes == 1 ? -11 : 3
 }
 private func probe_event_pair(int $pair): int {
     guard (ProbeEvents::$scenario != 1 && ProbeEvents::$open == 0) : { throw "unexpected open" }
@@ -110,10 +117,12 @@ print(probe_watch($work, 27, 7, 400) == -1 && ProbeEvents::$open == 0)
 print(probe_watch($work, 27, 0, 400) == -1 && ProbeEvents::$open == 0)
 print(probe_watch($work, 27, 1, 400) == -1 && ProbeEvents::$open == 0)
 print(probe_watch($work, 27, 2, 400) == -1 && ProbeEvents::$open == 0)
+print(probe_final_record(27, 100, 24, $work) == -11 && ProbeEvents::$writes == 1)
+print(probe_final_record(27, 100, 24, $work) == 3 && ProbeEvents::$writes == 2)
 JossOS::freeRaw($work)
 `
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/net/socket_events.posix.joss>", source)
-	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 14)) || stderr != "" {
+	if strings.Join(strings.Fields(out), " ") != strings.TrimSpace(strings.Repeat("true ", 16)) || stderr != "" {
 		t.Fatalf("POSIX event trace stdout=%q stderr=%q", out, stderr)
 	}
 }

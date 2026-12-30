@@ -70,6 +70,7 @@ Ao contrário das mensagens de erro genéricas de ferramentas antigas, cada diag
 | `JOSS-DECIMAL-001` | Aritmética | Entrada inválida para `decimal`. | `decimal("1e")` | Forneça um número decimal válido ou um `float` finito. |
 | `JOSS-DECIMAL-002` | Aritmética | O expoente ou a escala excedem o intervalo representável. | `decimal("1e2147483648")` | Reduza o expoente ou a escala. |
 | `JOSS-CALL-001` | Chamadas | Quantidade incorreta de argumentos em relação aos parâmetros da assinatura conhecida. | `public func f(int $a, int $b) {}`<br>`f(1)` | Fornecer todos os argumentos obrigatórios exigidos pela função. |
+| `JOSS-CALL-002` | Chamadas | Um valor escalar que não pode ser função é invocado, ou um intrínseco de tipo exato é armazenado para invocação indireta. | `string $f = "texto"`<br>`$f()` | Invoque uma função ou closure. Intrínsecos de tipo exato devem ser chamados diretamente. |
 | `JOSS-MEMBER-001` | Membros | Tenta-se invocar um método que não existe na classe receptora resolvida. | `$usuario->metodoInexistente()` | Verificar o nome do método na definição da classe ou no catálogo nativo. |
 | `JOSS-MEM-001` | Memória | Uma variável `own<T>` é usada depois de transferir a propriedade com `move`. | `var $b = move $a; print($a)` | Usar o proprietário original somente antes de `move`. |
 | `JOSS-MEM-002` | Memória | O mesmo valor proprietário é movido duas vezes. | `move $a; move $a` | Transferir cada valor `own<T>` apenas uma vez. |

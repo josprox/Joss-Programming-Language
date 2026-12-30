@@ -58,15 +58,22 @@ func TestBenchmark_MediaBaseline(t *testing.T) {
 string $key = file_get_contents("key.pem")
 string $message = "sample media request"
 float $t0 = microtime(true)
+int $monoRsaStartNs = __joss_clock_monotonic_ns()
 string $signature = rsa_sign_sha256($message, $key)
+int $monoRsaEndNs = __joss_clock_monotonic_ns()
 float $t1 = microtime(true)
+int $monoHttpsStartNs = __joss_clock_monotonic_ns()
 map $res = Http::request("GET", %q)
+int $monoHttpsEndNs = __joss_clock_monotonic_ns()
 float $t2 = microtime(true)
+guard ($monoRsaStartNs >= 0 && $monoRsaEndNs >= 0 && $monoHttpsStartNs >= 0 && $monoHttpsEndNs >= 0 && $monoRsaStartNs < $monoRsaEndNs && $monoRsaEndNs <= $monoHttpsStartNs && $monoHttpsStartNs < $monoHttpsEndNs) : { throw "invalid monotonic clock samples" }
 guard (intval($res["status"]) == 200) : { throw "download failed" }
 print($signature)
 print(strval($t1 - $t0))
 print(strval($t2 - $t1))
 print(Memory::rss())
+print(strval($monoRsaEndNs - $monoRsaStartNs))
+print(strval($monoHttpsEndNs - $monoHttpsStartNs))
 file_put_contents("download.bin", $res["body"])
 guard (__joss_memory_check_integrity()) : { throw "memory integrity failed" }
 `, srv.URL+"/media")
@@ -115,7 +122,7 @@ guard (__joss_memory_check_integrity()) : { throw "memory integrity failed" }
 				t.Fatalf("media failed: %v %s", err, stderr.String())
 			}
 			fields := strings.Fields(string(out))
-			if len(fields) != 4 {
+			if len(fields) != 6 {
 				t.Fatalf("unexpected field count %d", len(fields))
 			}
 			signature, err := base64.StdEncoding.DecodeString(fields[0])
@@ -132,6 +139,12 @@ guard (__joss_memory_check_integrity()) : { throw "memory integrity failed" }
 			if err != nil || rss <= 0 {
 				t.Fatal("invalid RSS")
 			}
+			for _, v := range fields[4:6] {
+				ns, err := strconv.ParseInt(v, 10, 64)
+				if err != nil || ns <= 0 {
+					t.Fatalf("invalid monotonic duration %q", v)
+				}
+			}
 			file := filepath.Join(dir, "download.bin")
 			got, err := os.ReadFile(file)
 			if err != nil || !bytes.Equal(got, body) {
@@ -140,7 +153,7 @@ guard (__joss_memory_check_integrity()) : { throw "memory integrity failed" }
 			if err = os.Remove(file); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("media round=%d binary=%s rsa_s=%s https_s=%s rss_after=%d", round, filepath.Base(path), fields[1], fields[2], rss)
+			t.Logf("media round=%d binary=%s rsa_s=%s https_s=%s rss_after=%d rsa_ns=%s https_ns=%s", round, filepath.Base(path), fields[1], fields[2], rss, fields[4], fields[5])
 		}
 	}
 }

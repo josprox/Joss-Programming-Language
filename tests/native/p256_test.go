@@ -16,6 +16,7 @@ import (
 func TestDifferential_P256(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p256.joss")
+	literal := func(b []byte) string { return strings.ReplaceAll(fmt.Sprint(b), " ", ",") }
 	source := `
 private func checkPoint(array<int> $scalar, array<int> $peer, array<int> $expectedPublic, array<int> $expectedSecret): void {
     array<int> $public = JossP256::publicKey($scalar)
@@ -52,6 +53,26 @@ while ($i < 32) {
     }
     $i++
 }
+private func rejectScalar(array<int> $bad, array<int> $validPeer): void {
+    bool $badPublic = false
+    bool $badShared = false
+    try {
+        JossP256::publicKey($bad)
+    } catch ($error) {
+        $badPublic = strval($error) == "Invalid P-256 private scalar"
+    }
+    try {
+        JossP256::sharedSecret($bad, $validPeer)
+    } catch ($error) {
+        $badShared = strval($error) == "Invalid P-256 private scalar"
+    }
+    guard ($badPublic && $badShared) : { throw "P-256 scalar validation mismatch" }
+}
+`
+	for _, invalid := range []*big.Int{big.NewInt(0), elliptic.P256().Params().N} {
+		source += fmt.Sprintf("rejectScalar(%s, $peer)\n", literal(invalid.FillBytes(make([]byte, 32))))
+	}
+	source += `
 $peer[64] = __joss_bit_xor($peer[64], 1)
 bool $rejected = false
 try {
@@ -70,8 +91,12 @@ guard ($rejected) : {
 	if err != nil {
 		t.Fatal(err)
 	}
-	literal := func(b []byte) string { return strings.ReplaceAll(fmt.Sprint(b), " ", ",") }
-	for _, scalar := range []*big.Int{one, big.NewInt(2), new(big.Int).Sub(new(big.Int).Lsh(one, 255), one), new(big.Int).Sub(elliptic.P256().Params().N, one)} {
+	scalars := []*big.Int{one, big.NewInt(2), new(big.Int).Sub(elliptic.P256().Params().N, one)}
+	for _, bit := range []uint{16, 96, 192, 224, 255} {
+		power := new(big.Int).Lsh(one, bit)
+		scalars = append(scalars, new(big.Int).Sub(power, one), power, new(big.Int).Add(power, one))
+	}
+	for _, scalar := range scalars {
 		k, err := ecdh.P256().NewPrivateKey(scalar.FillBytes(make([]byte, 32)))
 		if err != nil {
 			t.Fatal(err)

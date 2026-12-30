@@ -80,7 +80,9 @@ $response = Http::request("POST", "https://api.ejemplo.com/v1/resource", {
 } : {}
 ```
 
-O cliente HTTP lê blocos de até 32 KiB. Se a resposta exceder 8 MiB, incluindo os cabeçalhos, o cliente fecha a conexão e lança um erro. O cliente calcula `Content-Length` e os tamanhos dos blocos em bytes. Para `Transfer-Encoding: chunked`, aceita extensões, verifica os separadores CRLF e rejeita mensagens incompletas.
+O cliente HTTP lê blocos de até 32 KiB. O limite de 8 MiB inclui os cabeçalhos. O cliente calcula `Content-Length` e os tamanhos dos blocos em bytes. Para `Transfer-Encoding: chunked`, aceita extensões, verifica os separadores CRLF e rejeita mensagens incompletas.
+
+Na execução nativa, `Http::get` lança uma exceção se a leitura da resposta falhar, por exemplo, quando o corpo chega truncado ou o limite é excedido. Uma resposta completa mantém o corpo mesmo com status 404. Para consultar o erro sem capturar uma exceção de leitura, use `Http::request`. Nesse caso, o mapa contém `status` igual a 0, `body` vazio e a descrição em `error`.
 
 ##Solicitar
 

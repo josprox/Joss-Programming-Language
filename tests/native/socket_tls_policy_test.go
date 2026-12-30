@@ -38,6 +38,7 @@ public class TLSFallbackTrace {
     public static int $tls13Attempts = 0
     public static int $tls12Attempts = 0
     public static int $closedSockets = 0
+    public static bool $expired = false
 }
 public class ProbeX509Store {
     public func Init(): void {}
@@ -58,7 +59,10 @@ public class ProbeTLS13Connection {
     public func write(array<int> $bytes): void {}
     public func readAtMost(int $limit): array<int> { return [] }
     public func readStringAtMost(int $limit): string { return "" }
-    public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
+    public func close(bool $expired = false): void {
+        TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1
+        TLSFallbackTrace::$expired = $expired
+    }
     public func negotiated12(): ProbeTLS12Connection? { return null }
 }
 public class ProbeTLS12Connection {
@@ -70,7 +74,10 @@ public class ProbeTLS12Connection {
     public func write(array<int> $bytes): void {}
     public func readAtMost(int $limit): array<int> { return [] }
     public func readStringAtMost(int $limit): string { return "" }
-    public func close(): void { TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1 }
+    public func close(bool $expired = false): void {
+        TLSFallbackTrace::$closedSockets = TLSFallbackTrace::$closedSockets + 1
+        TLSFallbackTrace::$expired = $expired
+    }
 }
 private func probe_tcp_connect(string $host, string $port): mixed {
     TLSFallbackTrace::$tcpDials = TLSFallbackTrace::$tcpDials + 1
@@ -98,6 +105,10 @@ private func checkAllowed(string $err): bool {
     TLSFallbackTrace::$tls12Attempts = 0
     bool $classified = ProbePureTLSSession::isNoFallbackError($err)
     ProbePureTLSSession $s = ProbePureTLSSession::dial("example.com", 443, null)
+    int $before = TLSFallbackTrace::$closedSockets
+    $s->close(true)
+    $s->close()
+    guard (TLSFallbackTrace::$expired && TLSFallbackTrace::$closedSockets == $before + 1) : { throw "TLS 1.2 expiry" }
     return (!$classified) && $s != null && TLSFallbackTrace::$tcpDials == 2 && TLSFallbackTrace::$tls13Attempts == 1 && TLSFallbackTrace::$tls12Attempts == 1
 }
 
@@ -108,6 +119,10 @@ TLSFallbackTrace::$tls13Attempts = 0
 TLSFallbackTrace::$tls12Attempts = 0
 ProbePureTLSSession $direct = ProbePureTLSSession::dial("example.com", 443, null)
 print($direct != null && TLSFallbackTrace::$tcpDials == 1 && TLSFallbackTrace::$tls13Attempts == 1 && TLSFallbackTrace::$tls12Attempts == 0)
+
+$direct->close()
+$direct->close(true)
+print(TLSFallbackTrace::$closedSockets == 1 && !TLSFallbackTrace::$expired)
 
 // Cancellation and every X.509/certificate/hostname/trust failure must block fallback.
 print(checkBlocked("ExecutionCancelled: task cancelled"))
@@ -145,7 +160,7 @@ print(checkAllowed("EOF during ServerHello"))
 func TestNativeSocketTLSPolicy(t *testing.T) {
 	source := buildPureTLSFallbackProbeSource(t)
 	out, stderr := compileAndRunNativeMemoryProbe(t, "<std/auth/tls_pure_session.joss>", source)
-	want := strings.TrimSpace(strings.Repeat("true ", 27))
+	want := strings.TrimSpace(strings.Repeat("true ", 28))
 	if strings.Join(strings.Fields(out), " ") != want || stderr != "" {
 		t.Fatalf("pure TLS fallback policy stdout=%q stderr=%q (want %q)", out, stderr, want)
 	}

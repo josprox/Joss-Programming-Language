@@ -63,6 +63,7 @@ public class NativeMachineVerifier {
     "mach.jcc": 2,
     "mach.cmp_jcc": 2,
     "mach.cmp_imm_jcc": 2,
+    "mach.test_imm_jcc": 2,
     "mach.call_label": 2,
     "mach.call_reg": 1,
     "mach.call_iat": 1,
@@ -246,9 +247,14 @@ private func verifyInstruction(string $arch, NativeMachineFunction $fn, string $
             throw "JOSS-MACH-VER-017: salto a etiqueta inexistente '" . $target . "' en " . $fn->name
         }
     }
-    ($inst->op == "mach.cmp_imm_jcc") ? {
+    ($inst->op == "mach.cmp_imm_jcc" || $inst->op == "mach.test_imm_jcc") ? {
         guard (count($inst->operands) == 3 && $inst->operands [0]->kind == 1 && $inst->operands [1]->kind == 2 && $inst->operands [2]->kind == 5) : {
             throw "JOSS-MACH-VER-018: cmp_imm_jcc mal formado en " . $fn->name
+        }
+        ($inst->op == "mach.test_imm_jcc") ? {
+            guard ($arch == "amd64" && $inst->width == 64 && ($inst->cond == 0 || $inst->cond == 1) && $inst->operands[1]->imm > 0 && $inst->operands[1]->imm <= 2147483647) : {
+                throw "JOSS-MACH-VER-018: test_imm_jcc mal formado en " . $fn->name
+            }
         }
         string $target = $inst->operands [2]->symbol
         guard (isset($labels [$target]) || isset($definedFuncs [$target])) : {

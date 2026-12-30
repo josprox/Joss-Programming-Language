@@ -48,22 +48,8 @@ func buildNativeTestJPArchive(t *testing.T, pluginName string, source string) []
 
 func buildJossCLIBinaryForTest(t *testing.T) string {
 	t.Helper()
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	binDir := t.TempDir()
-	binName := "joss"
-	if runtime.GOOS == "windows" {
-		binName = "joss.exe"
-	}
-	binPath := filepath.Join(binDir, binName)
-	cmd := exec.Command("go", "build", "-tags", "nodb noredis nowebview2", "-o", binPath, "./cmd/joss")
-	cmd.Dir = repoRoot
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build joss CLI failed: %v\n%s", err, string(out))
-	}
-	return binPath
+	// Only the CLI is shared. Each caller still owns its project and processes.
+	return wbBuildJossCLI(t)
 }
 
 func assertPureNativeBinaryWithoutGoOrTrailer(t *testing.T, exePath string) {

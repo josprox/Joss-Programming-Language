@@ -70,6 +70,7 @@ Unlike generic error messages in older tools, every Joss diagnostic is designed 
 | `JOSS-DECIMAL-001` | Arithmetic | Invalid input to `decimal`. | `decimal("1e")` | Provide a valid decimal number or a finite `float`. |
 | `JOSS-DECIMAL-002` | Arithmetic | The exponent or scale is outside its representable range. | `decimal("1e2147483648")` | Reduce the exponent or scale. |
 | `JOSS-CALL-001` | Calls | Wrong number of arguments for the parameters of the known signature. | `public func f(int $a, int $b) {}`<br>`f(1)` | Provide all mandatory arguments required by the function. |
+| `JOSS-CALL-002` | Calls | A scalar value that cannot be a function is invoked, or an exact-type intrinsic is stored for indirect invocation. | `string $f = "texto"`<br>`$f()` | Invoke a function or closure. Exact-type intrinsics must be called directly. |
 | `JOSS-MEMBER-001` | Members | Attempting to invoke a method that does not exist on the resolved receiver class. | `$usuario->metodoInexistente()` | Check the method name in the class definition or in the native catalog. |
 | `JOSS-MEM-001` | Memory | An `own<T>` variable is used after ownership was transferred with `move`. | `var $b = move $a; print($a)` | Use the original owner only before `move`. |
 | `JOSS-MEM-002` | Memory | The same owned value is moved twice. | `move $a; move $a` | Transfer each `own<T>` value only once. |

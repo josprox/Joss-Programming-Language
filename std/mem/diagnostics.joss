@@ -119,6 +119,16 @@ public func __joss_host_Memory_arenaUsed() : int {
     return joss_memory_arena_used_raw()
 }
 
+// Compare against the live heap, since the GC already clamps its goal
+// to headroom. Darwin reports pressure as -2 and normal state as -3.
+public func __joss_memory_pressure_sample(int $samples, int $headroom, int $live) : bool {
+    return $samples > 0 && ($headroom == - 2 || $headroom == 0 || ($headroom > 0 && $headroom < $live))
+}
+
+public func __joss_memory_under_pressure() : bool {
+    return __joss_memory_pressure_sample(joss_memory_gc_stat_raw(4), joss_memory_gc_stat_raw(18), joss_memory_gc_stat_raw(1))
+}
+
 public func __joss_host_Memory_gcStats() : map<string, int> {
     int $objectsLive = joss_memory_gc_stat_raw(0)
     int $bytesLive = joss_memory_gc_stat_raw(1)
@@ -149,8 +159,8 @@ public func __joss_host_Memory_gcStats() : map<string, int> {
     "total_allocs" : $allocations,
     "total_freed" : $bytesReclaimed,
     "collections" : $collections,
-    "threshold_bytes" : $threshold,
-    "bytes_allocated" : $bytesAllocated,
+    "threshold_bytes": $threshold,
+    "bytes_allocated": $bytesAllocated,
     "bytes_reclaimed": $bytesReclaimed,
     "bytes_reserved": $bytesReserved,
     "bytes_reusable": $bytesReusable,

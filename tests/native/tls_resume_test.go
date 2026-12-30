@@ -173,6 +173,14 @@ func checkTLS13Resumption(t *testing.T, suite uint16, combined bool) {
 }
 
 func TestNativeTLS13HRRP256AndResume(t *testing.T) {
+	for _, suite := range []uint16{tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384} {
+		t.Run(tls.CipherSuiteName(suite), func(t *testing.T) {
+			testTLS13HRRP256AndResume(t, suite)
+		})
+	}
+}
+
+func testTLS13HRRP256AndResume(t *testing.T, suite uint16) {
 	fix := newRSAFixture(t, 2048, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -193,7 +201,7 @@ func TestNativeTLS13HRRP256AndResume(t *testing.T) {
 			var b [1]byte
 			_, e = io.ReadFull(peer, b[:])
 			state := peer.ConnectionState()
-			if e == nil && (b[0] != 42 || state.Version != tls.VersionTLS13 || state.DidResume != (i%2 == 1)) {
+			if e == nil && (b[0] != 42 || state.Version != tls.VersionTLS13 || state.CipherSuite != suite || state.DidResume != (i%2 == 1)) {
 				e = fmt.Errorf("HRR connection %d request %d resumed %t", i, b[0], state.DidResume)
 			}
 			if e == nil {
@@ -219,7 +227,7 @@ int $port = %d
 int $n = 0
 while ($n < 2) {
     mixed $socket = __joss_tcp_connect("127.0.0.1", $port)
-    JossTLS13Connection $tls = new JossTLS13Connection($socket, "localhost", null, $store, 4865, $port, $cache)
+    JossTLS13Connection $tls = new JossTLS13Connection($socket, "localhost", null, $store, %d, $port, $cache)
     $tls->write([42])
     array<int> $reply = $tls->read(1)
     guard (count($reply) == 1 && $reply[0] == 42) : { throw "HRR response mismatch" }
@@ -227,7 +235,7 @@ while ($n < 2) {
     $n++
 }
 print("TLS_HRR_RESUME_OK")
-`, ln.Addr().(*net.TCPAddr).Port)
+`, ln.Addr().(*net.TCPAddr).Port, suite)
 	if runtime.GOOS == "linux" {
 		src = strings.ReplaceAll(src, "__joss_tcp_connect(", "JossLinuxTCP::connectAddress(")
 	}

@@ -1,4 +1,11 @@
 // Web text helpers without raw storage dependencies.
+private func __joss_builtin_require_string(mixed $value): string {
+    guard (is_string($value)) : {
+        throw "Expected string argument"
+    }
+    return $value
+}
+
 public func __joss_builtin_html_escape(mixed $v): string {
     string $s = ($v == null) ? "" : strval($v)
     string $r = str_replace("&", "&amp;", $s)

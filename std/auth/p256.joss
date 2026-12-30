@@ -559,28 +559,76 @@ public class JossP256 {
     }
 
     private static func reduceProduct(int $dst, int $product): void {
-        int $i = 0
-        int $rOne = $product + 256
-        while ($i < 128) {
-            int $base = $product + $i
-            int $v = __joss_mem_read_word($base)
-            int $factor = __joss_bit_and($v, 65535)
-            __joss_mem_write_word($base + 8, __joss_mem_read_word($base + 8) + ($v >> 16))
-            __joss_mem_write_word($base + 48, __joss_mem_read_word($base + 48) + $factor)
-            __joss_mem_write_word($base + 96, __joss_mem_read_word($base + 96) + $factor)
-            __joss_mem_write_word($base + 112, __joss_mem_read_word($base + 112) - $factor)
-            __joss_mem_write_word($base + 128, __joss_mem_read_word($base + 128) + $factor)
-            $i += 8
-        }
-        int $carry = 0
-        $i = 0
-        while ($i < 128) {
-            int $value = __joss_mem_read_word($product + $i + 128) + $carry
-            __joss_mem_write_word($dst + $i, __joss_bit_and($value, 65535))
-            $carry = $value >> 16
-            $i += 8
-        }
-        self::normalize($dst, $carry, $rOne)
+        // Same 16 Montgomery steps in radix 2^16, with deferred column updates.
+        // A factor in column j contributes at j+6, j+12, j+14 (negative), j+16.
+        // Column 16 also receives the last low carry. Each signed sum is bounded
+        // by 16*65535^2 + 4*65535 + 2^21 < 2^37, hence |carry| < 2^21.
+        int $v = 0
+        $v = __joss_mem_read_word($product + 0)
+        int $f0 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 8) + ($v >> 16)
+        int $f1 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 16) + ($v >> 16)
+        int $f2 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 24) + ($v >> 16)
+        int $f3 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 32) + ($v >> 16)
+        int $f4 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 40) + ($v >> 16)
+        int $f5 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 48) + ($v >> 16) + $f0
+        int $f6 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 56) + ($v >> 16) + $f1
+        int $f7 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 64) + ($v >> 16) + $f2
+        int $f8 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 72) + ($v >> 16) + $f3
+        int $f9 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 80) + ($v >> 16) + $f4
+        int $f10 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 88) + ($v >> 16) + $f5
+        int $f11 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 96) + ($v >> 16) + $f6 + $f0
+        int $f12 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 104) + ($v >> 16) + $f7 + $f1
+        int $f13 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 112) + ($v >> 16) + $f8 + $f2 - $f0
+        int $f14 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 120) + ($v >> 16) + $f9 + $f3 - $f1
+        int $f15 = __joss_bit_and($v, 65535)
+        $v = __joss_mem_read_word($product + 128) + ($v >> 16) + $f10 + $f4 - $f2 + $f0
+        __joss_mem_write_word($dst + 0, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 136) + ($v >> 16) + $f11 + $f5 - $f3 + $f1
+        __joss_mem_write_word($dst + 8, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 144) + ($v >> 16) + $f12 + $f6 - $f4 + $f2
+        __joss_mem_write_word($dst + 16, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 152) + ($v >> 16) + $f13 + $f7 - $f5 + $f3
+        __joss_mem_write_word($dst + 24, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 160) + ($v >> 16) + $f14 + $f8 - $f6 + $f4
+        __joss_mem_write_word($dst + 32, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 168) + ($v >> 16) + $f15 + $f9 - $f7 + $f5
+        __joss_mem_write_word($dst + 40, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 176) + ($v >> 16) + $f10 - $f8 + $f6
+        __joss_mem_write_word($dst + 48, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 184) + ($v >> 16) + $f11 - $f9 + $f7
+        __joss_mem_write_word($dst + 56, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 192) + ($v >> 16) + $f12 - $f10 + $f8
+        __joss_mem_write_word($dst + 64, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 200) + ($v >> 16) + $f13 - $f11 + $f9
+        __joss_mem_write_word($dst + 72, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 208) + ($v >> 16) + $f14 - $f12 + $f10
+        __joss_mem_write_word($dst + 80, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 216) + ($v >> 16) + $f15 - $f13 + $f11
+        __joss_mem_write_word($dst + 88, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 224) + ($v >> 16) - $f14 + $f12
+        __joss_mem_write_word($dst + 96, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 232) + ($v >> 16) - $f15 + $f13
+        __joss_mem_write_word($dst + 104, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 240) + ($v >> 16) + $f14
+        __joss_mem_write_word($dst + 112, __joss_bit_and($v, 65535))
+        $v = __joss_mem_read_word($product + 248) + ($v >> 16) + $f15
+        __joss_mem_write_word($dst + 120, __joss_bit_and($v, 65535))
+        self::normalize($dst, $v >> 16, $product + 256)
     }
 
     private static func normalize(int $dst, int $carry, int $rOne): void {
