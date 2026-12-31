@@ -59,7 +59,9 @@ func TestTestBuildCacheInvalidation(t *testing.T) {
 	if err := os.WriteFile(bin, image, 0700); err != nil {
 		t.Fatal(err)
 	}
-	e.store(bin)
+	if err := e.store(bin); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(bin); err != nil {
 		t.Fatal(err)
 	}

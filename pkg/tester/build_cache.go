@@ -187,33 +187,64 @@ func (e *testBuildEntry) load() []byte {
 	return b[sha256.Size:]
 }
 
-func (e *testBuildEntry) store(bin string) {
+// A cache write is optional. Return the failing operation for diagnostics
+// without making a successfully compiled suite depend on cache availability.
+func (e *testBuildEntry) store(bin string) error {
+	if e == nil {
+		return nil
+	}
 	cwd, err := os.Getwd()
-	if e == nil || err != nil || !cacheableSource(cwd, e.file) || !privateCacheDir(filepath.Dir(e.path)) {
-		return
+	if err != nil {
+		return err
+	}
+	if !cacheableSource(cwd, e.file) || !privateCacheDir(filepath.Dir(e.path)) {
+		return fmt.Errorf("cache source or directory no longer eligible")
 	}
 	st, err := os.Stat(bin)
-	if err != nil || st.Size() <= 0 || st.Size() > maxTestImage {
-		return
+	if err != nil {
+		return err
+	}
+	if st.Size() <= 0 || st.Size() > maxTestImage {
+		return nil
 	}
 	image, err := os.ReadFile(bin)
 	if err != nil {
-		return
+		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(e.path), ".new-*")
+	tmp, err := writeCacheTemp(filepath.Dir(e.path), e.digest(image), image)
 	if err != nil {
-		return
+		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer os.Remove(tmp)
+	if err := publishCacheFile(tmp, e.path); err != nil {
+		return fmt.Errorf("publish cache file: %w", err)
+	}
+	return nil
+}
+
+// The platform-specific creator owns the handle until it is closed.
+// Only the path of a complete, closed image can reach the publisher.
+func writeCacheImage(tmp *os.File, digest, image []byte) error {
 	if !privateCacheFile(tmp) {
-		tmp.Close()
-		return
+		return fmt.Errorf("cache file owner or permissions rejected")
 	}
-	_, err = tmp.Write(e.digest(image))
+	_, err := tmp.Write(digest)
 	if err == nil {
 		_, err = tmp.Write(image)
 	}
-	if closeErr := tmp.Close(); err == nil && closeErr == nil {
-		_ = os.Rename(tmp.Name(), e.path)
+	if err != nil {
+		return fmt.Errorf("write cache file: %w", err)
 	}
+	return nil
+}
+
+func closedCacheImage(name string, writeErr, closeErr error) (string, error) {
+	if writeErr != nil || closeErr != nil {
+		os.Remove(name)
+		if writeErr != nil {
+			return "", writeErr
+		}
+		return "", fmt.Errorf("close cache file: %w", closeErr)
+	}
+	return name, nil
 }
