@@ -477,10 +477,10 @@ public class JossX509Store {
                 return new JossX509Peer($chain[0], $hit)
             }
         }
-        JossX509RSA $anchor = $this->verifiedAnchor($chain, $host, $now)
+        int $anchorValidThrough = $this->verifiedAnchorValidThrough($chain, $host, $now)
         int $expiry = $now + 300
-        ($anchor->validThrough() < $expiry) ? {
-            $expiry = $anchor->validThrough() + 1
+        ($anchorValidThrough < $expiry) ? {
+            $expiry = $anchorValidThrough + 1
         }
         foreach ($chain as $cert) {
             ($cert->validThrough() < $expiry) ? {
@@ -499,7 +499,7 @@ public class JossX509Store {
 
     public func findMatching(string $host, JossX509RSA $leaf) : bool {
         try {
-            $this->verifiedAnchor([$leaf], $host, time())
+            $this->verifiedAnchorValidThrough([$leaf], $host, time())
             return true
         }  catch ($err) {
             return false
@@ -507,11 +507,29 @@ public class JossX509Store {
     }
 
     public func verifyServerChain(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
-        $this->verifiedAnchor($chain, $host, $now)
+        $this->verifiedAnchorValidThrough($chain, $host, $now)
         return $chain[0]
     }
 
-    private func verifiedAnchor(array<JossX509RSA> $chain, string $host, int $now) : JossX509RSA {
+    // Run anchor decoding and cryptographic chain checks inside a disposable
+    // owned scope so temporary ASN.1/bigint/PEM objects never pin global slabs.
+    private func verifiedAnchorValidThrough(array<JossX509RSA> $chain, string $host, int $now) : int {
+        int $verifyScope = joss_owned_scope_begin()
+        try {
+            JossX509RSA $anchor = $this->verifiedAnchor($chain, $host, $now)
+            int $validThrough = $anchor->validThrough()
+            joss_owned_scope_destroy($verifyScope)
+            return $validThrough
+        }  catch ($err) {
+            joss_owned_scope_end($verifyScope)
+            string $message = strval($err)
+            string $ownedMessage = substr($message, 0, strlen($message))
+            joss_owned_scope_destroy($verifyScope)
+            throw $ownedMessage
+        }
+    }
+
+    private func verifiedAnchor(array<JossX509RSA> $chain, string $host, int $now): JossX509RSA {
         // The index is only an optimization. A miss or failed validation
         // falls back to checking the complete authoritative PEM bundle.
         ($this->hasEmbedded()) ? {

@@ -27,6 +27,30 @@ var managedCollectionLibrary = sync.OnceValues(func() (*analyzer.PreparedProgram
 	return prepareByteLibrary("managed collections", managedArraySource, managedMapSource, managedClosureSource, managedBoxSource, managedStringSource, managedObjectSource, managedLeafSource, pagesSource, managedHeapSource, schedulerEventsSource, channelOwnerSource, futureStartSource)
 })
 
+// EmitHeapWords resolves late byte-view calls in direct IR images. Full
+// programs may already own either function through file or number support.
+func EmitHeapWords(prog *Program, referenced func(...string) bool, emit func(*Function) error) error {
+	const source = "<std/mem/byte_view.joss>"
+	for _, entry := range []runtimeEntry{
+		{"__joss_mem_read_word", source, TypeI64, []Type{TypeI64}},
+		{"__joss_mem_write_word", source, TypeVoid, []Type{TypeI64, TypeI64}},
+	} {
+		if !referenced(entry.name) {
+			continue
+		}
+		linked, err := linkRuntimeGroup(prog, managedCollectionLibrary, entry)
+		if err != nil {
+			return err
+		}
+		if linked != prog {
+			if err := emit(linked.Functions[entry.name]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // EmitManagedCollections validates every reserved name and ABI before publishing
 // any labels. Each compilation owns the lowered functions it emits.
 func EmitManagedCollections(prog *Program, referenced func(...string) bool, label func(string), emit func(*Function) error) error {

@@ -256,55 +256,72 @@ private func __joss_managed_heap_allocate(int $size, int $state, int $metrics, i
             $bytes = $total - 24
             $flags = 2
         } : {
+            // Small objects keep their 24-byte header. Bits 0..3 of flags
+            // remain mark, mapping, Future and leaf. Bits 4..6 encode the
+            // size class, and bits 8+ the byte distance to the slab link.
+            // No assumptions about alignment beyond an eight-byte word.
             int $class = 64
-            while ($class < $bytes && $class < 4096) {
+            int $index = 0
+            while ($class < $bytes) {
                 $class = $class << 1
+                $index++
             }
             $bytes = $class
-            int $link = $state + 64
-            int $steps = 256
-            while ($steps > 0) {
-                explicit * int $slot = $link
-                int $candidate = * $slot
-                ($candidate == 0) ? {
-                    break
-                }
-                explicit * int $capacity = $candidate + 8
-                ((* $capacity) >= $bytes) ? {
-                    explicit * int $next = $candidate
-                    (* $slot) = * $next
-                    $block = $candidate
-                    $bytes = * $capacity
-                    (* $reusable) = (* $reusable) - $bytes
-                    int $cursor = $block + 24
-                    int $end = $cursor + $bytes
-                    while ($cursor < $end) {
-                        explicit * int $word = $cursor
-                        (* $word) = 0
-                        $cursor = $cursor + 8
+            explicit * int $current = $state + 72
+            explicit * int $limit = $state + 80
+            int $slab = * $limit
+            // Relative to the final link word (offset 0) of each slab:
+            // -184..-136: seven global bin heads, only on the current slab
+            // -128..-24: seven pairs [free block, next nonempty bin]
+            // -16: local free payload bytes, -8: live block count.
+            // Prefer an exact fit, then look at most six classes higher.
+            int $fit = $index
+            while ($slab != 0 && $fit < 7) {
+                int $head = $slab - 184 + $fit * 8
+                int $bin = __joss_mem_read_word($head)
+                ($bin != 0) ? {
+                    $block = __joss_mem_read_word($bin)
+                    int $next = __joss_mem_read_word($block)
+                    __joss_mem_write_word($bin, $next)
+                    ($next == 0) ? {
+                        __joss_mem_write_word($head, __joss_mem_read_word($bin + 8))
                     }
+                    $slab = $bin + 128 - $fit * 16
+                    $index = $fit
+                    $bytes = __joss_mem_read_word($block + 8)
+                    __joss_mem_write_word($slab - 16, __joss_mem_read_word($slab - 16) - $bytes)
+                    (* $reusable) = (* $reusable) - $bytes
                     break
                 }
-                $link = $candidate
-                $steps--
+                $fit++
             }
             ($block == 0) ? {
-                explicit * int $current = $state + 72
-                explicit * int $limit = $state + 80
                 $block = * $current
-                ($block == 0 || $bytes + 24 > (* $limit) - $block) ? {
+                ($block == 0 || $bytes + 24 > $slab - 184 - $block) ? {
                     $block = __joss_os_alloc_pages(262144)
                     guard ($block != 0) : {
                         return 0
                     }
                     (* $reserved) = (* $reserved) + 262144
-                    // The final word links slab limits. It is never payload.
-                    explicit * int $last = $block + 262144 - 8
-                    (* $last) = * $limit
-                    (* $limit) = $block + 262144 - 8
+                    int $last = $block + 262144 - 8
+                    __joss_mem_write_word($last, $slab)
+                    // Fresh mappings are zeroed. Transfer only global heads;
+                    // all local bins keep their stable addresses.
+                    ($slab != 0) ? {
+                        int $offset = 184
+                        while ($offset > 128) {
+                            __joss_mem_write_word($last - $offset, __joss_mem_read_word($slab - $offset))
+                            $offset = $offset - 8
+                        }
+                    }
+                    $slab = $last
+                    (* $limit) = $last
                 }
                 (* $current) = $block + 24 + $bytes
             }
+            // Sweeping clears all recycled payloads before exposing them.
+            __joss_mem_write_word($slab - 8, __joss_mem_read_word($slab - 8) + 1)
+            $flags = (($slab - $block) << 8) + ($index << 4)
         }
         explicit * int $kind = $block + 16
         (* $kind) = $flags
@@ -367,13 +384,11 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
         explicit * int $live = $state + 16
         explicit * int $total = $state + 32
         explicit * int $cycles = $state + 40
-        explicit * int $pool = $state + 64
         explicit * int $reserved = $metrics + 32
         explicit * int $reusable = $metrics + 40
         explicit * int $released = $metrics + 48
         int $slot = $state
         int $block = * $head
-        int $free = * $pool
         while ($block != 0) {
             explicit * int $next = $block
             int $successor = * $next
@@ -403,8 +418,18 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
                             $zCursor = $zCursor + 8
                         }
                     }
-                    (* $next) = $free
-                    $free = $block
+                    // A block without a slab owner belongs to the heap's
+                    // standalone free list. Slab blocks only link locally.
+                    int $distance = $flags >> 8
+                    int $bin = $state + 64
+                    ($distance != 0) ? {
+                        int $slab = $block + $distance
+                        $bin = $slab - 128 + __joss_bit_and($flags, 112)
+                        __joss_mem_write_word($slab - 8, __joss_mem_read_word($slab - 8) - 1)
+                        __joss_mem_write_word($slab - 16, __joss_mem_read_word($slab - 16) + $bytes)
+                    }
+                    (* $next) = __joss_mem_read_word($bin)
+                    __joss_mem_write_word($bin, $block)
                     $recycled = $recycled + $bytes
                 }
                 explicit * int $previous = $slot
@@ -414,7 +439,6 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
             }
             $block = $successor
         }
-        (* $pool) = $free
         (* $objects) = (* $objects) - $removed
         (* $live) = (* $live) - $freed
         (* $total) = (* $total) + $freed
@@ -422,78 +446,44 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
         (* $released) = (* $released) + $returned
         (* $reusable) = (* $reusable) + $recycled
         (* $cycles) = (* $cycles) + 1
-        ((* $reusable) >= 262144) ? {
-            explicit * int $currentPtr = $state + 72
-            int $cur = * $currentPtr
-            int $limitSlot = $state + 80
-            explicit * int $limitHead = $state + 80
-            int $slabEnd = * $limitHead
-            while ($slabEnd != 0) {
-                explicit * int $slabNextPtr = $slabEnd
-                int $prevSlabEnd = * $slabNextPtr
-                int $slabBase = $slabEnd + 8 - 262144
-                ($cur >= $slabBase && $cur <= $slabEnd) ? {
-                    $limitSlot = $slabEnd
-                    $slabEnd = $prevSlabEnd
-                    continue
-                }
-                bool $hasLive = false
-                int $liveBlock = * $head
-                while ($liveBlock != 0) {
-                    ($liveBlock >= $slabBase && $liveBlock < $slabEnd) ? {
-                        $hasLive = true
-                        break
-                    }
-                    explicit * int $liveNext = $liveBlock
-                    $liveBlock = * $liveNext
-                }
-                ($hasLive) ? {
-                    $limitSlot = $slabEnd
-                    $slabEnd = $prevSlabEnd
-                    continue
-                }
-                int $pSlot = $state + 64
-                explicit * int $pHead = $state + 64
-                int $pBlock = * $pHead
-                int $droppedReusable = 0
-                // Temporarily detach this slab's free list. If the platform
-                // cannot unmap it, all blocks must remain available for reuse.
-                int $detached = 0
-                int $tail = 0
-                while ($pBlock != 0) {
-                    explicit * int $pNextPtr = $pBlock
-                    int $pNext = * $pNextPtr
-                    ($pBlock >= $slabBase && $pBlock < $slabEnd) ? {
-                        explicit * int $pSizePtr = $pBlock + 8
-                        $droppedReusable = $droppedReusable + (* $pSizePtr)
-                        explicit * int $pPrevPtr = $pSlot
-                        (* $pPrevPtr) = $pNext
-                        ($tail == 0) ? {
-                            $tail = $pBlock
-                        }
-                        (* $pNextPtr) = $detached
-                        $detached = $pBlock
-                    } : {
-                        $pSlot = $pBlock
-                    }
-                    $pBlock = $pNext
-                }
-                (__joss_os_free_pages($slabBase, 262144) == 0) ? {
+        // Rebuild the seven global chains in one pass under the heap
+        // lock. Local lists stay intact until the OS confirms an unmap.
+        // An empty slab costs constant work even with many free blocks.
+        int $limitSlot = $state + 80
+        int $currentSlab = __joss_mem_read_word($limitSlot)
+        int $slabEnd = $currentSlab
+        ($currentSlab != 0) ? {
+            int $offset = 184
+            while ($offset > 128) {
+                __joss_mem_write_word($currentSlab - $offset, 0)
+                $offset = $offset - 8
+            }
+        }
+        while ($slabEnd != 0) {
+            int $prevSlabEnd = __joss_mem_read_word($slabEnd)
+            ($slabEnd != $currentSlab && __joss_mem_read_word($slabEnd - 8) == 0) ? {
+                int $droppedReusable = __joss_mem_read_word($slabEnd - 16)
+                (__joss_os_free_pages($slabEnd + 8 - 262144, 262144) == 0) ? {
                     (* $reusable) = (* $reusable) - $droppedReusable
-                    explicit * int $limitPrev = $limitSlot
-                    (* $limitPrev) = $prevSlabEnd
+                    __joss_mem_write_word($limitSlot, $prevSlabEnd)
                     (* $reserved) = (* $reserved) - 262144
                     (* $released) = (* $released) + 262144
-                } : {
-                    ($tail != 0) ? {
-                        explicit * int $lastFree = $tail
-                        (* $lastFree) = * $pHead
-                        (* $pHead) = $detached
-                    }
-                    $limitSlot = $slabEnd
+                    $slabEnd = $prevSlabEnd
+                    continue
                 }
-                $slabEnd = $prevSlabEnd
             }
+            int $bin = $slabEnd - 128
+            int $global = $currentSlab - 184
+            while ($bin < $slabEnd - 16) {
+                (__joss_mem_read_word($bin) != 0) ? {
+                    __joss_mem_write_word($bin + 8, __joss_mem_read_word($global))
+                    __joss_mem_write_word($global, $bin)
+                }
+                $bin = $bin + 16
+                $global = $global + 8
+            }
+            $limitSlot = $slabEnd
+            $slabEnd = $prevSlabEnd
         }
     }
     return $removed

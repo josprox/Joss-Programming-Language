@@ -418,6 +418,139 @@ print($after)
 	t.Logf("RSS before and after unrelated read: %d -> %d", before, after)
 }
 
+func TestNative_MemoryWatchdogFragmentationPolicy(t *testing.T) {
+	const source = `
+int $reserved = 25165824
+int $live = 3145728
+int $free = 17825792
+guard (JossMemDiagnostics::classifyOrigin(0, 0, $live, 16777216, 0, 0, 1, 0) != "joss_fragmentation") : { throw "reserve boundary" }
+guard (JossMemDiagnostics::classifyOrigin(0, 0, $reserved >> 2, $reserved, 0, 0, 1, 0) != "joss_fragmentation") : { throw "live boundary" }
+guard (JossMemDiagnostics::classifyOrigin(0, 0, $live, $reserved, 0, 0, 1, 0) == "joss_fragmentation") : { throw "missed low occupancy" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved, $free, $live, false)) : { throw "first check" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved, $free, $live, false)) : { throw "deferred check lost" }
+JossMemDiagnostics::$peakRss = 67108864
+JossMemDiagnostics::recordSweep(true, $reserved, $reserved, true, 33554432)
+guard (!JossMemDiagnostics::droppedAfterPeak(33554432, JossMemDiagnostics::$peakRss)) : { throw "stale peak" }
+guard (JossMemDiagnostics::droppedAfterPeak(16777216, JossMemDiagnostics::$peakRss)) : { throw "next drop" }
+guard (!JossMemDiagnostics::fragmentTrimDue(true, $reserved, $free, $live, false)) : { throw "duplicate sweep" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved, $free, $live, true)) : { throw "pressure ignored" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved + 262144, $free, $live, false)) : { throw "growth ignored" }
+// A 60 KiB transient mapping in the media workload was enough to trigger
+// another preventive sweep every 64 accepts, despite an identical peak.
+JossMemDiagnostics::recordSweep(true, $reserved + 61440, $reserved, false, 33554432)
+JossMemDiagnostics::recordSweep(true, $reserved, $reserved, false, 33554432)
+guard (!JossMemDiagnostics::fragmentTrimDue(true, $reserved + 61440, $free, $live, false)) : { throw "transient mapping" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved + 61441, $free, $live, false)) : { throw "new peak" }
+JossMemDiagnostics::recordSweep(true, $reserved, $reserved + 262144, false, 33554432)
+guard (!JossMemDiagnostics::fragmentTrimDue(true, $reserved + 262144, $free, $live, false)) : { throw "post-sweep peak" }
+guard (JossMemDiagnostics::fragmentTrimDue(true, $reserved, $live - 1, $live, false)) : { throw "insufficient reuse" }
+guard (!JossMemDiagnostics::fragmentTrimDue(false, $reserved, 0, $reserved, false)) : { throw "false positive" }
+print(JossMemDiagnostics::fragmentTrimDue(true, $reserved, $free, $live, false))
+`
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), source, "true")
+}
+
+func TestNative_MemoryWatchdogReusesSparseSlabs(t *testing.T) {
+	// Keep all allocations live during the burst, then retain one string
+	// every 32 entries. Each surviving page is sparse but cannot be moved.
+	const source = `
+public func seedSurvivors(): array<string> {
+    array<string> $values = []
+    array<string> $keep = []
+    int $i = 0
+    while ($i < 10240) {
+        $values[] = str_repeat("x", 1024) . strval($i)
+        ($i % 32 == 0) ? { $keep[] = $values[$i] }
+        $i++
+    }
+    return $keep
+}
+array<string> $kept = seedSurvivors()
+Memory::gcCollect()
+int $i = 0
+while ($i < 4) {
+    JossMemDiagnostics::$watchdogTicks = 63
+    __joss_memory_watchdog_tick()
+    $i++
+}
+print($kept[1] == str_repeat("x", 1024) . "32" && $kept[319] == str_repeat("x", 1024) . "10208")
+`
+	dir := t.TempDir()
+	file := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "watchdog")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	cli := wbBuildJossCLI(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	build := exec.CommandContext(ctx, cli, "build", file, "-o", exe)
+	build.Dir = dir
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build failed: %v\n%s", err, output)
+	}
+	for _, cmd := range []*exec.Cmd{exec.CommandContext(ctx, cli, "run", file), exec.CommandContext(ctx, exe)} {
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "JOSS_MEM_PROFILE=1", "MEMORY_AUTO_TRIM_MB=0")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		log := stderr.String()
+		if err != nil || strings.TrimSpace(string(out)) != "true" || strings.Count(log, "alta fragmentacion de heap") != 4 {
+			t.Fatalf("%v: expected survivors and four alerts, got %v, stdout=%q\n%s", cmd.Args, err, out, log)
+		}
+		profiles, swept, reused := 0, 0, 0
+		for _, line := range strings.Split(log, "\n") {
+			if !strings.HasPrefix(line, "[MEM-PROFILE] RSS: ") {
+				continue
+			}
+			profiles++
+			header, pair, ok := strings.Cut(line, " | pre ")
+			pre, post, paired := strings.Cut(pair, " | post ")
+			if !ok || !paired || !strings.Contains(header, "busy=false") {
+				t.Fatalf("missing isolated profile: %s", line)
+			}
+			read := func(sample, key string) int64 {
+				t.Helper()
+				for _, field := range strings.Fields(sample) {
+					if value, found := strings.CutPrefix(field, key+"="); found {
+						n, err := strconv.ParseInt(value, 10, 64)
+						if err == nil {
+							return n
+						}
+					}
+				}
+				t.Fatalf("missing %s in %s", key, sample)
+				return 0
+			}
+			for _, sample := range []string{pre, post} {
+				live, reserved := read(sample, "live"), read(sample, "reserved")
+				if reserved <= 16<<20 || live >= reserved/4 || read(sample, "reusable") < live || read(sample, "objects") <= 0 || read(sample, "arena") < 0 {
+					t.Fatalf("invalid sparse heap sample: %s", line)
+				}
+			}
+			delta := read(post, "collections") - read(pre, "collections")
+			if read(post, "total_pause_ns") < read(pre, "total_pause_ns") || read(post, "released") < read(pre, "released") {
+				t.Fatalf("nonmonotonic GC counters: %s", line)
+			}
+			switch {
+			case delta == 1 && strings.Contains(header, "requested=true"):
+				swept++
+			case delta == 0 && strings.Contains(header, "requested=false"):
+				reused++
+			default:
+				t.Fatalf("inconsistent watchdog profile: %s", line)
+			}
+		}
+		if profiles != 4 || swept == 0 || reused == 0 {
+			t.Fatalf("%v: expected initial sweep and subsequent reuse; got %d profiles, %d sweeps, %d skipped\n%s", cmd.Args, profiles, swept, reused, log)
+		}
+	}
+}
+
 func TestNative_MemoryWatchdogRearmsAfterRecovery(t *testing.T) {
 	source := `
 print(JossMemDiagnostics::watchRssLimit(1048575, 1));

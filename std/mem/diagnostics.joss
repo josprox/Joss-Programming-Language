@@ -12,6 +12,7 @@ public class JossMemDiagnostics {
     public static int $watchdogTicks = 0
     private static bool $rssWarningActive = false
     private static bool $rssTrimActive = false
+    private static int $checkedReserve = 0
     public static int $prevRss = 0
     public static int $peakRss = 0
     public static int $prevJossHeapBytes = 0
@@ -55,11 +56,34 @@ public class JossMemDiagnostics {
         return $rss > 0 && $peak > 8388608 && $rss < $peak - ($peak >> 2)
     }
 
-    public static func liveBytes(): int {
+    // A sweep cannot move survivors. Keep reporting low occupancy, but do
+    // not sweep the same reusable reserve again just because it is sparse.
+    public static func fragmentTrimDue(bool $fragmented, int $reserved, int $reusable, int $live, bool $pressure): bool {
+        (!$fragmented) ? {
+            JossMemDiagnostics::$checkedReserve = 0
+            return false
+        }
+        return $pressure || $reserved > JossMemDiagnostics::$checkedReserve || $reusable <= 0 || $reusable < $live
+    }
+
+    public static func recordSweep(bool $fragmented, int $before, int $after, bool $dropped, int $rss) : void {
+        // A temporary mapping can be released and allocated again between
+        // every two samples. Remember the highest reserve already tested
+        // in this episode, even if an automatic sweep follows a smaller peak.
+        int $tested = $before > $after ? $before : $after
+        ($fragmented && $tested > JossMemDiagnostics::$checkedReserve) ? {
+            JossMemDiagnostics::$checkedReserve = $tested
+        }
+        ($dropped && $rss > 0) ? {
+            JossMemDiagnostics::$peakRss = $rss
+        }
+    }
+
+    public static func liveBytes() : int {
         return joss_memory_gc_stat_raw(1)
     }
 
-    public static func reservedBytes(): int {
+    public static func reservedBytes() : int {
         return joss_memory_gc_stat_raw(7)
     }
 
@@ -286,9 +310,13 @@ public func __joss_memory_loop_poll() : void {
     joss_memory_gc_collect_raw()
 }
 
-public func __joss_memory_collect_if_due() : void {
+public func __joss_memory_collection_due() : bool {
     int $threshold = joss_memory_gc_stat_raw(5)
-    ($threshold > 0 && joss_memory_gc_stat_raw(1) >= $threshold) ? {
+    return $threshold > 0 && joss_memory_gc_stat_raw(1) >= $threshold
+}
+
+public func __joss_memory_collect_if_due() : void {
+    (__joss_memory_collection_due()) ? {
         JossRequestMetrics::collecting()
         joss_memory_gc_collect_raw()
     }
@@ -297,11 +325,13 @@ public func __joss_memory_collect_if_due() : void {
 // Called by the request lifecycle bridge. Adaptive trend-based GC + OS trim
 // policy owned by Joss (no fixed artificial MB cap required by default).
 public func __joss_memory_watchdog_tick() : void {
-    __joss_memory_collect_if_due()
     JossMemDiagnostics::$watchdogTicks = JossMemDiagnostics::$watchdogTicks + 1
     ((JossMemDiagnostics::$watchdogTicks % 64) != 0) ? {
+        __joss_memory_collect_if_due()
         return
     }
+    int $beforeDue = joss_memory_gc_stat_raw(4)
+    __joss_memory_collect_if_due()
     int $rss = joss_memory_rss_raw()
     ($rss <= 0) ? {
         return
@@ -330,9 +360,17 @@ public func __joss_memory_watchdog_tick() : void {
     bool $trendTrim = (JossMemDiagnostics::$consecutiveRssGrowth >= 5)
     bool $postSpikeDrop = JossMemDiagnostics::droppedAfterPeak($rss, JossMemDiagnostics::$peakRss)
     bool $explicitTrim = JossMemDiagnostics::watchTrimLimit($rss, $trimMb)
+    bool $profile = JossMemDiagnostics::$cachedProfileEnabled
+    int $allocsBefore = $profile ? joss_memory_gc_stat_raw(2) : 0
+    int $activeBefore = $profile ? joss_memory_gc_stat_raw(19) : 0
+    int $parkedBefore = $profile ? joss_memory_gc_stat_raw(11) : 0
+    int $pauseBefore = $profile ? joss_memory_gc_stat_raw(14) : 0
+    int $releasedBefore = $profile ? joss_memory_gc_stat_raw(9) : 0
+    int $cpuBefore = $profile ? __joss_cpu_micros() : 0
     int $liveObjects = joss_memory_gc_stat_raw(0)
     int $liveBytes = joss_memory_gc_stat_raw(1)
     int $reservedBytes = joss_memory_gc_stat_raw(7)
+    int $reusableBytes = joss_memory_gc_stat_raw(8)
     int $arenaBytes = joss_memory_arena_used_raw()
     int $jossHeapBytes = $reservedBytes + $arenaBytes
     int $externalBytes = $rss - $jossHeapBytes
@@ -348,38 +386,68 @@ public func __joss_memory_watchdog_tick() : void {
     JossMemDiagnostics::$prevExternalBytes = $externalBytes
     JossMemDiagnostics::$lastOrigin = $origin
     JossMemDiagnostics::$lastHint = $hint
+    bool $fragmented = $origin == "joss_fragmentation"
+    bool $fragmentTrim = JossMemDiagnostics::fragmentTrimDue($fragmented, $reservedBytes, $reusableBytes, $liveBytes, __joss_memory_under_pressure())
+    bool $dueCollected = $gcRunsNow > $beforeDue
+    bool $requested = !$dueCollected && ($trendTrim || $postSpikeDrop || $explicitTrim || $fragmentTrim || $origin == "external_c_ffi_or_glibc")
+    int $rssBeforeTrim = $rss
+    ($requested) ? {
+        JossRequestMetrics::collecting()
+        joss_memory_gc_collect_raw()
+        $rss = joss_memory_rss_raw()
+    }
+    int $collections = joss_memory_gc_stat_raw(4)
+    int $afterReserved = joss_memory_gc_stat_raw(7)
+    // The collector can defer while other workers are running. Neither a
+    // request nor a zero reclaimed count proves a sweep took place.
+    ($dueCollected || $collections > $gcRunsNow) ? {
+        JossMemDiagnostics::recordSweep($fragmented, $reservedBytes, $afterReserved, $postSpikeDrop, $rss)
+    }
+    ($profile) ? {
+        // Take both sets of scalar readings before formatting any message.
+        // The accept thread cannot freeze workers. Flag overlapping activity
+        // instead of treating a concurrent observation as an isolated sweep.
+        int $afterLive = joss_memory_gc_stat_raw(1)
+        int $afterReusable = joss_memory_gc_stat_raw(8)
+        int $afterObjects = joss_memory_gc_stat_raw(0)
+        int $afterArena = joss_memory_arena_used_raw()
+        int $releasedAfter = joss_memory_gc_stat_raw(9)
+        int $pauseAfter = joss_memory_gc_stat_raw(14)
+        int $maxPauseUs = intval(joss_memory_gc_stat_raw(15) / 1000)
+        int $cpuAfter = __joss_cpu_micros()
+        int $activeAfter = joss_memory_gc_stat_raw(19)
+        int $parkedAfter = joss_memory_gc_stat_raw(11)
+        bool $busy = $activeBefore != $parkedBefore || $activeAfter != $parkedAfter || $allocsBefore != joss_memory_gc_stat_raw(2)
+        string $summary = "[MEM-PROFILE] RSS: " . strval($rss >> 20) . " MiB | live: " . strval($afterLive >> 10) . " KiB | reserved: " . strval($afterReserved >> 20) . " MiB"
+        string $details = " | reusable: " . strval($afterReusable >> 10) . " KiB | objs: " . strval($afterObjects) . " | GC runs: " . strval($collections) . " | maxPause: " . strval($maxPauseUs) . " us | arena: " . strval($afterArena >> 10) . " KiB"
+        string $action = " | tick=" . strval(JossMemDiagnostics::$watchdogTicks) . " due=" . strval($dueCollected) . " requested=" . strval($requested) . " busy=" . strval($busy)
+        string $before = __joss_memory_profile_sample("pre", $rssBeforeTrim, $liveBytes, $reservedBytes, $reusableBytes, $liveObjects, $arenaBytes, $gcRunsNow, $releasedBefore, $pauseBefore, $cpuBefore, $activeBefore, $parkedBefore)
+        string $after = __joss_memory_profile_sample("post", $rss, $afterLive, $afterReserved, $afterReusable, $afterObjects, $afterArena, $collections, $releasedAfter, $pauseAfter, $cpuAfter, $activeAfter, $parkedAfter)
+        cerr($summary . $details . $action . $before . $after)
+    }
     ($trendTrim) ? {
-        cerr("Advertencia watchdog: crecimiento sostenido de RSS detectado (" . strval(JossMemDiagnostics::$consecutiveRssGrowth) . " ciclos consecutivos, RSS: " . strval($rss >> 20) . " MiB, Pico: " . strval(JossMemDiagnostics::$peakRss >> 20) . " MiB, delta_joss: " . strval($jossDeltaKb) . " KiB, delta_externo: " . strval($externalDeltaKb) . " KiB). " . $hint . ". Ejecutando recoleccion preventiva.")
+        cerr("Advertencia watchdog: crecimiento sostenido de RSS detectado (" . strval(JossMemDiagnostics::$consecutiveRssGrowth) . " ciclos consecutivos, RSS: " . strval($rssBeforeTrim >> 20) . " MiB, Pico: " . strval(JossMemDiagnostics::$peakRss >> 20) . " MiB, delta_joss: " . strval($jossDeltaKb) . " KiB, delta_externo: " . strval($externalDeltaKb) . " KiB). " . $hint)
     }
     ($liveObjects < 0 || $liveBytes < 0 || $arenaBytes < 0) ? {
         cerr("JOSS-MEM-CORRUPT: contadores de memoria negativos detectados [objs: " . strval($liveObjects) . " | live: " . strval($liveBytes) . " | arena: " . strval($arenaBytes) . "]")
     }
-    bool $fragmented = ($reservedBytes > 16777216 && $liveBytes >= 0 && ($liveBytes < ($reservedBytes >> 2)))
     ($fragmented) ? {
-        cerr("Advertencia watchdog: alta fragmentacion de heap detectada [live: " . strval($liveBytes >> 20) . " MiB | reserved: " . strval($reservedBytes >> 20) . " MiB]. " . JossMemDiagnostics::originHint("joss_fragmentation", 0, 0, JossMemDiagnostics::$lastRoute) . ". Ejecutando compactacion/GC.")
+        string $status = ($collections > $gcRunsNow || $dueCollected) ? "GC completado" : ($requested ? "GC pospuesto" : "reserva reutilizable")
+        cerr("Advertencia watchdog: alta fragmentacion de heap detectada [live: " . strval($liveBytes >> 20) . " MiB | reserved: " . strval($reservedBytes >> 20) . " MiB]. " . $hint . ". " . $status . ".")
     }
-    ($trendTrim || $postSpikeDrop || $explicitTrim || $fragmented || $origin == "external_c_ffi_or_glibc") ? {
-        int $rssBeforeTrim = $rss
-        JossRequestMetrics::collecting()
-        joss_memory_gc_collect_raw()
-        $rss = joss_memory_rss_raw()
-        int $reclaimedKb = ($rssBeforeTrim > $rss && $rss > 0) ? (($rssBeforeTrim - $rss) >> 10) : 0
-        ($reclaimedKb > 0) ? {
-            cerr("Watchdog trim: liberados " . strval($reclaimedKb) . " KiB al SO (RSS: " . strval($rss >> 20) . " MiB).")
-        }
-        ($postSpikeDrop && $rss > 0) ? {
-            JossMemDiagnostics::$peakRss = $rss
-        }
-    }
-    (JossMemDiagnostics::$cachedProfileEnabled) ? {
-        int $reusableBytes = joss_memory_gc_stat_raw(8)
-        int $collections = joss_memory_gc_stat_raw(4)
-        int $maxPauseUs = joss_memory_gc_stat_raw(15) >> 10
-        cerr("[MEM-PROFILE] RSS: " . strval($rss >> 20) . " MiB | live: " . strval($liveBytes >> 10) . " KiB | reserved: " . strval($reservedBytes >> 20) . " MiB | reusable: " . strval($reusableBytes >> 10) . " KiB | objs: " . strval($liveObjects) . " | GC runs: " . strval($collections) . " | maxPause: " . strval($maxPauseUs) . " us | arena: " . strval($arenaBytes >> 10) . " KiB")
+    ($collections > $gcRunsNow && $rssBeforeTrim > $rss && $rss > 0) ? {
+        cerr("Watchdog trim: descenso de RSS de " . strval(($rssBeforeTrim - $rss) >> 10) . " KiB (RSS: " . strval($rss >> 20) . " MiB).")
     }
     (JossMemDiagnostics::watchRssLimit($rss, $warnMb)) ? {
         cerr("Advertencia: RSS supera el límite de memoria configurado [RSS: " . strval($rss >> 20) . " MiB | Límite: " . strval($warnMb) . " MiB | Arena: " . strval($arenaBytes >> 10) . " KiB]")
     }
+}
+
+private func __joss_memory_profile_sample(string $phase, int $rss, int $live, int $reserved, int $reusable, int $objects, int $arena, int $runs, int $released, int $pause, int $cpu, int $active, int $parked) : string {
+    string $heap = " rss=" . strval($rss) . " live=" . strval($live) . " reserved=" . strval($reserved) . " reusable=" . strval($reusable)
+    string $counts = " objects=" . strval($objects) . " arena=" . strval($arena) . " collections=" . strval($runs) . " released=" . strval($released)
+    string $timing = " total_pause_ns=" . strval($pause) . " cpu_us=" . strval($cpu) . " active=" . strval($active) . " parked=" . strval($parked)
+    return " | " . $phase . $heap . $counts . $timing
 }
 
 public func __joss_memory_check_integrity() : bool {

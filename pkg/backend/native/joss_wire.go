@@ -741,6 +741,9 @@ func attachManagedRuntimeForWire(prog *ir.Program, target Target) ([]*ir.Functio
 		if err := ir.EmitManagedCollections(prog, referenced, registerLabel, emitFn); err != nil {
 			return nil, nil, err
 		}
+		if err := ir.EmitHeapWords(prog, referenced, emitFn); err != nil {
+			return nil, nil, err
+		}
 		if err := ir.EmitCheckedDivision(prog, referenced, emitFn); err != nil {
 			return nil, nil, err
 		}

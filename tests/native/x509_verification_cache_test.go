@@ -157,3 +157,84 @@ print("TLS_CACHE_OK")
 		t.Logf("%s\n%s", cmd, out)
 	}
 }
+
+func TestNativeX509StoreDoesNotFragmentSlabs(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	rootKey := x509TestECDSAKey(t)
+	rootTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "pinned slab test root"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(2 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	root, rootPEM := x509TestSign(t, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey)
+	leafKey := x509TestECDSAKey(t)
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"}, DNSNames: []string{"localhost"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leaf, _ := x509TestSign(t, leafTemplate, root, &leafKey.PublicKey, rootKey)
+	u24 := func(n int) []byte { return []byte{byte(n >> 16), byte(n >> 8), byte(n)} }
+	entry := append(u24(len(leaf.Raw)), leaf.Raw...)
+	entry = append(entry, 0, 0)
+	body := append([]byte{0}, append(u24(len(entry)), entry...)...)
+	wire := append(append([]byte{11}, u24(len(body))...), body...)
+
+	// Force the embedded CA bundle path alongside one explicit test anchor so
+	// both valid verification and embedded-bundle scans exercise the scope
+	// while long-lived JossX509Peer instances are retained on the global slab heap.
+	const src = `
+JossX509Store $store = new JossX509Store()
+guard ($store->loadSystemBundle() > 0) : { throw "missing embedded bundle" }
+guard ($store->addPEMBundle(file_get_contents("ca.pem")) == 1) : { throw "missing explicit root" }
+JossBytes $cert = JossOS::readFileBytes("tls13.bin", 65536)
+
+array<JossX509Peer> $retained = []
+int $i = 0
+while ($i < 12) {
+    // Cache-miss verification across distinct ports + long-lived peer retention.
+    $retained[] = $store->verifyTLS($cert, "localhost", 5000 + $i, 13)
+    // Also exercise the full embedded-bundle scan exception path on a mismatch.
+    try {
+        $store->verifyTLS($cert, "untrusted-" . strval($i) . ".example", 5000 + $i, 13)
+        throw "accepted wrong host"
+    } catch ($err) {
+        guard (strpos(strval($err), "No trusted X.509 anchor") !== false) : {
+            throw "unexpected error: " . strval($err)
+        }
+    }
+    $i++
+}
+Memory::gcCollect()
+map<string, int> $stats = Memory::gcStats()
+int $reserved = $stats["bytes_reserved"]
+print("reserved_bytes=" . strval($reserved))
+print("retained=" . strval(count($retained)))
+guard ($reserved < 8388608) : { throw "slab fragmentation exceeded 8 MiB: " . strval($reserved) }
+print("X509_NO_FRAGMENTATION_OK")
+`
+	for file, data := range map[string][]byte{"main.joss": []byte(src), "ca.pem": rootPEM, "tls13.bin": wire} {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "main.joss")
+	bin, log, err := wbBuildWithCLI(t, dir, path, "x509_no_fragmentation", "native")
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, log)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Dir = dir
+	cmd.Env = x509CleanBundleEnv()
+	outBytes, err := cmd.CombinedOutput()
+	out := string(outBytes)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(out), "X509_NO_FRAGMENTATION_OK") {
+		t.Fatalf("%s: %v\n%s", cmd, err, out)
+	}
+	if strings.Contains(out, "alta fragmentacion") {
+		t.Fatalf("unexpected heap fragmentation warning:\n%s", out)
+	}
+	t.Logf("%s", out)
+}

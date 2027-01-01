@@ -150,6 +150,70 @@ private func probeFree(int $base, int $bytes): int {
 `
 }
 
+// Exercise the runtime allocator in isolation so a poll or a temporary
+// allocated by the test itself cannot change the order of its free lists.
+func TestNativeHeapReusesExactClassAcrossSlabs(t *testing.T) {
+	body, _, found := strings.Cut(managedHeapProbeSource(t), "private func failMapping(")
+	if !found {
+		t.Fatal("missing physical allocation hook")
+	}
+	source := body + `
+private class ProbePages {
+    public static bool $failOnce = true
+}
+private func failMapping(int $bytes): int {
+    return __joss_os_alloc_pages($bytes)
+}
+private func probeFree(int $base, int $bytes): int {
+    (ProbePages::$failOnce) ? {
+        ProbePages::$failOnce = false
+        return -1
+    }
+    return __joss_os_free_pages($base, $bytes)
+}
+public func main(): int {
+    int $state = __joss_raw_allocate(256, 1)
+    guard ($state != 0) : { return 1 }
+    int $metrics = $state + 96
+    int $i = 0
+    while ($i < 257) {
+        guard (probeHeap(64, $state, $metrics, 4096) != 0) : { return 2 }
+        $i++
+    }
+    int $wide = probeHeap(4096, $state, $metrics, 4096)
+    guard ($wide != 0) : { return 3 }
+    __joss_mem_write_word($wide, 42)
+    __joss_mem_write_word($wide - 8, __joss_bit_or(__joss_mem_read_word($wide - 8), 8))
+    guard (probeSweep($state, $metrics) == 258) : { return 4 }
+    int $cursor = __joss_mem_read_word($state + 72)
+    int $again = probeHeap(4096, $state, $metrics, 4096)
+    guard ($again == $wide && __joss_mem_read_word($state + 72) == $cursor) : { return 5 }
+    guard (__joss_mem_read_word($again) == 0 && __joss_bit_and(__joss_mem_read_word($again - 8), 15) == 0) : { return 6 }
+    guard (__joss_mem_read_word($metrics + 40) == 257 * 64) : { return 7 }
+    guard (probeSweep($state, $metrics) == 1) : { return 8 }
+    int $small = probeHeap(64, $state, $metrics, 4096)
+    guard ($small != 0 && $small != $wide && __joss_mem_read_word($small - 16) == 64) : { return 9 }
+    __joss_mem_write_word($small, 4242)
+    __joss_mem_write_word($small - 8, __joss_bit_or(__joss_mem_read_word($small - 8), 5))
+    while (__joss_mem_read_word($metrics + 32) < 524288) {
+        guard (probeHeap(4096, $state, $metrics, 4096) != 0) : { return 10 }
+    }
+    guard (probeSweep($state, $metrics) > 0 && __joss_mem_read_word($small) == 4242) : { return 11 }
+    guard (__joss_bit_and(__joss_mem_read_word($small - 8), 15) == 4 && __joss_mem_read_word($metrics + 32) == 524288) : { return 12 }
+    guard (probeSweep($state, $metrics) == 1 && !ProbePages::$failOnce && __joss_mem_read_word($metrics + 32) == 524288) : { return 13 }
+    int $reusable = __joss_mem_read_word($metrics + 40)
+    int $retry = probeHeap(64, $state, $metrics, 4096)
+    guard ($retry != 0 && __joss_mem_read_word($metrics + 40) == $reusable - 64) : { return 14 }
+    guard (probeSweep($state, $metrics) == 1 && __joss_mem_read_word($metrics + 32) == 262144) : { return 15 }
+    guard (__joss_mem_read_word($metrics + 48) == 262144 && __joss_mem_read_word($metrics + 40) == 4096) : { return 16 }
+    guard (probeHeap(4096, $state, $metrics, 4096) != 0 && __joss_mem_read_word($metrics + 40) == 0) : { return 17 }
+    guard (probeReleaseHeap($state) == 1) : { return 18 }
+    __joss_raw_release($state)
+    return 0
+}`
+	assertNativeProbeSuccess(t, lowerTestProgram(t, source, "<std/mem/reuse_class_probe.joss>", backend.HostTarget(), true))
+}
+
 func TestNativeHeapReleaseIncludesRecycledSlabs(t *testing.T) {
 	source := managedHeapProbeSource(t) + `
 public func main(): int {

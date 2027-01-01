@@ -98,7 +98,7 @@ CORS_WEB="https://app.example.com"
 ## Observability and memory
 
 - `JOSS_VERBOSE_METRICS="1"`: always prints the full telemetry line (CPU/RAM/GC/SQL/HTTP) and periodic `[CPU]` windows even when there are no anomalies. Without it, logs stay compact and emit structured JSON automatically only on anomalies or `5xx` errors.
-- `JOSS_MEM_PROFILE="1"`: enables detailed memory profiling.
+- `JOSS_MEM_PROFILE="1"` logs `[MEM-PROFILE]` every 64 accepted HTTP connections when a valid RSS reading is available. The summary reflects the final sample. `pre` and `post` bracket the preventive check. Sizes are in bytes, `total_pause_ns` accumulates pauses in nanoseconds and `cpu_us` reports cumulative process CPU time in microseconds. `busy=true` indicates observed concurrent activity. Arena usage refers to the thread accepting connections.
 - `MEMORY_WARN_MB`: MiB threshold for emitting memory usage warnings.
 - `MEMORY_AUTO_TRIM_MB`: MiB threshold for triggering automatic memory trimming.
 

@@ -189,6 +189,8 @@ El driver de sesiones `memory` conserva una copia por sesión, libera la copia a
 
 Con `MEMORY_WARN_MB`, el servidor emite una advertencia al alcanzar el límite de RSS en MiB. Vuelve a advertir después de observar una recuperación por debajo del límite y un nuevo cruce. El límite opcional `MEMORY_AUTO_TRIM_MB` solicita un recorte por cruce.
 
+El servidor avisa de baja ocupación cuando reserva más de 16 MiB de heap y los bytes vivos ocupan menos de un cuarto. Un aviso no demuestra una fuga. Tras un barrido confirmado, el servidor evita repetirlo por el mismo motivo si la reserva no supera el máximo ya comprobado en ese episodio y la capacidad reutilizable cubre los bytes vivos. Sigue avisando y responde a presión de memoria o a crecimiento sostenido del RSS. Compare `collections` antes y después de una solicitud de GC para saber si se completó. Tras una caída del RSS, el servidor actualiza el pico de referencia cuando se confirma el barrido.
+
 | Firma | Contrato |
 |---|---|
 | `System::env(clave,[default])` | Valor de r.Env o default. |

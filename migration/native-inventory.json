@@ -5386,7 +5386,7 @@
         "std/mem/diagnostics.joss:__joss_host_Memory_gcStats",
         "std/mem/diagnostics.joss:__joss_host_Memory_trim",
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
-        "std/mem/diagnostics.joss:__joss_memory_collect_if_due",
+        "std/mem/diagnostics.joss:__joss_memory_collection_due",
         "std/mem/diagnostics.joss:__joss_memory_loop_poll",
         "std/mem/diagnostics.joss:__joss_memory_under_pressure",
         "std/mem/diagnostics.joss:__joss_memory_watchdog_tick",
@@ -5483,6 +5483,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/auth/x509_store.joss:JossX509Store_verifiedAnchorValidThrough",
         "std/compiler/native/host/bridge.joss:__joss_backend_mailbox_run",
         "std/database/mysql_native.joss:__joss_mysql_send_full_password",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_buildOwnedSnapshot",
@@ -5504,6 +5505,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/auth/x509_store.joss:JossX509Store_verifiedAnchorValidThrough",
         "std/compiler/native/host/bridge.joss:__joss_backend_mailbox_run",
         "std/database/mysql_native.joss:__joss_mysql_send_full_password",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_dropSnapshot",
@@ -5526,6 +5528,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/auth/x509_store.joss:JossX509Store_verifiedAnchorValidThrough",
         "std/database/mysql_native.joss:__joss_mysql_send_full_password",
         "std/http/runtime_helpers.joss:JossSessionRuntimeState_buildOwnedSnapshot",
         "std/system/cache.joss:JossCache_put"
@@ -15015,6 +15018,8 @@
           ],
           "references": [
             "__joss_managed_heap_link",
+            "__joss_mem_read_word",
+            "__joss_mem_write_word",
             "__joss_os_alloc_pages"
           ]
         }
@@ -15102,6 +15107,8 @@
             "__joss_managed_heap_sweep"
           ],
           "references": [
+            "__joss_mem_read_word",
+            "__joss_mem_write_word",
             "__joss_os_free_pages"
           ]
         }
@@ -21667,6 +21674,7 @@
         "std/auth/x509_store.joss:JossX509Store_defaultStore",
         "std/auth/x509_store.joss:JossX509Store_loadSystemBundle",
         "std/auth/x509_store.joss:JossX509Store_tlsOrigin",
+        "std/auth/x509_store.joss:JossX509Store_verifiedAnchorValidThrough",
         "std/cli/tester.joss:JossTestRunner_runSuite",
         "std/collections/builtins_host.joss:__joss_builtin_in_array",
         "std/collections/builtins_host.joss:__joss_builtin_is_numeric",
@@ -21987,6 +21995,7 @@
         "std/mem/diagnostics.joss:__joss_host_Memory_report",
         "std/mem/diagnostics.joss:__joss_host_Memory_sizeOf",
         "std/mem/diagnostics.joss:__joss_memory_check_integrity",
+        "std/mem/diagnostics.joss:__joss_memory_profile_sample",
         "std/mem/diagnostics.joss:__joss_memory_watchdog_tick",
         "std/mem/gc.joss:JossGC_addEdge",
         "std/mem/gc.joss:JossGC_addRoot",

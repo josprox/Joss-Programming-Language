@@ -417,7 +417,16 @@ private class JossHttpWorkers {
         return $this->outstanding == 0 && !$this->retiring
     }
 
-    private func setRetiring(bool $value): void {
+    public func drainDemand(): int {
+        ($this->started < 2) ? {
+            return 0
+        }
+        fn_Mutex_lock($this->lock)
+        defer fn_Mutex_unlock($this->lock)
+        return $this->outstanding
+    }
+
+    private func setRetiring(bool $value) : void {
         fn_Mutex_lock($this->lock)
         defer fn_Mutex_unlock($this->lock)
         $this->retiring = $value
@@ -530,6 +539,10 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
     array $peers = [null]
     int $active = 0
     int $previous = time()
+    int $drainStart = - 1
+    int $remaining = 0
+    int $resumeAt = 0
+    bool $dispatched = false
     while (true) {
         check_cancellation()
         while (true) {
@@ -559,27 +572,87 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
             }
             __joss_ready_set($base, $stride, $active, $peer->socket)
         }
-        int $events = __joss_ready_wait($base, $active + 1, $base + $bytes, 20)
+        // Under continuous traffic there may never be a point where every
+        // worker has returned to recv. Give outstanding handlers a chance to
+        // finish before dispatching more peers. Never wait on a handler: it
+        // may itself need another request to complete.
+        bool $draining = false
+        bool $stalled = false
+        bool $checkDrain = $drainStart >= 0 || ($dispatched && $active > 0 && __joss_memory_collection_due())
+        ($checkDrain) ? {
+            ($drainStart < 0) ? {
+                __joss_memory_collect_if_due()
+                $dispatched = false
+            }
+            int $demand = 0
+            ($pool != null) ? {
+                $demand = $pool->drainDemand()
+            }
+            ($demand > 0 && __joss_memory_collection_due()) ? {
+                int $stamp = __joss_clock_monotonic_ns()
+                // No dispatch during a drain. Only completed work can extend
+                // this window, at most once per outstanding request.
+                ($drainStart < 0 || $demand < $remaining) ? {
+                    $drainStart = $stamp
+                    $remaining = $demand
+                }
+                $draining = $stamp > 0 && $stamp >= $drainStart && $stamp - $drainStart < 20000000
+                $stalled = !$draining && $stamp > 0
+            }
+            (!$draining && $drainStart >= 0) ? {
+                __joss_memory_collect_if_due()
+                $drainStart = - 1
+            }
+        }
+        int $watched = $draining ? 1 : $active + 1
+        int $events = __joss_ready_wait($base, $watched, $base + $bytes, $draining ? 1 : 20)
         ($events == - 4) ? {
             continue
         }
-        guard ($events >= 0 && $events <= $active + 1) : {
+        guard ($events >= 0 && $events <= $watched) : {
             throw "HTTP poll failed"
         }
-        ($events == 0) ? {
+        (!$draining && $events == 0) ? {
             __joss_memory_collect_if_due()
         }
         bool $accepting = __joss_ready_event($base, $stride, 0)
         ($accepting) ? {
             $events--
         }
+        // Let a dependent handler advance even when no worker finished.
+        // Resume the descending scan at the next slot, so new arrivals at
+        // the tail cannot continually jump ahead of already readable peers.
+        int $single = 0
+        ($stalled && $events > 0) ? {
+            int $left = $active
+            while ($left > 0) {
+                ($resumeAt <= 0 || $resumeAt > $active) ? {
+                    $resumeAt = $active
+                }
+                int $candidate = $resumeAt
+                $resumeAt--
+                (__joss_ready_event($base, $stride, $candidate)) ? {
+                    $single = $candidate
+                    break
+                }
+                $left--
+            }
+        }
         int $now = time()
-        bool $expire = $now != $previous
-        $previous = $now
+        bool $expire = !$draining && $now != $previous
+        ($expire) ? {
+            $previous = $now
+        }
         // Walk backwards so removing an entry cannot skip an unread event.
-        int $index = $active
+        // A listener-only poll leaves stale event flags on every peer.
+        int $index = $draining ? 0 : $active
         while ($index > 0 && ($expire || $events > 0)) {
             bool $ready = __joss_ready_event($base, $stride, $index)
+            ($ready && $single > 0 && $index != $single) ? {
+                $events--
+                $index--
+                continue
+            }
             ($ready || $expire) ? {
                 JossHttpPeer $nextPeer = $peers[$index]
                 ($ready || ($nextPeer->ws == null && $now - $nextPeer->since > 30)) ? {
@@ -596,6 +669,7 @@ public func __joss_http_serve_concurrent(Socket $server, mixed $handler, bool $s
                         $events--
                         ($pool != null) ? {
                             $pool->dispatch($nextPeer, $handler, $buffered)
+                            $dispatched = true
                         } : {
                             $nextPeer->serve($handler, $buffered)
                         }

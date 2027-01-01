@@ -180,6 +180,8 @@ The `memory` session driver keeps a snapshot per session, releases the previous 
 
 With `MEMORY_WARN_MB`, the server warns when RSS reaches the limit in MiB. It warns again after observing a recovery below the limit and another crossing. The optional `MEMORY_AUTO_TRIM_MB` limit requests one trim per crossing.
 
+The server warns about low occupancy when the reserved heap exceeds 16 MiB and live bytes occupy less than a quarter of it. A warning alone does not establish a leak. After a confirmed sweep, the server avoids repeating it for the same reason while the reserve stays within the peak already checked in that episode and reusable capacity covers the live bytes. It continues to warn and responds to memory pressure or sustained RSS growth. Compare `collections` before and after a GC request to check whether it completed. After a drop in RSS, the server updates the reference peak once a sweep is confirmed.
+
 | Signature | Contract |
 |---|---|
 | `System::env(clave,[default])` | Value of r.Env or default. |

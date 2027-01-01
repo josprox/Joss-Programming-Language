@@ -2,6 +2,31 @@ package ir
 
 import "testing"
 
+func TestHeapWordsReuseCanonicalOwners(t *testing.T) {
+	prog := NewProgram("direct")
+	const read, write = "__joss_mem_read_word", "__joss_mem_write_word"
+	refs := map[string]bool{read: true}
+	var emitted []*Function
+	link := func() error {
+		return EmitHeapWords(prog, func(names ...string) bool { return refs[names[0]] }, func(f *Function) error {
+			emitted = append(emitted, f)
+			return nil
+		})
+	}
+	if err := link(); err != nil || len(emitted) != 1 || emitted[0].Name != read || len(prog.Functions) != 0 {
+		t.Fatalf("isolated read: %v, owners %v", err, emitted)
+	}
+	prog.AddFunction(emitted[0])
+	refs[write] = true
+	if err := link(); err != nil || len(emitted) != 2 || emitted[1].Name != write {
+		t.Fatalf("reuse read and emit write: %v, owners %v", err, emitted)
+	}
+	prog.Functions[read] = NewFunction(read, TypeI64)
+	if err := link(); err == nil {
+		t.Fatal("accepted an untrusted byte-view owner")
+	}
+}
+
 func TestManagedArrayRuntimeIsolation(t *testing.T) {
 	prog := NewProgram("direct")
 	main := NewFunction("main", TypeI64)
