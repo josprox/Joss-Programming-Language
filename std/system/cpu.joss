@@ -26,9 +26,9 @@ public class CPUWatch {
         }
     }
 
-    // Snapshot deltas belong to the whole process, including overlapping workers.
+    // Snapshot deltas measure the worker thread handling this request.
     public static func requestMetrics(float $start, int $cpu, int $rss, int $pauseNs): string {
-        int $end = CPUWatch::micros()
+        int $end = CPUWatch::threadMicros()
         int $elapsed = intval((microtime(true) - $start) * 1000000.0)
         int $after = Memory::rss()
         string $percent = "n/a"
@@ -60,11 +60,16 @@ public class CPUWatch {
         return __joss_cpu_micros()
     }
 
+    public static func threadMicros() : int {
+        int $ns = __joss_clock_thread_cpu_ns()
+        return ($ns >= 0) ? intval($ns / 1000) : - 1
+    }
+
     public func baselineMicros() : int {
         return $this->baseline
     }
 
-    public func observe(int $cpuUs, int $elapsedUs, int $units, int $limit = 80) : string {
+    public func observe(int $cpuUs, int $elapsedUs, int $units, int $limit = 80): string {
         ($cpuUs < 0 || $elapsedUs <= 0 || $units < 0 || $limit <= 0) ? {
             $this->streak = 0
             $this->reason = ""
@@ -230,7 +235,7 @@ public class JossRequestMetrics {
     }
 
     public func recordJSON(bool $decode, int $start) : void {
-        int $end = CPUWatch::micros()
+        int $end = CPUWatch::threadMicros()
         int $delta = $start >= 0 && $end >= $start ? $end - $start : - 1
         $this->recordJSONCost($decode, $delta)
     }

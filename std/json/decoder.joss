@@ -6,7 +6,7 @@ public class JSONDecoder {
         ($trace == null) ? {
             return JSONDecoder::decodeInput($source, false)
         }
-        int $sample = CPUWatch::micros()
+        int $sample = CPUWatch::threadMicros()
         mixed $value = JSONDecoder::decodeInput($source, false)
         $trace->recordJSON(true, $sample)
         return $value

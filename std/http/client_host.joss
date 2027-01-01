@@ -9,17 +9,17 @@ private func __joss_http_client_request(string $method, string $url, mixed $body
     ($trace == null) ? {
         return __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers, $throwReadError)
     }
-    float $started = microtime(true)
-    int $sample = CPUWatch::micros()
+    int $startedNs = __joss_clock_monotonic_ns()
+    int $sampleCpuNs = __joss_clock_thread_cpu_ns()
     map $result = {
 }
 try {
     $result = __joss_host_Http_request_impl($method, $url, $bodyOrOpts, $headers, $throwReadError)
 }  catch ($failure) {
-    $trace->record(true, $started, $sample)
+    $trace->recordNs(true, $startedNs, $sampleCpuNs)
     throw $failure
 }
-$trace->record(true, $started, $sample)
+$trace->recordNs(true, $startedNs, $sampleCpuNs)
 return $result
 }
 

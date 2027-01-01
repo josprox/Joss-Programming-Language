@@ -270,7 +270,7 @@ private static func readHttpRequest(Socket $client, string $request) : string {
             $heapBefore = joss_memory_gc_stat_raw(7) + joss_memory_arena_used_raw()
             $rss = Memory::rss()
             $start = microtime(true)
-            $cpu = CPUWatch::micros()
+            $cpu = CPUWatch::threadMicros()
         }
         ($prof) ? {
             $gcAllocBytes = joss_memory_gc_stat_raw(6) + joss_memory_arena_used_raw()

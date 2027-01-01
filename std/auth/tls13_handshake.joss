@@ -121,7 +121,7 @@ public class JossTLS13Handshake {
         }
     }
 
-    public static func certificates(JossBytes $message): array<JossX509RSA> {
+    private static func parseCertificates(JossBytes $message, bool $leafOnly): array<JossX509RSA> {
         int $total = $message->len()
         guard ($total >= 8 && $message->readU8(4) == 0 && self::readU24($message, 5) == $total - 8) : {
             throw "Invalid TLS Certificate context or length"
@@ -143,8 +143,23 @@ public class JossTLS13Handshake {
                 throw "TLS certificate extension was not negotiated"
             }
             $offset += 2
+            ($leafOnly) ? {
+                return $certificates
+            }
         }
         return $certificates
+    }
+
+    public static func certificates(JossBytes $message) : array<JossX509RSA> {
+        return self::parseCertificates($message, false)
+    }
+
+    public static func leafCertificate(JossBytes $message): JossX509RSA {
+        array<JossX509RSA> $certificates = self::parseCertificates($message, true)
+        guard (count($certificates) > 0) : {
+            throw "X.509 server certificate chain is empty"
+        }
+        return $certificates[0]
     }
 
     public static func parseCertificateVerify(JossBytes $message): JossTLS13CertVerify {

@@ -145,7 +145,7 @@ public class JossTLS12Handshake {
         return new JossTLS12ServerHello($suite, $message->slice(6, 32)->data, $message->slice(39, $session)->data)
     }
 
-    public static func certificates(JossBytes $message): array<JossX509RSA> {
+    private static func parseCertificates(JossBytes $message, bool $leafOnly): array<JossX509RSA> {
         int $total = $message->len()
         guard ($total >= 7 && JossTLS13Handshake::readU24($message, 4) == $total - 7) : {
             throw "Invalid TLS 1.2 certificate list length"
@@ -163,8 +163,23 @@ public class JossTLS12Handshake {
             }
             $certificates[] = new JossX509RSA($message->slice($offset, $length))
             $offset += $length
+            ($leafOnly) ? {
+                return $certificates
+            }
         }
         return $certificates
+    }
+
+    public static func certificates(JossBytes $message) : array<JossX509RSA> {
+        return self::parseCertificates($message, false)
+    }
+
+    public static func leafCertificate(JossBytes $message): JossX509RSA {
+        array<JossX509RSA> $certificates = self::parseCertificates($message, true)
+        guard (count($certificates) > 0) : {
+            throw "X.509 server certificate chain is empty"
+        }
+        return $certificates[0]
     }
 
     public static func peerKey(JossBytes $message, JossX509RSA $leaf, array<int> $clientRandom, array<int> $serverRandom, int $suite = 0): JossTLS12PeerKey {

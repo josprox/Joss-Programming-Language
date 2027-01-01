@@ -130,7 +130,7 @@ public class JSONEncoder {
         ($trace == null) ? {
             return JSONEncoder::encodeValue($value)
         }
-        int $sample = CPUWatch::micros()
+        int $sample = CPUWatch::threadMicros()
         string $text = JSONEncoder::encodeValue($value)
         $trace->recordJSON(false, $sample)
         return $text

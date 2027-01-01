@@ -458,10 +458,6 @@ public class JossX509Store {
         guard ($message->readU8(0) == 11 && JossTLS13Handshake::readU24($message, 1) == $length - 4) : {
             throw "Invalid TLS Certificate type or length"
         }
-        array<JossX509RSA> $chain = ($version == 13) ? JossTLS13Handshake::certificates($message) : JossTLS12Handshake::certificates($message)
-        guard (count($chain) > 0) : {
-            throw "X.509 server certificate chain is empty"
-        }
         // Fixed 32-byte digest, one protocol byte and the unambiguous origin.
         array<int> $binding = __joss_sha256_bytes($message->data)
         $binding[] = $version
@@ -470,12 +466,17 @@ public class JossX509Store {
         }
         array<int> $fingerprint = __joss_sha256_bytes($binding)
         int $now = time()
-        int $started = __joss_clock_monotonic_ns()
         JossTLSIdentity? $hit = $this->lookup($origin, $fingerprint, $now)
         ($hit != null) ? {
             (self::usable($hit, $origin, $now)) ? {
-                return new JossX509Peer($chain[0], $hit)
+                JossX509RSA $leaf = ($version == 13) ? JossTLS13Handshake::leafCertificate($message) : JossTLS12Handshake::leafCertificate($message)
+                return new JossX509Peer($leaf, $hit)
             }
+        }
+        int $started = __joss_clock_monotonic_ns()
+        array<JossX509RSA> $chain = ($version == 13) ? JossTLS13Handshake::certificates($message) : JossTLS12Handshake::certificates($message)
+        guard (count($chain) > 0) : {
+            throw "X.509 server certificate chain is empty"
         }
         int $anchorValidThrough = $this->verifiedAnchorValidThrough($chain, $host, $now)
         int $expiry = $now + 300
@@ -513,7 +514,7 @@ public class JossX509Store {
 
     // Run anchor decoding and cryptographic chain checks inside a disposable
     // owned scope so temporary ASN.1/bigint/PEM objects never pin global slabs.
-    private func verifiedAnchorValidThrough(array<JossX509RSA> $chain, string $host, int $now) : int {
+    private func verifiedAnchorValidThrough(array<JossX509RSA> $chain, string $host, int $now): int {
         int $verifyScope = joss_owned_scope_begin()
         try {
             JossX509RSA $anchor = $this->verifiedAnchor($chain, $host, $now)
