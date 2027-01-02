@@ -82,6 +82,9 @@ func WalkBodyChildren(node Node, skipClosures bool, walk func(Node)) {
 			for _, k := range arm.Keys {
 				walk(k)
 			}
+			if arm.Guard != nil {
+				walk(arm.Guard)
+			}
 			walk(arm.Value)
 		}
 	case *MemberExpression:

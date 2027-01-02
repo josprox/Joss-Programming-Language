@@ -267,12 +267,14 @@ func (a *Analyzer) inferExpressionNode(expression parser.Expression, current *sc
 		hasDefault := false
 		coveredCases := make(map[string]bool)
 		for _, arm := range node.Arms {
-			if arm.IsDefault {
+			if arm.IsDefault && arm.Guard == nil {
 				hasDefault = true
 			}
 			for _, key := range arm.Keys {
 				if identifier, ok := key.(*parser.Identifier); ok && identifier.Value == "default" {
-					hasDefault = true
+					if arm.Guard == nil {
+						hasDefault = true
+					}
 					continue
 				}
 				a.inferExpression(key, current)

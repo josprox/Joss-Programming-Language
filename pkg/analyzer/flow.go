@@ -17,7 +17,7 @@ func expressionTerminatesCallable(expression parser.Expression) bool {
 		}
 		hasDefault := false
 		for _, arm := range node.Arms {
-			hasDefault = hasDefault || arm.IsDefault
+			hasDefault = hasDefault || (arm.IsDefault && arm.Guard == nil)
 			if !expressionTerminatesCallable(arm.Value) {
 				return false
 			}

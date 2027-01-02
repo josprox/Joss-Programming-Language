@@ -920,6 +920,9 @@ func (a *Analyzer) checkMemExprWithFieldAccess(path string, expr parser.Expressi
 			for _, key := range arm.Keys {
 				a.checkMemExpr(path, key, branch, unsafeDepth, regionDepth, goDepth, blockDepth)
 			}
+			if arm.Guard != nil {
+				a.checkMemExpr(path, arm.Guard, branch, unsafeDepth, regionDepth, goDepth, blockDepth)
+			}
 			a.checkMemExpr(path, arm.Value, branch, unsafeDepth, regionDepth, goDepth, blockDepth)
 			mergeMemRisk(result, branch)
 		}
@@ -1938,6 +1941,9 @@ func escapeAnalyzeExpr(expr parser.Expression, vars map[string]*escapeVarInfo, e
 		for _, arm := range e.Arms {
 			for _, k := range arm.Keys {
 				escapeAnalyzeExpr(k, vars, false, depth, all)
+			}
+			if arm.Guard != nil {
+				escapeAnalyzeExpr(arm.Guard, vars, false, depth, all)
 			}
 			escapeAnalyzeExpr(arm.Value, vars, escapeCtx, depth, all)
 		}

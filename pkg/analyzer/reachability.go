@@ -707,8 +707,14 @@ func (ctx *reachabilityContext) scanNode(node parser.Node) {
 		ctx.markFunctionLive("__joss_builtin_strict_equal")
 		ctx.scanNode(n.Subject)
 		for _, arm := range n.Arms {
+			if arm.ExtendsType != "" {
+				ctx.markClassLive(arm.ExtendsType)
+			}
 			for _, k := range arm.Keys {
 				ctx.scanNode(k)
+			}
+			if arm.Guard != nil {
+				ctx.scanNode(arm.Guard)
 			}
 			ctx.scanNode(arm.Value)
 		}
