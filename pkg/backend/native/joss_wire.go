@@ -1656,18 +1656,40 @@ func wireAllocSites(prog *ir.Program, allFuncs map[string]*ir.Function) {
 							}
 						}
 						if id := tagSite(effOrig, fn.Name); id > 0 {
-							if updated == nil {
-								updated = make([]ir.Instruction, 0, len(blk.Instructions)+4)
-								updated = append(updated, blk.Instructions[:i]...)
+							alreadyTagged := false
+							if i+1 < len(blk.Instructions) {
+								if c, ok := blk.Instructions[i+1].(*ir.CallInst); ok && c.Callee == tagCallee {
+									alreadyTagged = true
+								} else if cast, ok := blk.Instructions[i+1].(*ir.CastInst); ok && cast.Val == dest && cast.TargetType.Kind == ir.TypeKindI64 && i+2 < len(blk.Instructions) {
+									if c, ok := blk.Instructions[i+2].(*ir.CallInst); ok && c.Callee == tagCallee {
+										alreadyTagged = true
+									}
+								}
 							}
-							updated = append(updated, inst)
-							tmp := fn.NewTemp(ir.TypeI64, "site_tag")
-							updated = append(updated, &ir.CallInst{
-								Dest:   tmp,
-								Callee: tagCallee,
-								Args:   []ir.Value{dest, &ir.ConstInt{Val: id}},
-							})
-							continue
+							if !alreadyTagged {
+								if updated == nil {
+									updated = make([]ir.Instruction, 0, len(blk.Instructions)+4)
+									updated = append(updated, blk.Instructions[:i]...)
+								}
+								updated = append(updated, inst)
+								arg0 := dest
+								if dest.Type().Kind != ir.TypeKindI64 {
+									ptrI64 := fn.NewTemp(ir.TypeI64, "site_ptr")
+									updated = append(updated, &ir.CastInst{
+										Dest:       ptrI64,
+										Val:        dest,
+										TargetType: ir.TypeI64,
+									})
+									arg0 = ptrI64
+								}
+								tmp := fn.NewTemp(ir.TypeI64, "site_tag")
+								updated = append(updated, &ir.CallInst{
+									Dest:   tmp,
+									Callee: tagCallee,
+									Args:   []ir.Value{arg0, ir.NewConstInt(id, ir.TypeI64)},
+								})
+								continue
+							}
 						}
 					}
 				}
@@ -1794,7 +1816,7 @@ func buildAllocSiteLabelFn(sites []allocSiteEntry) *ir.Function {
 			Dest:  cmpEq,
 			Op:    ir.OpCmpEq,
 			Left:  idParam,
-			Right: &ir.ConstInt{Val: entry.id},
+			Right: ir.NewConstInt(entry.id, ir.TypeI64),
 		})
 		hitBlk := fn.NewBlock("site_hit")
 		hitBlk.SetTerminator(&ir.ReturnTerminator{Val: &ir.ConstString{Val: entry.label}})
@@ -1817,7 +1839,7 @@ func buildAllocSiteLabelFn(sites []allocSiteEntry) *ir.Function {
 			Dest:  cmpLt,
 			Op:    ir.OpCmpLt,
 			Left:  idParam,
-			Right: &ir.ConstInt{Val: entry.id},
+			Right: ir.NewConstInt(entry.id, ir.TypeI64),
 		})
 		leftBlk := fn.NewBlock("site_lo")
 		rightBlk := fn.NewBlock("site_hi")
