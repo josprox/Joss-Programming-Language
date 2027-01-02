@@ -999,28 +999,47 @@ func (p *Parser) parseMatchExpression() Expression {
 		}
 
 		var keys []Expression
-		for {
-			if p.curTokenIs(NEWLINE) {
-				p.nextToken()
-				continue
+		extendsType := ""
+		var guardExp Expression
+		if p.curTokenIs(EXTENDS) {
+			if !p.expectPeek(IDENT) {
+				return nil
 			}
-
-			if p.curTokenIs(DEFAULT) {
-				keys = append(keys, &Identifier{Token: p.curToken, Value: "default"})
-			} else {
-				keyExp := p.parseExpression(LOWEST)
-				if keyExp == nil {
-					return nil
+			extendsType = p.curToken.Literal
+		} else {
+			for {
+				if p.curTokenIs(NEWLINE) {
+					p.nextToken()
+					continue
 				}
-				keys = append(keys, keyExp)
-			}
 
-			if p.peekTokenIs(COMMA) {
-				p.nextToken() // curToken is COMMA
-				p.nextToken() // curToken is start of next key
-				continue
+				if p.curTokenIs(DEFAULT) {
+					keys = append(keys, &Identifier{Token: p.curToken, Value: "default"})
+				} else {
+					keyExp := p.parseExpression(LOWEST)
+					if keyExp == nil {
+						return nil
+					}
+					keys = append(keys, keyExp)
+				}
+
+				if p.peekTokenIs(COMMA) {
+					p.nextToken() // curToken is COMMA
+					p.nextToken() // curToken is start of next key
+					continue
+				}
+				break
 			}
-			break
+		}
+
+		// Contextual `when` guard (does not reserve `when` globally so GranDB::when stays valid).
+		if p.peekTokenIs(IDENT) && p.peekToken.Literal == "when" {
+			p.nextToken() // curToken is `when`
+			p.nextToken() // curToken is start of guard expression
+			guardExp = p.parseExpression(LOWEST)
+			if guardExp == nil {
+				return nil
+			}
 		}
 
 		if !p.expectPeek(FAT_ARROW) {
@@ -1043,9 +1062,11 @@ func (p *Parser) parseMatchExpression() Expression {
 		}
 
 		arm := MatchArm{
-			Keys:      keys,
-			IsDefault: isDefault,
-			Value:     valueExp,
+			Keys:        keys,
+			IsDefault:   isDefault,
+			ExtendsType: extendsType,
+			Guard:       guardExp,
+			Value:       valueExp,
 		}
 		exp.Arms = append(exp.Arms, arm)
 

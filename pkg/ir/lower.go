@@ -4560,7 +4560,14 @@ func (l *Lowerer) lowerMatchExpression(e *parser.MatchExpression) (Value, error)
 	l.currentFn.EntryBlock.AddInstruction(&AllocaInst{Dest: resPtr, AllocType: resType})
 
 	mergeBlock := l.currentFn.NewBlock("match_merge")
-	if l.OptLevel > 0 && !l.disableComplexityOptimizations && subjVal.Type().Kind == TypeKindI64 {
+	hasGuardOrExtends := false
+	for _, arm := range e.Arms {
+		if arm.Guard != nil || arm.ExtendsType != "" {
+			hasGuardOrExtends = true
+			break
+		}
+	}
+	if !hasGuardOrExtends && l.OptLevel > 0 && !l.disableComplexityOptimizations && subjVal.Type().Kind == TypeKindI64 {
 		if plan, ok := planIntegerMatch(e.Arms); ok {
 			if err := l.lowerIntegerMatch(e.Arms, subjVal, resPtr, mergeBlock, plan); err != nil {
 				return nil, err
@@ -4573,7 +4580,7 @@ func (l *Lowerer) lowerMatchExpression(e *parser.MatchExpression) (Value, error)
 	}
 
 	for idx, arm := range e.Arms {
-		if arm.IsDefault || len(arm.Keys) == 0 {
+		if arm.IsDefault && arm.Guard == nil && arm.ExtendsType == "" {
 			if err := l.lowerMatchArm(arm.Value, resPtr, mergeBlock); err != nil {
 				return nil, err
 			}
@@ -4581,37 +4588,85 @@ func (l *Lowerer) lowerMatchExpression(e *parser.MatchExpression) (Value, error)
 		}
 
 		var armCond Value
-		for _, kExpr := range arm.Keys {
-			kVal, err := l.lowerExpression(kExpr)
+		if arm.IsDefault {
+			armCond = &ConstBool{Val: true}
+		} else if arm.ExtendsType != "" {
+			isExpr := &parser.IsExpression{
+				Token:      e.Token,
+				Left:       e.Subject,
+				TargetType: parser.Token{Type: parser.IDENT, Literal: arm.ExtendsType},
+			}
+			var err error
+			armCond, err = l.lowerExpression(isExpr)
 			if err != nil {
 				return nil, err
 			}
-			var cmp Value
-			switch {
-			case subjVal.Type().Kind == TypeKindMixed || kVal.Type().Kind == TypeKindMixed:
-				cmp, err = l.lowerPlainInfix("===", subjVal, kVal)
-			case subjVal.Type().Kind == TypeKindDecimal || kVal.Type().Kind == TypeKindDecimal:
-				cmp, err = l.lowerDecimalInfix("===", subjVal, kVal)
-			default:
-				result := l.currentFn.NewTemp(TypeBool, fmt.Sprintf("match_cmp_%d", idx))
-				l.currBlock.AddInstruction(&CompareInst{Op: OpCmpEq, Dest: result, Left: subjVal, Right: kVal})
-				cmp = result
+		} else if len(arm.Keys) == 0 {
+			if err := l.lowerMatchArm(arm.Value, resPtr, mergeBlock); err != nil {
+				return nil, err
 			}
+			break
+		} else {
+			for _, kExpr := range arm.Keys {
+				kVal, err := l.lowerExpression(kExpr)
+				if err != nil {
+					return nil, err
+				}
+				var cmp Value
+				switch {
+				case subjVal.Type().Kind == TypeKindMixed || kVal.Type().Kind == TypeKindMixed:
+					cmp, err = l.lowerPlainInfix("===", subjVal, kVal)
+				case subjVal.Type().Kind == TypeKindDecimal || kVal.Type().Kind == TypeKindDecimal:
+					cmp, err = l.lowerDecimalInfix("===", subjVal, kVal)
+				default:
+					result := l.currentFn.NewTemp(TypeBool, fmt.Sprintf("match_cmp_%d", idx))
+					l.currBlock.AddInstruction(&CompareInst{Op: OpCmpEq, Dest: result, Left: subjVal, Right: kVal})
+					cmp = result
+				}
+				if err != nil {
+					return nil, err
+				}
+				if armCond == nil {
+					armCond = cmp
+				} else {
+					orTemp := l.currentFn.NewTemp(TypeBool, fmt.Sprintf("match_or_%d", idx))
+					l.currBlock.AddInstruction(&BinaryInst{
+						Op:    OpOr,
+						Dest:  orTemp,
+						Left:  armCond,
+						Right: cmp,
+					})
+					armCond = orTemp
+				}
+			}
+		}
+
+		if arm.Guard != nil {
+			guardBlock := l.currentFn.NewBlock(fmt.Sprintf("match_guard_%d", idx))
+			armBlock := l.currentFn.NewBlock(fmt.Sprintf("match_arm_%d", idx))
+			nextBlock := l.currentFn.NewBlock(fmt.Sprintf("match_next_%d", idx))
+			l.currBlock.SetTerminator(&BranchTerminator{
+				Cond:       armCond,
+				TrueBlock:  guardBlock,
+				FalseBlock: nextBlock,
+			})
+			l.currBlock = guardBlock
+			gVal, err := l.lowerExpression(arm.Guard)
 			if err != nil {
 				return nil, err
 			}
-			if armCond == nil {
-				armCond = cmp
-			} else {
-				orTemp := l.currentFn.NewTemp(TypeBool, fmt.Sprintf("match_or_%d", idx))
-				l.currBlock.AddInstruction(&BinaryInst{
-					Op:    OpOr,
-					Dest:  orTemp,
-					Left:  armCond,
-					Right: cmp,
-				})
-				armCond = orTemp
+			gCond := l.ensureBoolCond(gVal)
+			l.currBlock.SetTerminator(&BranchTerminator{
+				Cond:       gCond,
+				TrueBlock:  armBlock,
+				FalseBlock: nextBlock,
+			})
+			l.currBlock = armBlock
+			if err := l.lowerMatchArm(arm.Value, resPtr, mergeBlock); err != nil {
+				return nil, err
 			}
+			l.currBlock = nextBlock
+			continue
 		}
 
 		armBlock := l.currentFn.NewBlock(fmt.Sprintf("match_arm_%d", idx))

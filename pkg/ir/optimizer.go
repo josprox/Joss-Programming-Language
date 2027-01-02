@@ -149,7 +149,17 @@ func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoo
 		return err
 	}
 
-	// Pase 5b: Salida de SSA (copias paralelas en bordes + división de bordes críticos)
+	// Pase 5b: Eliminación de guard/comparaciones dominadas sobre operandos SSA puros
+	for _, fn := range prog.Functions {
+		if EliminateDominatedComparisons(fn) > 0 && fn.Attributes["visibility"] == "private" {
+			pruneUnreachableBlocks(fn)
+		}
+	}
+	if err := checkpoint("eliminación de guard dominados"); err != nil {
+		return err
+	}
+
+	// Pase 5c: Salida de SSA (copias paralelas en bordes + división de bordes críticos)
 	if err := LowerPhisOutOfSSA(prog); err != nil {
 		return err
 	}
@@ -171,6 +181,9 @@ func optimizeProgramWithOptions(prog *Program, optimizeComplexity bool, extraRoo
 	if err := checkpoint("fast path de array<i64>"); err != nil {
 		return err
 	}
+
+	// Pase 5d: Anotación conservadora de asignaciones locales sin escape
+	AnnotateNonEscapingDropCandidates(prog)
 
 	// Pase 6: Eliminación de funciones y variables globales inalcanzables (Dead Function Elimination)
 	eliminateDeadFunctions(prog, extraRoots)

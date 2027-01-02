@@ -382,9 +382,11 @@ func (be *BlockExpression) String() string {
 }
 
 type MatchArm struct {
-	Keys      []Expression
-	IsDefault bool
-	Value     Expression
+	Keys        []Expression
+	IsDefault   bool
+	ExtendsType string
+	Guard       Expression
+	Value       Expression
 }
 
 type MatchExpression struct {
@@ -403,10 +405,18 @@ func (me *MatchExpression) String() string {
 	armsStr := []string{}
 	for _, arm := range me.Arms {
 		keysStr := []string{}
-		for _, k := range arm.Keys {
-			keysStr = append(keysStr, k.String())
+		if arm.ExtendsType != "" {
+			keysStr = append(keysStr, "extends "+arm.ExtendsType)
+		} else {
+			for _, k := range arm.Keys {
+				keysStr = append(keysStr, k.String())
+			}
 		}
-		armsStr = append(armsStr, strings.Join(keysStr, ", ")+" => "+arm.Value.String())
+		head := strings.Join(keysStr, ", ")
+		if arm.Guard != nil {
+			head += " when " + arm.Guard.String()
+		}
+		armsStr = append(armsStr, head+" => "+arm.Value.String())
 	}
 	out.WriteString(strings.Join(armsStr, ", "))
 	out.WriteString("}")

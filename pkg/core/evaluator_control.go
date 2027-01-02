@@ -55,16 +55,33 @@ func (r *Runtime) evaluateMatch(expression *parser.MatchExpression) interface{} 
 
 	var defaultArm *parser.MatchArm
 	for _, arm := range expression.Arms {
-		if arm.IsDefault {
+		if arm.IsDefault && arm.Guard == nil {
 			armCopy := arm
 			defaultArm = &armCopy
 			continue
 		}
 
-		for _, keyExpression := range arm.Keys {
-			if strictCompare(subject, r.evaluateExpression(keyExpression)) {
-				return r.evaluateMatchArm(arm.Value)
+		matched := false
+		if arm.IsDefault {
+			matched = true
+		} else if arm.ExtendsType != "" {
+			matched = r.checkType(subject, arm.ExtendsType)
+		} else {
+			for _, keyExpression := range arm.Keys {
+				if strictCompare(subject, r.evaluateExpression(keyExpression)) {
+					matched = true
+					break
+				}
 			}
+		}
+
+		if matched {
+			if arm.Guard != nil {
+				if !isTruthy(r.evaluateExpression(arm.Guard)) {
+					continue
+				}
+			}
+			return r.evaluateMatchArm(arm.Value)
 		}
 	}
 
