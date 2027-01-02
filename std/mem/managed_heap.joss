@@ -420,7 +420,8 @@ private func __joss_managed_heap_sweep(int $state, int $metrics) : int {
                     }
                     // A block without a slab owner belongs to the heap's
                     // standalone free list. Slab blocks only link locally.
-                    int $distance = $flags >> 8
+                    // Mask bits 8..27 so allocSiteId in bits 48..63 never corrupts slab distance.
+                    int $distance = __joss_bit_and($flags >> 8, 1048575)
                     int $bin = $state + 64
                     ($distance != 0) ? {
                         int $slab = $block + $distance
@@ -619,4 +620,26 @@ private func __joss_managed_arena_finish(int $request, int $keepSize) : int {
         (* $enabled) = 0
     }
     return 0
+}
+
+private func __joss_mem_tag_site_write(int $ptr, int $siteId) : int {
+    guard ($ptr >= 65536 && $ptr < 281474976710656 && __joss_bit_and($ptr, 7) == 0 && $siteId >= 1 && $siteId <= 65535) : {
+        return $ptr
+    }
+    int $flags = __joss_mem_read_word($ptr - 8)
+    (__joss_bit_and($flags >> 48, 65535) == 0) ? {
+        __joss_mem_write_word($ptr - 8, __joss_bit_or($flags, $siteId << 48))
+    }
+    return $ptr
+}
+
+public func __joss_mem_tag_site(int $ptr, int $siteId) : int {
+    (__joss_active_arena() != 0) ? {
+        return $ptr
+    }
+    return __joss_mem_tag_site_write($ptr, $siteId)
+}
+
+public func __joss_mem_tag_gc_site(int $ptr, int $siteId) : int {
+    return __joss_mem_tag_site_write($ptr, $siteId)
 }

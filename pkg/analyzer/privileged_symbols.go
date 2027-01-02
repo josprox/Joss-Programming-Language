@@ -33,6 +33,8 @@ var internalPrivilegedSymbols = map[string]privilegedDomain{
 	"__joss_mem_read_word":                domainMem,
 	"__joss_mem_read_u32_le":              domainMem,
 	"__joss_mem_write_word":               domainMem,
+	"__joss_mem_tag_site":                 domainMem,
+	"__joss_mem_tag_gc_site":              domainMem,
 	"__joss_view_has_nul":                 domainMem,
 	"__joss_view_init_binary":             domainMem,
 	"__joss_view_storage":                 domainMem,

@@ -20,8 +20,8 @@ public func __joss_managed_leaf_bytes(int $requested): int {
             explicit * int $flags = $owner - 8
             int $bits = * $flags
             // Preserve page ownership and all other collector flags.
-            (($bits >> 3) % 2 == 0) ? {
-                (* $flags) = $bits + 8
+            (__joss_bit_and($bits, 8) == 0) ? {
+                (* $flags) = __joss_bit_or($bits, 8)
             }
         }
     }

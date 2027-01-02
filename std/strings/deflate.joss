@@ -1,0 +1,303 @@
+// Pure-Joss RFC 1951 DEFLATE decompressor (`std/strings/deflate.joss`).
+private class JossDeflateTree {
+    public array<int> $counts = []
+    public array<int> $symbols = []
+    private array<int> $offsets = []
+
+    public func Init(): void {
+        int $i = 0
+        while ($i < 16) {
+            $this->counts[] = 0
+            $this->offsets[] = 0
+            $i++
+        }
+        $i = 0
+        while ($i < 288) {
+            $this->symbols[] = 0
+            $i++
+        }
+    }
+
+    public func build(array<int> $lens, int $start, int $size, bool $allowSingle): bool {
+        int $i = 0
+        while ($i < 16) {
+            $this->counts[$i] = 0
+            $i++
+        }
+        $i = 0
+        while ($i < $size) {
+            int $width = $lens[$start + $i]
+            ($width < 0 || $width > 15) ? {
+                return false
+            }
+            $this->counts[$width] = $this->counts[$width] + 1
+            $i++
+        }
+        int $left = 1
+        int $index = 0
+        $i = 1
+        while ($i <= 15) {
+            $left = ($left * 2) - $this->counts[$i]
+            ($left < 0) ? {
+                return false
+            }
+            $this->offsets[$i] = $index
+            $index = $index + $this->counts[$i]
+            $i++
+        }
+        ($left != 0 && (!$allowSingle || $index != $this->counts[1])) ? {
+            return false
+        }
+        $i = 0
+        while ($i < $size) {
+            int $bits = $lens[$start + $i]
+            ($bits > 0) ? {
+                int $at = $this->offsets[$bits]
+                $this->symbols[$at] = $i
+                $this->offsets[$bits] = $at + 1
+            }
+            $i++
+        }
+        return true
+    }
+}
+
+private class JossDeflateReader {
+    private JossByteView $view
+    private int $byteLen = 0
+    private int $bytePos = 0
+    private int $bitBuf = 0
+    private int $bitCount = 0
+    private array<int> $lens = []
+    private array<int> $order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+    public func Init(JossByteView $view, int $byteLen) : void {
+        $this->view = $view
+        $this->byteLen = $byteLen
+        int $i = 0
+        while ($i < 320) {
+            $this->lens[] = 0
+            $i++
+        }
+    }
+
+    private func readBit() : int {
+        ($this->bitCount == 0) ? {
+            guard ($this->bytePos < $this->byteLen) : {
+                throw "Truncated DEFLATE stream"
+            }
+            $this->bitBuf = $this->view->get($this->bytePos)
+            $this->bytePos++
+            $this->bitCount = 8
+        }
+        int $bit = __joss_bit_and($this->bitBuf, 1)
+        $this->bitBuf = $this->bitBuf >> 1
+        $this->bitCount--
+        return $bit
+    }
+
+    private func readBits(int $n) : int {
+        ($n == 0) ? {
+            return 0
+        }
+        while ($this->bitCount < $n) {
+            guard ($this->bytePos < $this->byteLen) : {
+                throw "Truncated DEFLATE stream"
+            }
+            int $b = $this->view->get($this->bytePos)
+            $this->bytePos++
+            $this->bitBuf = __joss_bit_or($this->bitBuf, $b << $this->bitCount)
+            $this->bitCount = $this->bitCount + 8
+        }
+        int $val = __joss_bit_and($this->bitBuf, (1 << $n) - 1)
+        $this->bitBuf = $this->bitBuf >> $n
+        $this->bitCount = $this->bitCount - $n
+        return $val
+    }
+
+    private func alignToByte() : void {
+        $this->bitBuf = 0
+        $this->bitCount = 0
+    }
+
+    private func decodeSymbol(JossDeflateTree $tree): int {
+        int $code = 0
+        int $first = 0
+        int $index = 0
+        int $len = 1
+        while ($len <= 15) {
+            $code = $code + $this->readBit()
+            int $count = $tree->counts[$len]
+            ($code - $count < $first) ? {
+                return $tree->symbols[$index + ($code - $first)]
+            }
+            $index = $index + $count
+            $first = ($first + $count) * 2
+            $code = $code * 2
+            $len++
+        }
+        throw "Invalid DEFLATE Huffman code"
+    }
+
+    private func buildTrees(int $btype, JossDeflateTree $lit, JossDeflateTree $dist) : void {
+        int $i = 0
+        ($btype == 1) ? {
+            while ($i < 320) {
+                int $width = 8
+                ($i >= 288) ? {
+                    $width = 5
+                }
+                ($i >= 256 && $i < 280) ? {
+                    $width = 7
+                }
+                ($i >= 144 && $i < 256) ? {
+                    $width = 9
+                }
+                $this->lens[$i] = $width
+                $i++
+            }
+            guard ($lit->build($this->lens, 0, 288, false) && $dist->build($this->lens, 288, 32, false)) : {
+                throw "Invalid fixed DEFLATE Huffman tables"
+            }
+            return
+        }
+        int $nl = $this->readBits(5) + 257
+        int $nd = $this->readBits(5) + 1
+        int $nc = $this->readBits(4) + 4
+        guard ($nl <= 286 && $nd <= 30) : {
+            throw "Invalid dynamic DEFLATE header"
+        }
+        while ($i < 19) {
+            int $slot = $this->order[$i]
+            $this->lens[$slot] = ($i < $nc) ? $this->readBits(3) : 0
+            $i++
+        }
+        guard ($lit->build($this->lens, 0, 19, false)) : {
+            throw "Invalid dynamic DEFLATE code-length table"
+        }
+        $i = 0
+        while ($i < $nl + $nd) {
+            int $sym = $this->decodeSymbol($lit)
+            int $repeat = 1
+            ($sym == 16) ? {
+                guard ($i > 0) : {
+                    throw "Invalid dynamic DEFLATE repeat code"
+                }
+                $sym = $this->lens[$i - 1]
+                $repeat = $this->readBits(2) + 3
+            }
+            : ($sym == 17) ? {
+                $sym = 0
+                $repeat = $this->readBits(3) + 3
+            }
+            : ($sym == 18) ? {
+                $sym = 0
+                $repeat = $this->readBits(7) + 11
+            }
+            guard ($i + $repeat <= $nl + $nd) : {
+                throw "Dynamic DEFLATE code lengths overflow"
+            }
+            while ($repeat > 0) {
+                $this->lens[$i] = $sym
+                $i++
+                $repeat--
+            }
+        }
+        guard ($this->lens[256] != 0) : {
+            throw "Missing DEFLATE end-of-block symbol"
+        }
+        guard ($lit->build($this->lens, 0, $nl, true) && $dist->build($this->lens, $nl, $nd, true)) : {
+            throw "Invalid dynamic DEFLATE Huffman tables"
+        }
+    }
+
+    public func inflate(): string {
+        int $initCap = ($this->byteLen > 64) ? $this->byteLen : 64
+        own<JossBuffer> $out = new JossBuffer($initCap)
+        var $lit = new JossDeflateTree()
+        var $dist = new JossDeflateTree()
+        int $outLen = 0
+        int $bfinal = 0
+        while ($bfinal == 0) {
+            $bfinal = $this->readBit()
+            int $btype = $this->readBits(2)
+            guard ($btype != 3) : {
+                throw "Invalid DEFLATE block type"
+            }
+            ($btype == 0) ? {
+                $this->alignToByte()
+                int $len = $this->readBits(16)
+                int $nlen = $this->readBits(16)
+                guard ($len + $nlen == 65535) : {
+                    throw "Invalid DEFLATE stored block length"
+                }
+                guard ($this->bytePos + $len <= $this->byteLen) : {
+                    throw "Truncated DEFLATE stored block"
+                }
+                int $j = 0
+                while ($j < $len) {
+                    $out->appendByte($this->view->get($this->bytePos + $j))
+                    $j++
+                }
+                $this->bytePos = $this->bytePos + $len
+                $outLen = $outLen + $len
+                continue
+            }
+            $this->buildTrees($btype, $lit, $dist)
+            while (true) {
+                int $sym = $this->decodeSymbol($lit)
+                ($sym == 256) ? {
+                    break
+                }
+                ($sym < 256) ? {
+                    $out->appendByte($sym)
+                    $outLen++
+                    continue
+                }
+                guard ($sym <= 285) : {
+                    throw "Invalid DEFLATE length symbol"
+                }
+                int $length = $sym - 254
+                ($sym == 285) ? {
+                    $length = 258
+                }
+                : ($sym >= 265) ? {
+                    int $le = (($sym - 257) >> 2) - 1
+                    $length = ((4 + (($sym - 257) % 4)) << $le) + 3 + $this->readBits($le)
+                }
+                int $ds = $this->decodeSymbol($dist)
+                guard ($ds <= 29) : {
+                    throw "Invalid DEFLATE distance symbol"
+                }
+                int $back = $ds + 1
+                ($ds >= 4) ? {
+                    int $de = ($ds >> 1) - 1
+                    $back = ((2 + ($ds % 2)) << $de) + 1 + $this->readBits($de)
+                }
+                guard ($back > 0 && $back <= $outLen) : {
+                    throw "Invalid DEFLATE distance"
+                }
+                int $k = 0
+                while ($k < $length) {
+                    $out->appendByte($out->get($outLen - $back + $k))
+                    $k++
+                }
+                $outLen = $outLen + $length
+            }
+        }
+        guard ($this->bytePos == $this->byteLen) : {
+            throw "Trailing bytes after DEFLATE stream"
+        }
+        return $out->toString()
+    }
+}
+
+public func __joss_deflate_decompress(string $input): string {
+    int $size = __joss_view_size($input)
+    guard ($size > 0) : {
+        throw "Truncated DEFLATE stream"
+    }
+    JossByteView $view = new JossByteView($input, 0, $size)
+    var $reader = new JossDeflateReader($view, $size)
+    return $reader->inflate()
+}

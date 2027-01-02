@@ -1480,3 +1480,108 @@ print(in_array(true, $flags) ? "bool" : "missing");
 		t.Fatalf("collection aliases output=%q stderr=%q", stdout, stderr)
 	}
 }
+
+func TestNativeHeapAllocSiteTaggingAndSignSafety(t *testing.T) {
+	const source = `
+public func clobberSiteStack(): int {
+	int $acc = 0
+	int $i = 0
+	while ($i < 2048) {
+		$acc = $acc + $i
+		$i = $i + 1
+	}
+	return $acc
+}
+
+public func allocateAndDropTaggedGarbage(): void {
+	int $i = 0
+	while ($i < 64) {
+		int $dead = __joss_gc_alloc(64)
+		int $site = ($i % 2 == 0) ? 65535 : 32768
+		int $tagged = __joss_mem_tag_site($dead, $site)
+		guard ($tagged == $dead) : { throw "tag returned wrong pointer" }
+		$i = $i + 1
+	}
+}
+
+public func verifyAllocSiteTagging(): void {
+	// 1. Live slab allocations tagged with siteId = 1 and siteId = 65535 (bit 63 set).
+	int $liveOne = __joss_gc_alloc(64)
+	int $liveMax = __joss_gc_alloc(64)
+	int $leaf = __joss_alloc_leaf_bytes(32)
+	guard ($liveOne != 0 && $liveMax != 0 && $leaf != 0) : { throw "gc alloc failed" }
+	__joss_mem_write_word($liveOne, 111111)
+	__joss_mem_write_word($liveMax, 222222)
+
+	// Invalid pointers and out-of-range siteIds must be safe no-ops.
+	guard (__joss_mem_tag_site(0, 1) == 0) : { throw "null ptr guard failed" }
+	guard (__joss_mem_tag_site(4096, 1) == 4096) : { throw "low ptr guard failed" }
+	guard (__joss_mem_tag_site($liveOne + 1, 1) == $liveOne + 1) : { throw "unaligned ptr guard failed" }
+	guard (__joss_mem_tag_site($liveOne, 0) == $liveOne) : { throw "siteId 0 guard failed" }
+	guard (__joss_mem_tag_site($liveOne, 65536) == $liveOne) : { throw "siteId 65536 guard failed" }
+	guard (__joss_bit_and(__joss_mem_read_word($liveOne - 8) >> 48, 65535) == 0) : { throw "unexpected tag after invalid calls" }
+
+	guard (__joss_mem_tag_site($liveOne, 1) == $liveOne) : { throw "tag 1 failed" }
+	guard (__joss_mem_tag_site($liveMax, 65535) == $liveMax) : { throw "tag 65535 failed" }
+	guard (__joss_mem_tag_site($leaf, 65535) == $leaf) : { throw "tag leaf 65535 failed" }
+	// Write-once: existing non-zero siteId must not be overwritten.
+	guard (__joss_mem_tag_site($liveOne, 99) == $liveOne) : { throw "write-once 1 failed" }
+	guard (__joss_mem_tag_site($liveMax, 7) == $liveMax) : { throw "write-once 65535 failed" }
+
+	int $flagsOne = __joss_mem_read_word($liveOne - 8)
+	int $flagsMax = __joss_mem_read_word($liveMax - 8)
+	int $flagsLeaf = __joss_mem_read_word($leaf - 8)
+	guard (__joss_bit_and($flagsOne >> 48, 65535) == 1) : { throw "roundtrip siteId 1 failed" }
+	guard (__joss_bit_and($flagsMax >> 48, 65535) == 65535) : { throw "roundtrip siteId 65535 failed" }
+	guard (__joss_bit_and($flagsLeaf >> 48, 65535) == 65535 && __joss_bit_and($flagsLeaf, 8) == 8) : { throw "leaf bit or tag lost" }
+	guard ($flagsMax < 0) : { throw "expected bit 63 sign bit set for siteId 65535" }
+	int $distBefore = __joss_bit_and($flagsMax >> 8, 1048575)
+	guard ($distBefore > 0 && $distBefore < 262144) : { throw "invalid slab distance before GC" }
+
+	// 2. Sweep unreachable bit-63-tagged objects and preserve live ones.
+	allocateAndDropTaggedGarbage()
+	clobberSiteStack()
+	int $freed = Memory::gcCollect()
+	guard ($freed >= 32) : { throw "expected tagged garbage to be swept" }
+
+	int $flagsOneAfter = __joss_mem_read_word($liveOne - 8)
+	int $flagsMaxAfter = __joss_mem_read_word($liveMax - 8)
+	int $distAfter = __joss_bit_and($flagsMaxAfter >> 8, 1048575)
+	guard (__joss_mem_read_word($liveOne) == 111111 && __joss_mem_read_word($liveMax) == 222222) : { throw "live payload corrupted" }
+	guard (__joss_bit_and($flagsOneAfter >> 48, 65535) == 1) : { throw "siteId 1 lost across GC" }
+	guard (__joss_bit_and($flagsMaxAfter >> 48, 65535) == 65535) : { throw "siteId 65535 lost across GC" }
+	guard ($distAfter == $distBefore) : { throw "slab distance corrupted across GC" }
+	guard (__joss_bit_and($flagsMaxAfter, 1) == 0) : { throw "mark bit not cleared after sweep" }
+
+	// Re-allocate from swept slab free list; recycled header must clear old siteId.
+	int $reused = __joss_gc_alloc(64)
+	guard ($reused != 0) : { throw "reused alloc failed" }
+	guard (__joss_bit_and(__joss_mem_read_word($reused - 8) >> 48, 65535) == 0) : { throw "recycled block retained old siteId" }
+	guard (__joss_mem_tag_site($reused, 40000) == $reused) : { throw "tag reused block failed" }
+	guard (__joss_bit_and(__joss_mem_read_word($reused - 8) >> 48, 65535) == 40000) : { throw "roundtrip reused siteId failed" }
+
+	// 3. Request arena active: __joss_mem_tag_site is a no-op; __joss_mem_tag_gc_site still tags GC objects.
+	joss_req_arena_begin()
+	string $arenaPayload = str_repeat("Z", 48)
+	int $arenaPtr = joss_storage_base($arenaPayload)
+	int $arenaHeaderBefore = __joss_mem_read_word($arenaPtr - 8)
+	guard (__joss_mem_tag_site($arenaPtr, 42) == $arenaPtr) : { throw "arena tag_site return mismatch" }
+	guard (__joss_mem_read_word($arenaPtr - 8) == $arenaHeaderBefore) : { throw "arena header mutated by __joss_mem_tag_site" }
+	int $untouched = __joss_gc_alloc(64)
+	guard (__joss_mem_tag_site($untouched, 55) == $untouched) : { throw "gc ptr tag_site should be no-op during arena" }
+	guard (__joss_bit_and(__joss_mem_read_word($untouched - 8) >> 48, 65535) == 0) : { throw "tag_site tagged while arena active" }
+	guard (__joss_mem_tag_gc_site($untouched, 32768) == $untouched) : { throw "tag_gc_site failed during arena" }
+	guard (__joss_bit_and(__joss_mem_read_word($untouched - 8) >> 48, 65535) == 32768) : { throw "tag_gc_site roundtrip failed" }
+	joss_req_arena_reset()
+
+	guard (Memory::gcCollect() >= 0) : { throw "post-arena gcCollect failed" }
+	guard (__joss_bit_and(__joss_mem_read_word($untouched - 8) >> 48, 65535) == 32768) : { throw "tag_gc_site lost after GC" }
+	print("ALLOC_SITE_TAG_OK")
+}
+verifyAllocSiteTagging()
+`
+	stdout, stderr := compileAndRunNativeMemoryProbe(t, "<std/mem/alloc_site_probe.joss>", source)
+	if strings.TrimSpace(stdout) != "ALLOC_SITE_TAG_OK" || stderr != "" {
+		t.Fatalf("alloc site tagging probe failed: stdout=%q stderr=%q", stdout, stderr)
+	}
+}

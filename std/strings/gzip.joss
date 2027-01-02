@@ -1,0 +1,69 @@
+// Pure-Joss RFC 1952 GZIP decompressor (`std/strings/gzip.joss`).
+public func __joss_gzip_decompress(string $input): string {
+    int $size = __joss_view_size($input)
+    guard ($size >= 18) : {
+        throw "Truncated GZIP stream"
+    }
+    JossByteView $view = new JossByteView($input, 0, $size)
+    guard ($view->get(0) == 31 && $view->get(1) == 139 && $view->get(2) == 8) : {
+        throw "Invalid GZIP header"
+    }
+    int $flg = $view->get(3)
+    guard (__joss_bit_and($flg, 224) == 0) : {
+        throw "Invalid GZIP flags"
+    }
+    int $pos = 10
+    int $trailer = $size - 8
+    (__joss_bit_and($flg, 4) != 0) ? {
+        guard ($pos + 2 <= $trailer) : {
+            throw "Truncated GZIP FEXTRA"
+        }
+        int $xlen = $view->get($pos) + ($view->get($pos + 1) << 8)
+        $pos = $pos + 2
+        guard ($xlen <= $trailer - $pos) : {
+            throw "Truncated GZIP FEXTRA"
+        }
+        $pos = $pos + $xlen
+    }
+    (__joss_bit_and($flg, 8) != 0) ? {
+        while ($pos < $trailer && $view->get($pos) != 0) {
+            $pos++
+        }
+        guard ($pos < $trailer) : {
+            throw "Truncated GZIP FNAME"
+        }
+        $pos++
+    }
+    (__joss_bit_and($flg, 16) != 0) ? {
+        while ($pos < $trailer && $view->get($pos) != 0) {
+            $pos++
+        }
+        guard ($pos < $trailer) : {
+            throw "Truncated GZIP FCOMMENT"
+        }
+        $pos++
+    }
+    (__joss_bit_and($flg, 2) != 0) ? {
+        guard ($pos + 2 <= $trailer) : {
+            throw "Truncated GZIP FHCRC"
+        }
+        $pos = $pos + 2
+    }
+    int $deflateLen = $trailer - $pos
+    guard ($deflateLen > 0) : {
+        throw "Truncated GZIP payload"
+    }
+    string $payload = $view->snapshot($pos, $deflateLen)
+    string $plain = __joss_deflate_decompress($payload)
+    int $expectedCrc = $view->get($trailer) + ($view->get($trailer + 1) << 8) + ($view->get($trailer + 2) << 16) + ($view->get($trailer + 3) << 24)
+    int $expectedIsize = $view->get($trailer + 4) + ($view->get($trailer + 5) << 8) + ($view->get($trailer + 6) << 16) + ($view->get($trailer + 7) << 24)
+    int $actualCrc = __joss_crc32($plain)
+    guard ($actualCrc == $expectedCrc) : {
+        throw "GZIP CRC32 mismatch"
+    }
+    int $actualIsize = __joss_bit_and(__joss_view_size($plain), 4294967295)
+    guard ($actualIsize == $expectedIsize) : {
+        throw "GZIP ISIZE mismatch"
+    }
+    return $plain
+}

@@ -137,6 +137,9 @@ func managedHeapProbeSource(t *testing.T) string {
 		"__joss_managed_heap_promote", "probePromote",
 		"__joss_managed_heap_allocate", "probeHeap",
 		"__joss_managed_arena_allocate", "probeArena",
+		"__joss_mem_tag_site_write", "probeTagSiteWrite",
+		"__joss_mem_tag_gc_site", "probeTagGcSite",
+		"__joss_mem_tag_site", "probeTagSite",
 		"__joss_os_alloc_pages", "failMapping",
 	).Replace(body) + `
 private func failMapping(int $bytes): int { return 0 }

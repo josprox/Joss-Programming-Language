@@ -1783,6 +1783,7 @@
       "callers": [
         "std/mem/managed_array.joss:__joss_managed_array_new",
         "std/mem/managed_array.joss:__joss_managed_array_reserve",
+        "std/mem/managed_heap.joss:__joss_mem_tag_site",
         "std/mem/managed_leaf.joss:__joss_managed_leaf_bytes"
       ],
       "variants": [
@@ -18612,6 +18613,9 @@
         "std/storage/storage.joss:OCIStorage_putObject",
         "std/strings/binary_codecs.joss:__joss_builtin_base64_encode",
         "std/strings/binary_codecs.joss:__joss_builtin_rawurlencode",
+        "std/strings/crc32.joss:__joss_crc32",
+        "std/strings/deflate.joss:__joss_deflate_decompress",
+        "std/strings/gzip.joss:__joss_gzip_decompress",
         "std/strings/utf8.joss:__joss_ascii_case",
         "std/strings/utf8.joss:__joss_utf8_length",
         "std/strings/utf8.joss:__joss_utf8_strpos",

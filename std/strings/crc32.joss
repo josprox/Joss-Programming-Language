@@ -1,0 +1,25 @@
+// Pure-Joss IEEE 802.3 CRC32 checksum (`std/strings/crc32.joss`).
+public func __joss_crc32(string $data): int {
+    int $size = __joss_view_size($data)
+    slice<u8> $view = new JossByteView($data, 0, $size)
+    array<int> $table = []
+    int $n = 0
+    while ($n < 256) {
+        int $c = $n
+        int $k = 0
+        while ($k < 8) {
+            $c = (__joss_bit_and($c, 1) == 1) ? __joss_bit_xor($c >> 1, 3988292384) : ($c >> 1)
+            $k++
+        }
+        $table[] = $c
+        $n++
+    }
+    int $crc = 4294967295
+    int $i = 0
+    while ($i < $size) {
+        int $idx = __joss_bit_xor(__joss_bit_and($crc, 255), $view->get($i))
+        $crc = __joss_bit_xor($crc >> 8, $table[$idx])
+        $i++
+    }
+    return __joss_bit_and(__joss_bit_xor($crc, 4294967295), 4294967295)
+}
