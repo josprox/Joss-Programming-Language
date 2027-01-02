@@ -437,7 +437,6 @@ public func __joss_memory_watchdog_tick() : void {
     bool $explicitTrim = JossMemDiagnostics::watchTrimLimit($rss, $trimMb)
     bool $profile = JossMemDiagnostics::$cachedProfileEnabled
     int $cpuBefore = $profile ? __joss_cpu_micros() : 0
-    int $allocsBefore = $profile ? joss_memory_gc_stat_raw(2) : 0
     int $activeBefore = $profile ? joss_memory_gc_stat_raw(19) : 0
     int $parkedBefore = $profile ? joss_memory_gc_stat_raw(11) : 0
     int $pauseBefore = $profile ? joss_memory_gc_stat_raw(14) : 0
