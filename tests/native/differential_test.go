@@ -6473,3 +6473,20 @@ func TestDifferential_UnsignedLessRejectsMixed(t *testing.T) {
 		})
 	}
 }
+
+func TestDifferential_MatchWhenAndExtends(t *testing.T) {
+	assertJITAndAOTOutput(t, wbBuildJossCLI(t), `
+public func classify(int $x, int $flag): string {
+    return match ($x) {
+        1 when $flag > 0 => "one-pos",
+        1 => "one-plain",
+        2 when $flag == 2 => "two-special",
+        default => "other"
+    }
+}
+print(classify(1, 1))
+print(classify(1, 0))
+print(classify(2, 2))
+print(classify(9, 0))
+`, "one-pos one-plain two-special other")
+}

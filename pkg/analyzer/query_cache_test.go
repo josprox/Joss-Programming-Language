@@ -74,3 +74,28 @@ func TestQueryCacheDigestAndInvalidation(t *testing.T) {
 		t.Fatalf("expected cache bypass under JOSS_NO_BUILD_CACHE=1")
 	}
 }
+
+func TestLoadProjectIncrementalQueryCache(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "main.joss")
+	if err := os.WriteFile(entry, []byte("public func greet(): int { return 1 }\n"), 0o644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	units1, issues1 := LoadProject(entry)
+	if len(issues1) > 0 || len(units1) != 1 {
+		t.Fatalf("first LoadProject failed: issues=%v units=%d", issues1, len(units1))
+	}
+	// Second load hits SHA-256 content-addressed cache.
+	units2, issues2 := LoadProject(entry)
+	if len(issues2) > 0 || len(units2) != 1 || units2[0].SourceHash != units1[0].SourceHash {
+		t.Fatalf("second LoadProject mismatch: issues=%v units=%d", issues2, len(units2))
+	}
+	// Modifying content invalidates the SHA-256 key.
+	if err := os.WriteFile(entry, []byte("public func greet(): int { return 2 }\n"), 0o644); err != nil {
+		t.Fatalf("rewrite failed: %v", err)
+	}
+	units3, issues3 := LoadProject(entry)
+	if len(issues3) > 0 || len(units3) != 1 || units3[0].SourceHash == units1[0].SourceHash {
+		t.Fatalf("expected updated SourceHash after content edit")
+	}
+}

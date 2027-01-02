@@ -19,6 +19,11 @@ type parsedProjectFile struct {
 	issues []diagnostics.Diagnostic
 }
 
+var (
+	parsedUnitCacheMu sync.RWMutex
+	parsedUnitCache   = make(map[string]parsedProjectFile)
+)
+
 func parseProjectSourceFile(path string) parsedProjectFile {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -29,6 +34,21 @@ func parseProjectSourceFile(path string) parsedProjectFile {
 			}},
 		}
 	}
+	srcHash := sha256.Sum256(data)
+	cacheKey := ""
+	if !QueryCacheDisabled() {
+		cacheKey = QueryCacheKey{
+			Domain:          "parse-unit",
+			UnitPath:        filepath.Clean(path),
+			UnitContentHash: srcHash,
+		}.Digest()
+		parsedUnitCacheMu.RLock()
+		cached, hit := parsedUnitCache[cacheKey]
+		parsedUnitCacheMu.RUnlock()
+		if hit {
+			return cached
+		}
+	}
 	p := parser.NewParser(parser.NewLexer(string(data)))
 	program := p.ParseProgram()
 	if parseIssues := p.Diagnostics(); len(parseIssues) > 0 {
@@ -37,9 +57,15 @@ func parseProjectSourceFile(path string) parsedProjectFile {
 		}
 		return parsedProjectFile{issues: parseIssues}
 	}
-	return parsedProjectFile{
-		unit: SourceUnit{Path: path, Program: program, SourceHash: sha256.Sum256(data)},
+	res := parsedProjectFile{
+		unit: SourceUnit{Path: path, Program: program, SourceHash: srcHash},
 	}
+	if cacheKey != "" {
+		parsedUnitCacheMu.Lock()
+		parsedUnitCache[cacheKey] = res
+		parsedUnitCacheMu.Unlock()
+	}
+	return res
 }
 
 // LoadProject parses an entrypoint and every .joss file below sourceDirs.
