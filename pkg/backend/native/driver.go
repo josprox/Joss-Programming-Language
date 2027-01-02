@@ -137,6 +137,7 @@ func BuildProgram(prog *ir.Program, opts BuildOptions) (*BuildResult, error) {
 		return nil, targetErr
 	}
 	opts.Target = target
+	ir.PruneTargetBlocks(prog, target.OS, target.Arch)
 
 	baseName := prog.Name
 	if baseName == "" {

@@ -609,10 +609,9 @@ func handleBuildCommand(args []string) {
 		}
 	}
 
-	if _, err := buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, enableGUI, backend, profOpts); err != nil {
+	if _, err := buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, trapBrief, enableGUI, backend, profOpts); err != nil {
 		os.Exit(1)
 	}
-	_ = trapBrief
 }
 
 func appendProjectPluginUnits(units []semanticanalyzer.SourceUnit, entryFilename string) []semanticanalyzer.SourceUnit {
@@ -742,10 +741,10 @@ func parseBuildBackend(value string) (native.BackendKind, bool) {
 }
 
 func buildNativeProgram(filename, outExe, targetStr string, release, debug, trace, enableGUI bool, bKind native.BackendKind) (string, error) {
-	return buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, enableGUI, bKind, cliProfileOptions{})
+	return buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, false, enableGUI, bKind, cliProfileOptions{})
 }
 
-func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, debug, trace, enableGUI bool, bKind native.BackendKind, profOpts cliProfileOptions) (string, error) {
+func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, debug, trace, trapBrief, enableGUI bool, bKind native.BackendKind, profOpts cliProfileOptions) (string, error) {
 	if _, err := os.Stat(filename); os.IsNotExist(err) {
 		fmt.Printf("Error: archivo '%s' no encontrado.\n", filename)
 		return "", fmt.Errorf("archivo '%s' no encontrado", filename)
@@ -841,6 +840,7 @@ func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, 
 		Trace:            trace,
 		Debug:            debug,
 		Release:          release,
+		TrapBrief:        trapBrief,
 		GUI:              enableGUI,
 		CompilerProfiler: compilerProf,
 	})
