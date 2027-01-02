@@ -1,8 +1,20 @@
 # Plan: Aceleración HTTP/TLS, Imágenes Instantáneas, SIMD Criptográfico y Kernel-Only
 
-> **Estado** · A verificada en Windows AMD64 y HTTPS/X.509 en Linux AMD64 bajo WSL. **P0 activa por los avisos de memoria de la beta 9.** B y C quedan en pausa hasta cerrar P0. D, E y F conservan su orden y objetivos.
+> **Estado** · **P0 corregida en raíz (`883e1710`)**, **A verificada**, **B (`0e65b0a1`)** y **C** verificadas en metas de Windows AMD64 (`RSA < 10 ms`, `HTTPS 512 KiB < 30 ms`, `RSS < 30 MiB`), y **E1/E2/E4** verificadas en sus suites dirigidas (SQLite 20/20 y arquitectura 9/9). Pendientes para ciclos futuros: **K1** (`clone`/`futex` en Linux con WSL + `reference-296cb7ae.exe`), **K2** (`core.NewRuntime()` en `cmd/joss/seeders.go` y `migrate_fresh.go`), caché persistente en disco de `PreparedProgram`/IR y mediciones de arranque de **D**, despejar bloqueos locales de Defender en `%TEMP%` y el gate final **F** en vivo.
 > **Continuidad:** Extiende [PLAN_RENDIMIENTO_Y_CODIGO_MUERTO.md](PLAN_RENDIMIENTO_Y_CODIGO_MUERTO.md) y [PLAN_CERO_FFI_SOLO_KERNEL.md](PLAN_CERO_FFI_SOLO_KERNEL.md).
 > **Metodología:** Espiral estricta por fases (`Análisis → Diseño → Implementación → Pruebas → Gate local`), cero FFI de terceros, una única implementación compartida en Joss Native, semillas reproducibles (`backendseed --generate/--check/--reproduce`) y validación transversal en `AGENTS.md` §7.
+
+---
+
+## Relevo de P0 (`883e1710`), Fase B (`0e65b0a1`), Fase C y Fase E (1 de enero de 2027)
+
+- **P0 (`883e1710`) — Causa raíz y corrección.** En el registro de producción `dzmkp3ppoaa0dnwqqshmjrxd-20261231T021145-all-logs-2027-01-01-23-07-25.txt`, `JossX509Store::verifiedAnchor` se ejecutaba bajo `joss_req_arena_pause()`, intercalando ~20 MiB de temporales de handshake TLS/X.509 con objetos duraderos en los slabs globales no móviles de 256 KiB (`live: 2-5 MiB | reserved: 21-22 MiB` durante más de 80k peticiones). Se corrigió mediante `verifiedAnchorValidThrough()` usando un ámbito desechable `joss_owned_scope_begin()`/`end()`/`destroy()` en `std/auth/x509_store.joss`.
+  - **Verificación en Windows AMD64:** `TestNativeX509StoreDoesNotFragmentSlabs` PASS (`reserved_bytes=1572864`, ~1,5 MiB tras 12 verificaciones X.509 con fallo de caché); `TestBenchmark_MediaBaseline` PASS (mediana de RSS ~8,98 MiB); control AOT consecutivo pareado limpio de 10.000 peticiones con `p95_global_us` de 6.218 vs 6.963 µs, pausa máxima de GC de 4.591 vs 9.865 µs y RSS en reposo de 7,32 vs 8,78 MiB.
+  - **Bloqueos locales de seguridad:** Microsoft Defender bloqueó por heurística ML (`Wacatac.B!ml` / `Sabsik.FL.A!ml`) 3 ejecutables temporales `.exe` de prueba en `%TEMP%`.
+- **Fase B (`0e65b0a1`).** La consulta a la caché X.509 pasó antes del parseo DER de la cadena (`leafCertificate` en acierto) y la atribución de CPU por petición se cambió a tiempo por hilo mediante `CPUWatch::threadMicros()` / `__joss_clock_thread_cpu_ns()` para `JOSS-CPU-005`.
+- **Fase C.** `TestNativeRSARepeatedSigning` PASS (**9,277 ms** en JIT / **9,766 ms** en AOT, cumpliendo la meta `< 10 ms`), `TestDifferential_X25519` PASS y `TestBenchmark_MediaBaseline` PASS con mediana HTTPS de 512 KiB de **25,57 ms** (mínimo **20,87 ms**, `< 30 ms`) y mediana de RSS de **8,98 MiB** (`< 30 MiB`).
+- **Fase E.** E1 pruebas nativas de SQLite **20/20 PASS** (el journaling de páginas sucias ya estaba activo en `std/database/sqlite_rollback_journal.joss`; `TestNativeSQLitePureBoundedRSSSoak` registró `rss_delta=20480` B). E2/E4 pruebas de arquitectura kernel-only y auditoría FFI/unsafe **9/9 PASS** (`dynamic-loader=0`, `unsafe_blocks=316/316`, `explicit_decls=601/618`, `native_structs=11/11`, 99 declaraciones `extern` de biblioteca).
+- **Pendientes para ciclos futuros.** Quedan pendientes **K1** `clone`/`futex` en Linux (requiere WSL/Linux + `reference-296cb7ae.exe`), **K2** `core.NewRuntime()` en `cmd/joss/seeders.go` y `migrate_fresh.go` (`FrameworkSchema::dropAllTables()`), la caché persistente en disco de `PreparedProgram`/IR y las mediciones de arranque en **D**, además de la validación transversal completa y prueba real en **F**.
 
 ---
 
