@@ -9137,8 +9137,7 @@
           "calls": [
             "native:BuildProgram",
             "native:HostTarget",
-            "native:ParseTarget",
-            "native:ValidateAOTCapabilitiesForBackend"
+            "native:ParseTarget"
           ]
         }
       ]
@@ -9913,7 +9912,6 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "joss:buildNativeProgramWithOptions",
         "joss:ensureNativeFrameworkSchema",
         "joss:executeInlineNativePlan",
         "joss:executeViaNativeLLVMJITWithProfiler",
@@ -10339,6 +10337,7 @@
           "platform": "any/any",
           "mode": "JIT+AOT",
           "calls": [
+            "native:recordCall",
             "native:visitImageCalls"
           ]
         }
@@ -10546,6 +10545,7 @@
           "calls": [
             "native:indexImageCalls",
             "native:numericTextUses",
+            "native:recordCall",
             "native:usesDarwinFileAIO",
             "native:usesFileTransferOwner",
             "native:usesFutureCompletion",
@@ -10553,7 +10553,8 @@
             "native:usesLinkedProcessCancellation",
             "native:usesLinuxIOCancellation",
             "native:usesProcessEvents",
-            "native:usesWindowsIOCancellation"
+            "native:usesWindowsIOCancellation",
+            "native:visitFunctionCalls"
           ]
         }
       ]
@@ -10787,6 +10788,21 @@
           "dynamic": [
             "func() {\n\tif err != nil {\n\t\terr = errors.Join(err, block.Free())\n\t}\n}"
           ]
+        }
+      ]
+    },
+    "native:recordCall": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:indexImageCalls",
+        "native:linkImageLibraries"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/link_libraries.go:recordCall",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -11201,6 +11217,21 @@
         }
       ]
     },
+    "native:visitFunctionCalls": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:linkImageLibraries",
+        "native:visitImageCalls"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/link_libraries.go:visitFunctionCalls",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:visitImageCalls": {
       "family": "image",
       "status": "pending",
@@ -11212,7 +11243,10 @@
         {
           "source": "pkg/backend/native/link_libraries.go:visitImageCalls",
           "platform": "any/any",
-          "mode": "JIT+AOT"
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:visitFunctionCalls"
+          ]
         }
       ]
     },

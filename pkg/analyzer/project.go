@@ -5,11 +5,42 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jossecurity/joss/pkg/diagnostics"
 	"github.com/jossecurity/joss/pkg/parser"
 )
+
+type parsedProjectFile struct {
+	unit   SourceUnit
+	issues []diagnostics.Diagnostic
+}
+
+func parseProjectSourceFile(path string) parsedProjectFile {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return parsedProjectFile{
+			issues: []diagnostics.Diagnostic{{
+				Code: "JOSS-IO-001", Severity: diagnostics.SeverityError,
+				File: path, Message: fmt.Sprintf("Cannot read source file: %v", err),
+			}},
+		}
+	}
+	p := parser.NewParser(parser.NewLexer(string(data)))
+	program := p.ParseProgram()
+	if parseIssues := p.Diagnostics(); len(parseIssues) > 0 {
+		for i := range parseIssues {
+			parseIssues[i].File = path
+		}
+		return parsedProjectFile{issues: parseIssues}
+	}
+	return parsedProjectFile{
+		unit: SourceUnit{Path: path, Program: program, SourceHash: sha256.Sum256(data)},
+	}
+}
 
 // LoadProject parses an entrypoint and every .joss file below sourceDirs.
 // Paths are retained per AST so later diagnostics never lose file identity.
@@ -98,27 +129,40 @@ func LoadProject(entrypoint string, sourceDirs ...string) ([]SourceUnit, []diagn
 	if len(paths) > 1 {
 		sort.Strings(paths[1:])
 	}
+	results := make([]parsedProjectFile, len(paths))
+	if len(paths) == 1 {
+		results[0] = parseProjectSourceFile(paths[0])
+	} else if len(paths) > 1 {
+		workers := min(runtime.GOMAXPROCS(0), len(paths))
+		if workers < 1 {
+			workers = 1
+		}
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= len(paths) {
+						return
+					}
+					results[idx] = parseProjectSourceFile(paths[idx])
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
 	units := make([]SourceUnit, 0, len(paths))
 	issues := make([]diagnostics.Diagnostic, 0)
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			issues = append(issues, diagnostics.Diagnostic{
-				Code: "JOSS-IO-001", Severity: diagnostics.SeverityError,
-				File: path, Message: fmt.Sprintf("Cannot read source file: %v", err),
-			})
+	for _, res := range results {
+		if len(res.issues) > 0 {
+			issues = append(issues, res.issues...)
 			continue
 		}
-		p := parser.NewParser(parser.NewLexer(string(data)))
-		program := p.ParseProgram()
-		if parseIssues := p.Diagnostics(); len(parseIssues) > 0 {
-			for _, parseIssue := range parseIssues {
-				parseIssue.File = path
-				issues = append(issues, parseIssue)
-			}
-			continue
-		}
-		units = append(units, SourceUnit{Path: path, Program: program, SourceHash: sha256.Sum256(data)})
+		units = append(units, res.unit)
 	}
 	return units, issues
 }

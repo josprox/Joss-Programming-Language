@@ -751,7 +751,7 @@ func TestArchitecture_MutexAndArenaPauseUseDefer(t *testing.T) {
 func TestArchitecture_StdUnsafeAndStructBudget(t *testing.T) {
 	const (
 		maxUnsafeBlocks  = 316
-		maxExplicitDecls = 618
+		maxExplicitDecls = 601
 		minNativeStructs = 11
 	)
 

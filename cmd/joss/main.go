@@ -822,12 +822,8 @@ func buildNativeProgramWithOptions(filename, outExe, targetStr string, release, 
 		fmt.Printf("Error de compilación nativa AOT: %v\n", err)
 		return "", fmt.Errorf("error preparando IR: %w", err)
 	}
-	if err := native.ValidateAOTCapabilitiesForBackend(irProg, target, bKind); err != nil {
-		fmt.Printf("Error de capacidades AOT: %v\n", err)
-		return "", fmt.Errorf("capacidades AOT no disponibles: %w", err)
-	}
 	if trace {
-		fmt.Println("  [trace] 3. IR validado; seleccionando destino del backend nativo...")
+		fmt.Println("  [trace] 3. Seleccionando destino del backend nativo...")
 	}
 
 	if trace {

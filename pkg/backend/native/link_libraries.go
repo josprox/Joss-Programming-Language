@@ -14,8 +14,8 @@ const (
 	indirectCall
 )
 
-func visitImageCalls(program *ir.Program, visit func(string, callSource) bool) bool {
-	if program == nil {
+func visitFunctionCalls(fn *ir.Function, visit func(string, callSource) bool) bool {
+	if fn == nil {
 		return false
 	}
 	var scan func([]*ir.BasicBlock) bool
@@ -54,12 +54,31 @@ func visitImageCalls(program *ir.Program, visit func(string, callSource) bool) b
 		}
 		return false
 	}
+	return scan(fn.Blocks)
+}
+
+func visitImageCalls(program *ir.Program, visit func(string, callSource) bool) bool {
+	if program == nil {
+		return false
+	}
 	for _, fn := range program.Functions {
-		if scan(fn.Blocks) {
+		if visitFunctionCalls(fn, visit) {
 			return true
 		}
 	}
 	return false
+}
+
+func recordCall(calls, targets map[string]bool, name string, source callSource) {
+	if source != indirectCall {
+		calls[name] = true
+		calls["fn_"+name] = true
+	}
+	if targets != nil && source != externCall {
+		targets[name] = true
+		targets["fn_"+name] = true
+		targets["joss_"+name] = true
+	}
 }
 
 // Index once when checking a whole library against the same immutable IR.
@@ -67,15 +86,7 @@ func indexImageCalls(prog *ir.Program) (calls, targets map[string]bool) {
 	calls = make(map[string]bool)
 	targets = make(map[string]bool)
 	visitImageCalls(prog, func(name string, source callSource) bool {
-		if source != indirectCall {
-			calls[name] = true
-			calls["fn_"+name] = true
-		}
-		if source != externCall {
-			targets[name] = true
-			targets["fn_"+name] = true
-			targets["joss_"+name] = true
-		}
+		recordCall(calls, targets, name, source)
 		return false
 	})
 	return calls, targets
@@ -153,13 +164,46 @@ func (c callIndex) usesAny(names ...string) bool {
 func linkImageLibraries(prog *ir.Program, target Target, seedTables ...map[string][]map[string]string) (*ir.Program, error) {
 	rawCalls, _ := indexImageCalls(prog)
 	calls := callIndex(rawCalls)
-	beforeFuncs := len(prog.Functions)
+	seenFuncs := make(map[string]*ir.Function, len(prog.Functions))
+	for name, fn := range prog.Functions {
+		seenFuncs[name] = fn
+	}
 	reindexIfChanged := func(next *ir.Program) {
-		if next != prog || len(next.Functions) != beforeFuncs {
-			prog = next
+		if next == nil {
+			return
+		}
+		if next == prog && len(next.Functions) == len(seenFuncs) {
+			return
+		}
+		canIncremental := len(next.Functions) >= len(seenFuncs)
+		if canIncremental {
+			for name, oldFn := range seenFuncs {
+				curFn, exists := next.Functions[name]
+				if !exists || curFn != oldFn {
+					canIncremental = false
+					break
+				}
+			}
+		}
+		prog = next
+		if !canIncremental {
 			nextCalls, _ := indexImageCalls(prog)
 			calls = callIndex(nextCalls)
-			beforeFuncs = len(prog.Functions)
+			seenFuncs = make(map[string]*ir.Function, len(prog.Functions))
+			for name, fn := range prog.Functions {
+				seenFuncs[name] = fn
+			}
+			return
+		}
+		for name, fn := range prog.Functions {
+			if _, ok := seenFuncs[name]; ok {
+				continue
+			}
+			seenFuncs[name] = fn
+			visitFunctionCalls(fn, func(callee string, source callSource) bool {
+				recordCall(calls, nil, callee, source)
+				return false
+			})
 		}
 	}
 
