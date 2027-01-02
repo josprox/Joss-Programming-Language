@@ -5977,6 +5977,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/auth/crypto_hw.joss:JossCryptoHardware_allocCtrArena",
         "std/auth/tls12_connection.joss:JossTLS12Connection_retainSuffix",
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_retainSuffix",
@@ -6055,6 +6056,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/auth/crypto_hw.joss:JossCryptoHardware_allocCtrArena",
         "std/auth/tls12_connection.joss:JossTLS12Connection_retainSuffix",
         "std/auth/tls13_connection.joss:JossTLS13Connection_handlePostHandshake",
         "std/auth/tls13_connection.joss:JossTLS13Connection_retainSuffix",

@@ -181,7 +181,7 @@ public class JossCryptoHardware {
         }
         ($needAlloc) ? {
             int $targetCap = ($capacity < $this->minCtrCap) ? $this->minCtrCap : $capacity
-            JossRawArena $created = new JossRawArena($targetCap)
+            JossRawArena $created = $this->allocCtrArena($targetCap)
             $this->ctrArena = $created
             $this->ctrCap = $targetCap
             $existing = $created
@@ -200,6 +200,12 @@ public class JossCryptoHardware {
             $arena->reset()
         }
         return $this->ctrInto($keys, $width, $prefix, $suffix, $source, $start, $length, $base, $capacity, $this->ctrBlock)
+    }
+
+    private func allocCtrArena(int $targetCap) : JossRawArena {
+        bool $previousArena = joss_req_arena_pause()
+        defer joss_req_arena_resume($previousArena)
+        return new JossRawArena($targetCap)
     }
 
     private func ctrInto(array<int> $keys, int $width, int $prefix, int $suffix, string $source, int $start, int $length, int $base, int $capacity, array<int> $block) : string {
