@@ -181,7 +181,9 @@ cuerpo (función/ciclo) delimita un bloque.
   acciones registradas en ese frame.
 - `[$a, $b] = $expr`: destructuración secuencial de arreglos.
 - `match (valor) { clave, clave => resultado, default => resultado }`: compara
-  estrictamente, primer brazo coincidente; sin coincidencia/default retorna nulo.
+  estrictamente (`===`), primer brazo coincidente; sin coincidencia/default retorna nulo.
+  Admite guardas contextuales `when <condición>` (no reserva `when` como palabra global,
+  conservando `GranDB::when`) y brazos `extends <Tipo>` por herencia nominal.
 - `try { ... } catch ($error) { ... }`, `throw expresión`: recuperación runtime.
 - La variable de `catch` solo existe dentro de su bloque. Si tiene el mismo nombre que una variable exterior, esta conserva su valor al salir del bloque, incluso si se vuelve a lanzar la excepción.
 - Al lanzar un entero, un booleano, un `float` o un `decimal`, el manejador recibe el valor con su tipo original. Por ejemplo, `throw false` y `throw 0` se distinguen de `null` incluso después de relanzar el valor.

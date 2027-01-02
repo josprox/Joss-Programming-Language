@@ -181,7 +181,9 @@ corpo (função/laço) delimita um bloco.
   executadas em ordem LIFO.
 - `[$a, $b] = $expr`: desestruturação sequencial de arrays.
 - `match (valor) { clave, clave => resultado, default => resultado }`: compara
-  estritamente, primeiro braço correspondente; sem correspondência/default retorna nulo.
+  estritamente (`===`), primeiro braço correspondente; sem correspondência/default retorna nulo.
+  Aceita guardas contextuais `when <condición>` (não reserva `when` globalmente,
+  preservando `GranDB::when`) e braços `extends <Tipo>` por herança nominal.
 - `try { ... } catch ($error) { ... }`, `throw expresión`: recuperação em runtime.
 - A variável de `catch` é local ao bloco. Uma variável externa com o mesmo nome mantém seu valor ao sair do bloco, mesmo se o bloco relançar a exceção.
 - Ao lançar um inteiro, um booleano, um `float` ou um `decimal`, o tratador recebe o valor com o tipo original. Por exemplo, `throw false` e `throw 0` continuam distintos de `null` mesmo após relançar o valor.

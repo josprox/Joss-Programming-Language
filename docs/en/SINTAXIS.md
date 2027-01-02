@@ -180,7 +180,9 @@ body (function/loop) delimits a block.
   is evaluated first and then the actions registered in that frame run in LIFO order.
 - `[$a, $b] = $expr`: sequential array destructuring.
 - `match (valor) { clave, clave => resultado, default => resultado }`: compares
-  strictly, first matching arm; without match/default returns null.
+  strictly (`===`), first matching arm; without match/default returns null.
+  Supports contextual `when <condición>` guards (does not reserve `when` globally,
+  preserving `GranDB::when`) and `extends <Tipo>` nominal inheritance arms.
 - `try { ... } catch ($error) { ... }`, `throw expresión`: runtime recovery.
 - The `catch` variable is local to its block. An outer variable with the same name keeps its value when the block exits, even if the handler rethrows the exception.
 - When you throw an integer, a boolean, a `float` or a `decimal`, the handler receives the value with its original type. For example, `throw false` and `throw 0` remain distinct from `null` even after a rethrow.
