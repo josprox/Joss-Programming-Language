@@ -140,6 +140,9 @@ func (r *Runtime) callBuiltinIO(name string, args []interface{}) (interface{}, b
 		}
 		return "", true
 
+	case "__joss_get_embedded_asset_gz":
+		return "", true
+
 	case "__joss_socket_peer_ip":
 		if len(args) >= 1 {
 			if inst, ok := args[0].(*Instance); ok && inst != nil {

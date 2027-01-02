@@ -207,10 +207,12 @@ func linkImageLibraries(prog *ir.Program, target Target, seedTables ...map[strin
 		}
 	}
 
-	if calls.usesAny("__joss_get_embedded_asset") {
-		fn := prog.Functions["__joss_get_embedded_asset"]
-		if fn == nil || len(fn.Params) != 1 || !fn.Params[0].Type().Equal(ir.TypeString) || !fn.ReturnType.Equal(ir.TypeString) {
-			return nil, fmt.Errorf("invalid or missing embedded asset resolver __joss_get_embedded_asset")
+	for _, resolverName := range []string{"__joss_get_embedded_asset", "__joss_get_embedded_asset_gz"} {
+		if calls.usesAny(resolverName) {
+			fn := prog.Functions[resolverName]
+			if fn == nil || len(fn.Params) != 1 || !fn.Params[0].Type().Equal(ir.TypeString) || !fn.ReturnType.Equal(ir.TypeString) {
+				return nil, fmt.Errorf("invalid or missing embedded asset resolver %s", resolverName)
+			}
 		}
 	}
 	if calls.usesAny("joss_memory_gc_collect_raw") {

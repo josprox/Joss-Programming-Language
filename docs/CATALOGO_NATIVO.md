@@ -923,6 +923,7 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `__joss_file_get_bytes`
 - `__joss_flash_put`
 - `__joss_get_embedded_asset`
+- `__joss_get_embedded_asset_gz`
 - `__joss_http_append_header`
 - `__joss_http_check_middleware`
 - `__joss_http_dispatch`
@@ -1091,4 +1092,4 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `values`
 - `view`
 
-Total: 55 clases, 559 métodos y 183 built-ins.
+Total: 55 clases, 559 métodos y 184 built-ins.

@@ -68,7 +68,7 @@ var builtinDefinitions = joinBuiltinGroups(
 
 	builtinGroup(builtinIO, typesystem.Void, "__joss_cron_invoke", "__joss_http_request_begin", "__joss_http_request_end", "__joss_http_serve_concurrent", "__joss_http_parse_multipart", "__joss_flash_put"),
 	builtinGroup(builtinIO, typesystem.Bool, "file_exists", "is_dir", "is_file", "toon_verify", "__joss_arena_is_active", "__joss_zip_extract"),
-	builtinGroup(builtinIO, typesystem.String, "env", "config", "view", "toon_encode", "__joss_http_dispatch", "__joss_http_append_header", "__joss_get_embedded_asset", "__joss_socket_peer_ip", "__joss_http_check_middleware", "__joss_session_last_error", "__joss_tcp_read", "__joss_tcp_read_line"),
+	builtinGroup(builtinIO, typesystem.String, "env", "config", "view", "toon_encode", "__joss_http_dispatch", "__joss_http_append_header", "__joss_get_embedded_asset", "__joss_get_embedded_asset_gz", "__joss_socket_peer_ip", "__joss_http_check_middleware", "__joss_session_last_error", "__joss_tcp_read", "__joss_tcp_read_line"),
 	builtinGroup(builtinIO, typesystem.Map, "__joss_session_load", "__joss_jwt_parse_verified"),
 	[]builtinDefinition{{name: "json", domain: builtinIO, returnType: typesystem.Type{Kind: typesystem.Class, Name: "WebResponse"}}},
 	builtinGroup(builtinIO, typesystem.Array, "__joss_db_query", "__joss_db_get_table"),

@@ -1,6 +1,8 @@
 package ir
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,11 +47,11 @@ func (l *Lowerer) programNeedsEmbeddedAssets() bool {
 			for _, inst := range blk.Instructions {
 				switch i := inst.(type) {
 				case *CallInst:
-					if i.Callee == "__joss_get_embedded_asset" || i.Callee == "env" || i.Callee == "config" || i.Callee == "file_get_contents" || i.Callee == "file_exists" || i.Callee == "is_file" || i.Callee == "is_dir" {
+					if i.Callee == "__joss_get_embedded_asset" || i.Callee == "__joss_get_embedded_asset_gz" || i.Callee == "env" || i.Callee == "config" || i.Callee == "file_get_contents" || i.Callee == "file_exists" || i.Callee == "is_file" || i.Callee == "is_dir" {
 						return true
 					}
 				case *CallBuiltinInst:
-					if i.BuiltinID == "__joss_get_embedded_asset" || i.BuiltinID == "env" || i.BuiltinID == "config" || i.BuiltinID == "file_get_contents" || i.BuiltinID == "file_exists" || i.BuiltinID == "is_file" || i.BuiltinID == "is_dir" || i.BuiltinID == "__joss_file_get_bytes" {
+					if i.BuiltinID == "__joss_get_embedded_asset" || i.BuiltinID == "__joss_get_embedded_asset_gz" || i.BuiltinID == "env" || i.BuiltinID == "config" || i.BuiltinID == "file_get_contents" || i.BuiltinID == "file_exists" || i.BuiltinID == "is_file" || i.BuiltinID == "is_dir" || i.BuiltinID == "__joss_file_get_bytes" {
 						return true
 					}
 				case *CallRuntimeInst:
@@ -1861,16 +1863,46 @@ func runtimeEnvironmentFile(name string) bool {
 }
 
 // synthesizeEmbeddedAssetsFunction walks static asset directories (such as public/ and assets/)
-// and synthesizes the native IR function `__joss_get_embedded_asset(path: string): string`
-// which serves only public assets from the standalone binary.
+// and synthesizes the native IR functions:
+//   - `__joss_get_embedded_asset(path: string): string`
+//   - `__joss_get_embedded_asset_gz(path: string): string`
+//
+// which serve only public assets from the standalone binary using O(log N) binary search
+// and build-time gzip compression when savings are >= 15%.
 func (l *Lowerer) synthesizeEmbeddedAssetsFunction() error {
-	if l.prog.Functions["__joss_get_embedded_asset"] != nil {
+	if l.prog.Functions["__joss_get_embedded_asset"] != nil && l.prog.Functions["__joss_get_embedded_asset_gz"] != nil {
 		return nil
 	}
 
 	type assetEntry struct {
-		aliases []string
-		content string
+		aliases    []string
+		raw        string
+		gz         string
+		compressed bool
+	}
+
+	makeAssetEntry := func(aliases []string, contentBytes []byte) assetEntry {
+		if len(contentBytes) >= 128 {
+			var gzBuf bytes.Buffer
+			if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); err == nil {
+				if _, werr := gw.Write(contentBytes); werr == nil {
+					if cerr := gw.Close(); cerr == nil {
+						gz := gzBuf.Bytes()
+						if len(gz)*100 <= len(contentBytes)*85 {
+							return assetEntry{
+								aliases:    aliases,
+								gz:         string(gz),
+								compressed: true,
+							}
+						}
+					}
+				}
+			}
+		}
+		return assetEntry{
+			aliases: aliases,
+			raw:     string(contentBytes),
+		}
 	}
 
 	var assets []assetEntry
@@ -1915,10 +1947,7 @@ func (l *Lowerer) synthesizeEmbeddedAssetsFunction() error {
 					}
 					relCSS := strings.TrimPrefix(slashPath, "assets/.joss_cache/css/")
 					canonical := "assets/css/" + relCSS
-					assets = append(assets, assetEntry{
-						aliases: []string{canonical, "/" + canonical},
-						content: string(contentBytes),
-					})
+					assets = append(assets, makeAssetEntry([]string{canonical, "/" + canonical}, contentBytes))
 					return nil
 				}
 				// Never embed other ephemeral cache files (e.g., dev view chunks)
@@ -1941,10 +1970,7 @@ func (l *Lowerer) synthesizeEmbeddedAssetsFunction() error {
 					aliases = []string{slashPath, "/" + slashPath}
 				}
 				if len(aliases) > 0 {
-					assets = append(assets, assetEntry{
-						aliases: aliases,
-						content: string(contentBytes),
-					})
+					assets = append(assets, makeAssetEntry(aliases, contentBytes))
 				}
 				return nil
 			})
@@ -1958,63 +1984,177 @@ func (l *Lowerer) synthesizeEmbeddedAssetsFunction() error {
 		return nil
 	}
 
-	fn := NewFunction("__joss_get_embedded_asset", TypeString)
-	pathParam := fn.AddParam("path", TypeString)
-	curr := fn.EntryBlock
-
-	for idx, a := range assets {
-		matchBlk := fn.NewBlock(fmt.Sprintf("asset_match_%d", idx))
-		if strings.IndexByte(a.content, 0) >= 0 {
-			bytesTmp := fn.NewTemp(TypeString, fmt.Sprintf("asset_bytes_%d", idx))
-			matchBlk.AddInstruction(&CallRuntimeInst{
-				Func: "joss_bytes_new",
-				Args: []Value{
-					NewConstString(a.content),
-					NewConstInt(int64(len(a.content)), TypeI64),
-				},
-				Dest: bytesTmp,
+	type aliasTarget struct {
+		alias    string
+		assetIdx int
+	}
+	var allTargets []aliasTarget
+	for assetIdx, a := range assets {
+		for _, alias := range a.aliases {
+			allTargets = append(allTargets, aliasTarget{
+				alias:    alias,
+				assetIdx: assetIdx,
 			})
-			matchBlk.SetTerminator(&ReturnTerminator{Val: bytesTmp})
-		} else {
-			matchBlk.SetTerminator(&ReturnTerminator{Val: NewConstString(a.content)})
 		}
+	}
+	sort.Slice(allTargets, func(i, j int) bool {
+		if allTargets[i].alias != allTargets[j].alias {
+			return allTargets[i].alias < allTargets[j].alias
+		}
+		return allTargets[i].assetIdx < allTargets[j].assetIdx
+	})
+	deduped := allTargets[:0]
+	for _, t := range allTargets {
+		if len(deduped) > 0 && deduped[len(deduped)-1].alias == t.alias {
+			continue
+		}
+		deduped = append(deduped, t)
+	}
 
-		for subIdx, alias := range a.aliases {
-			nextBlk := fn.NewBlock(fmt.Sprintf("asset_next_%d_%d", idx, subIdx))
-			cmpTemp := fn.NewTemp(TypeBool, fmt.Sprintf("acmp_%d_%d", idx, subIdx))
-			curr.AddInstruction(&CompareInst{
-				Op:    OpCmpEq,
-				Dest:  cmpTemp,
-				Left:  pathParam,
-				Right: NewConstString(alias),
-			})
-			curr.SetTerminator(&BranchTerminator{
-				Cond:       cmpTemp,
-				TrueBlock:  matchBlk,
-				FalseBlock: nextBlk,
-			})
-			curr = nextBlk
+	var gzTargets []aliasTarget
+	for _, t := range deduped {
+		if assets[t.assetIdx].compressed {
+			gzTargets = append(gzTargets, t)
 		}
 	}
 
-	curr.SetTerminator(&ReturnTerminator{Val: NewConstString("")})
-	l.prog.AddFunction(fn)
+	emitBinarySearchFn := func(fnName string, targets []aliasTarget, buildMatch func(fn *Function, blk *BasicBlock, assetIdx int)) *Function {
+		fn := NewFunction(fnName, TypeString)
+		pathParam := fn.AddParam("path", TypeString)
+		if len(targets) == 0 {
+			fn.EntryBlock.SetTerminator(&ReturnTerminator{Val: NewConstString("")})
+			return fn
+		}
+		missBlk := fn.NewBlock("asset_miss")
+		missBlk.SetTerminator(&ReturnTerminator{Val: NewConstString("")})
+
+		matchBlocks := make(map[int]*BasicBlock)
+		getMatchBlock := func(assetIdx int) *BasicBlock {
+			if blk, ok := matchBlocks[assetIdx]; ok {
+				return blk
+			}
+			blk := fn.NewBlock(fmt.Sprintf("asset_match_%d", assetIdx))
+			buildMatch(fn, blk, assetIdx)
+			matchBlocks[assetIdx] = blk
+			return blk
+		}
+
+		nodeSeq := 0
+		var buildNode func(blk *BasicBlock, lo, hi int)
+		buildNode = func(blk *BasicBlock, lo, hi int) {
+			if hi-lo == 1 {
+				t := targets[lo]
+				cmpTemp := fn.NewTemp(TypeBool, fmt.Sprintf("acmp_eq_%d", nodeSeq))
+				nodeSeq++
+				blk.AddInstruction(&CompareInst{
+					Op:    OpCmpEq,
+					Dest:  cmpTemp,
+					Left:  pathParam,
+					Right: NewConstString(t.alias),
+				})
+				blk.SetTerminator(&BranchTerminator{
+					Cond:       cmpTemp,
+					TrueBlock:  getMatchBlock(t.assetIdx),
+					FalseBlock: missBlk,
+				})
+				return
+			}
+			mid := lo + (hi-lo)/2
+			seq := nodeSeq
+			nodeSeq++
+			leftBlk := fn.NewBlock(fmt.Sprintf("asset_lt_%d", seq))
+			rightBlk := fn.NewBlock(fmt.Sprintf("asset_ge_%d", seq))
+			cmpTemp := fn.NewTemp(TypeBool, fmt.Sprintf("acmp_lt_%d", seq))
+			blk.AddInstruction(&CompareInst{
+				Op:    OpCmpLt,
+				Dest:  cmpTemp,
+				Left:  pathParam,
+				Right: NewConstString(targets[mid].alias),
+			})
+			blk.SetTerminator(&BranchTerminator{
+				Cond:       cmpTemp,
+				TrueBlock:  leftBlk,
+				FalseBlock: rightBlk,
+			})
+			buildNode(leftBlk, lo, mid)
+			buildNode(rightBlk, mid, hi)
+		}
+
+		buildNode(fn.EntryBlock, 0, len(targets))
+		return fn
+	}
+
+	if l.prog.Functions["__joss_get_embedded_asset_gz"] == nil {
+		fnGz := emitBinarySearchFn("__joss_get_embedded_asset_gz", gzTargets, func(fn *Function, blk *BasicBlock, assetIdx int) {
+			gz := assets[assetIdx].gz
+			bytesTmp := fn.NewTemp(TypeString, fmt.Sprintf("asset_gz_bytes_%d", assetIdx))
+			blk.AddInstruction(&CallRuntimeInst{
+				Func: "joss_bytes_new",
+				Args: []Value{
+					NewConstString(gz),
+					NewConstInt(int64(len(gz)), TypeI64),
+				},
+				Dest: bytesTmp,
+			})
+			blk.SetTerminator(&ReturnTerminator{Val: bytesTmp})
+		})
+		l.prog.AddFunction(fnGz)
+	}
+
+	if l.prog.Functions["__joss_get_embedded_asset"] == nil {
+		fnPlain := emitBinarySearchFn("__joss_get_embedded_asset", deduped, func(fn *Function, blk *BasicBlock, assetIdx int) {
+			a := assets[assetIdx]
+			if a.compressed {
+				gzTmp := fn.NewTemp(TypeString, fmt.Sprintf("asset_gz_%d", assetIdx))
+				blk.AddInstruction(&CallRuntimeInst{
+					Func: "joss_bytes_new",
+					Args: []Value{
+						NewConstString(a.gz),
+						NewConstInt(int64(len(a.gz)), TypeI64),
+					},
+					Dest: gzTmp,
+				})
+				decTmp := fn.NewTemp(TypeString, fmt.Sprintf("asset_dec_%d", assetIdx))
+				blk.AddInstruction(&CallInst{
+					Dest:   decTmp,
+					Callee: "__joss_gzip_decompress",
+					Args:   []Value{gzTmp},
+				})
+				blk.SetTerminator(&ReturnTerminator{Val: decTmp})
+				return
+			}
+			if strings.IndexByte(a.raw, 0) >= 0 {
+				bytesTmp := fn.NewTemp(TypeString, fmt.Sprintf("asset_bytes_%d", assetIdx))
+				blk.AddInstruction(&CallRuntimeInst{
+					Func: "joss_bytes_new",
+					Args: []Value{
+						NewConstString(a.raw),
+						NewConstInt(int64(len(a.raw)), TypeI64),
+					},
+					Dest: bytesTmp,
+				})
+				blk.SetTerminator(&ReturnTerminator{Val: bytesTmp})
+				return
+			}
+			blk.SetTerminator(&ReturnTerminator{Val: NewConstString(a.raw)})
+		})
+		l.prog.AddFunction(fnPlain)
+	}
 	return nil
 }
 
 func (l *Lowerer) callsAssetResolver() bool {
-	const name = "__joss_get_embedded_asset"
 	var calls func([]*BasicBlock) bool
 	calls = func(blocks []*BasicBlock) bool {
 		for _, block := range blocks {
 			for _, inst := range block.Instructions {
 				switch c := inst.(type) {
 				case *CallInst:
-					if c.Callee == name {
+					if c.Callee == "__joss_get_embedded_asset" || c.Callee == "__joss_get_embedded_asset_gz" {
 						return true
 					}
 				case *CallBuiltinInst:
-					if c.BuiltinID == name {
+					if c.BuiltinID == "__joss_get_embedded_asset" || c.BuiltinID == "__joss_get_embedded_asset_gz" {
 						return true
 					}
 				case *TryCatchInst:

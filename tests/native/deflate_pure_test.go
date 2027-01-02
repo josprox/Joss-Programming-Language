@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,4 +278,371 @@ func TestNativeDeflateAndGzipPure(t *testing.T) {
 	if gotOut != wantOut.String() {
 		t.Fatalf("output mismatch:\ngot:\n%s\nwant:\n%s", gotOut, wantOut.String())
 	}
+}
+
+func incompressibleBinaryWithNul(seed uint32, length int) []byte {
+	out := make([]byte, length)
+	x := seed
+	for i := 0; i < length; i++ {
+		if i%64 == 7 {
+			out[i] = 0x00
+			continue
+		}
+		x = x*1664525 + 1013904223
+		out[i] = byte(x >> 24)
+	}
+	// Ensure at least a couple explicit NUL bytes near head and tail.
+	if length > 10 {
+		out[0] = 0x89
+		out[4] = 0x00
+		out[length-1] = 0x00
+	}
+	return out
+}
+
+func TestNativeEmbeddedAssetsGzipAndBinarySearch(t *testing.T) {
+	t.Setenv("JOSS_HOT_RELOAD_URL", "")
+
+	type assetSpec struct {
+		diskPath string
+		aliases  []string
+		raw      []byte
+		expectGz bool
+	}
+
+	specs := []assetSpec{
+		{
+			diskPath: "public/index.html",
+			aliases:  []string{"index.html", "/index.html"},
+			raw:      []byte(strings.Repeat("<!doctype html><html><body><h1>Joss Index</h1><p>Embedded asset compression test.</p></body></html>\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "public/about.html",
+			aliases:  []string{"about.html", "/about.html"},
+			raw:      []byte(strings.Repeat("<main><article><h2>About Joss</h2><p>Fast native HTTP asset delivery.</p></article></main>\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "public/docs/guide.md",
+			aliases:  []string{"docs/guide.md", "/docs/guide.md"},
+			raw:      []byte(strings.Repeat("# User Guide\n\n- Install Joss\n- Run `joss build`\n- Serve embedded assets fast.\n\n", 10)),
+			expectGz: true,
+		},
+		{
+			diskPath: "public/docs/api.md",
+			aliases:  []string{"docs/api.md", "/docs/api.md"},
+			raw:      []byte(strings.Repeat("## API Reference\n\n`GET /api/status` returns JSON status payload.\n\n", 10)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/css/app.css",
+			aliases:  []string{"assets/css/app.css", "/assets/css/app.css"},
+			raw:      []byte(strings.Repeat(".card{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:8px}\n", 10)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/css/theme.css",
+			aliases:  []string{"assets/css/theme.css", "/assets/css/theme.css"},
+			raw:      []byte(strings.Repeat(":root{--bg:#0f172a;--fg:#f8fafc;--accent:#38bdf8}.btn{background:var(--accent)}\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/css/layout.css",
+			aliases:  []string{"assets/css/layout.css", "/assets/css/layout.css"},
+			raw:      []byte(strings.Repeat(".compiled-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/js/bundle.js",
+			aliases:  []string{"assets/js/bundle.js", "/assets/js/bundle.js"},
+			raw:      []byte(strings.Repeat("export function greet(name){return `Hello ${name} from Joss native assets`;}\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/data/manifest.json",
+			aliases:  []string{"assets/data/manifest.json", "/assets/data/manifest.json"},
+			raw:      []byte(strings.Repeat(`{"name":"joss-app","version":"1.0.0","features":["gzip","binary-search","native"]}`+"\n", 8)),
+			expectGz: true,
+		},
+		{
+			diskPath: "assets/img/hero.svg",
+			aliases:  []string{"assets/img/hero.svg", "/assets/img/hero.svg"},
+			raw:      []byte(strings.Repeat(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#0ea5e9"/></svg>`+"\n", 6)),
+			expectGz: true,
+		},
+		{
+			diskPath: "public/robots.txt",
+			aliases:  []string{"robots.txt", "/robots.txt"},
+			raw:      []byte("User-agent: *\nDisallow:\n"),
+			expectGz: false,
+		},
+		{
+			diskPath: "public/tiny.css",
+			aliases:  []string{"tiny.css", "/tiny.css"},
+			raw:      []byte("a{color:#0ea5e9}"),
+			expectGz: false,
+		},
+		{
+			diskPath: "public/favicon.ico",
+			aliases:  []string{"favicon.ico", "/favicon.ico"},
+			raw:      incompressibleBinaryWithNul(0x13579BDF, 512),
+			expectGz: false,
+		},
+		{
+			diskPath: "assets/img/logo.png",
+			aliases:  []string{"assets/img/logo.png", "/assets/img/logo.png"},
+			raw:      incompressibleBinaryWithNul(0x2468ACE0, 512),
+			expectGz: false,
+		},
+	}
+
+	if len(specs) < 12 {
+		t.Fatalf("expected >= 12 embedded assets, got %d", len(specs))
+	}
+
+	dir := t.TempDir()
+	byAlias := make(map[string]assetSpec, len(specs)*2)
+
+	for _, sp := range specs {
+		gz := gzipCompress(t, sp.raw, gzip.BestCompression, "", "", "", false)
+		if sp.expectGz {
+			if len(sp.raw) < 128 || len(gz)*100 > len(sp.raw)*85 {
+				t.Fatalf("compressible fixture %s failed compression assumption (raw=%d, gz=%d)", sp.diskPath, len(sp.raw), len(gz))
+			}
+		} else if len(sp.raw) >= 128 {
+			if bytes.IndexByte(sp.raw, 0) < 0 {
+				t.Fatalf("incompressible fixture %s missing NUL byte", sp.diskPath)
+			}
+			if len(gz)*100 <= len(sp.raw)*85 {
+				t.Fatalf("incompressible fixture %s unexpectedly compressed (raw=%d, gz=%d)", sp.diskPath, len(sp.raw), len(gz))
+			}
+		}
+		fullPath := filepath.Join(dir, filepath.FromSlash(sp.diskPath))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fullPath, sp.raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, alias := range sp.aliases {
+			byAlias[alias] = sp
+		}
+	}
+
+	var joss strings.Builder
+	joss.WriteString("public func main(): int {\n")
+	checkIdx := 0
+	for _, sp := range specs {
+		wantCRC := crc32.ChecksumIEEE(sp.raw)
+		for _, alias := range sp.aliases {
+			checkIdx++
+			fmt.Fprintf(&joss, `    string $plain_%d = __joss_get_embedded_asset(%q)
+    guard (__joss_view_size($plain_%d) == %d && __joss_crc32($plain_%d) == %d) : { return %d }
+    echo "PLAIN|%s|" . base64_encode($plain_%d)
+    string $gz_%d = __joss_get_embedded_asset_gz(%q)
+`,
+				checkIdx, alias,
+				checkIdx, len(sp.raw), checkIdx, wantCRC, 10+checkIdx*2,
+				alias, checkIdx,
+				checkIdx, alias,
+			)
+			if sp.expectGz {
+				fmt.Fprintf(&joss, `    guard ($gz_%d != "") : { return %d }
+    string $un_%d = __joss_gzip_decompress($gz_%d)
+    guard (__joss_view_size($un_%d) == %d && __joss_crc32($un_%d) == %d) : { return %d }
+    echo "GZ|%s|" . base64_encode($gz_%d)
+`,
+					checkIdx, 11+checkIdx*2,
+					checkIdx, checkIdx,
+					checkIdx, len(sp.raw), checkIdx, wantCRC, 11+checkIdx*2,
+					alias, checkIdx,
+				)
+			} else {
+				fmt.Fprintf(&joss, `    guard ($gz_%d == "") : { return %d }
+    echo "NOGZ|%s"
+`,
+					checkIdx, 11+checkIdx*2,
+					alias,
+				)
+			}
+		}
+	}
+
+	misses := []string{"", "/", "/absent.txt", "absent.css", "/public/index.html", "/zzzz.html", "0000.txt"}
+	for i, miss := range misses {
+		fmt.Fprintf(&joss, `    guard (__joss_get_embedded_asset(%q) == "") : { return %d }
+    guard (__joss_get_embedded_asset_gz(%q) == "") : { return %d }
+`, miss, 200+i*2, miss, 201+i*2)
+	}
+
+	joss.WriteString("    echo \"EMBEDDED_ASSETS_GZIP_BSEARCH_OK\"\n    return 0\n}\n")
+	if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(joss.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotOut, gotErr := jitAndAOTStreams(t, wbBuildJossCLI(t), dir)
+	if gotErr != "" {
+		t.Fatalf("unexpected stderr: %q", gotErr)
+	}
+
+	lines := strings.Split(strings.TrimSpace(gotOut), "\n")
+	seenPlain := make(map[string]bool, len(byAlias))
+	seenGz := make(map[string]bool, len(byAlias))
+	sawSentinel := false
+
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if line == "EMBEDDED_ASSETS_GZIP_BSEARCH_OK" {
+			sawSentinel = true
+			continue
+		}
+		parts := strings.SplitN(line, "|", 3)
+		if len(parts) < 2 {
+			t.Fatalf("unexpected output line: %q", line)
+		}
+		kind, alias := parts[0], parts[1]
+		sp, ok := byAlias[alias]
+		if !ok {
+			t.Fatalf("unexpected alias in output: %q", alias)
+		}
+		switch kind {
+		case "PLAIN":
+			if len(parts) != 3 {
+				t.Fatalf("malformed PLAIN line: %q", line)
+			}
+			rawGot, err := base64.StdEncoding.DecodeString(parts[2])
+			if err != nil {
+				t.Fatalf("base64 decode PLAIN(%s): %v", alias, err)
+			}
+			if !bytes.Equal(rawGot, sp.raw) {
+				t.Fatalf("PLAIN(%s) byte mismatch: got %d bytes, want %d bytes", alias, len(rawGot), len(sp.raw))
+			}
+			seenPlain[alias] = true
+		case "GZ":
+			if !sp.expectGz || len(parts) != 3 {
+				t.Fatalf("unexpected GZ line for %s: %q", alias, line)
+			}
+			gzGot, err := base64.StdEncoding.DecodeString(parts[2])
+			if err != nil {
+				t.Fatalf("base64 decode GZ(%s): %v", alias, err)
+			}
+			gr, err := gzip.NewReader(bytes.NewReader(gzGot))
+			if err != nil {
+				t.Fatalf("gzip.NewReader(%s): %v", alias, err)
+			}
+			unzipped, err := io.ReadAll(gr)
+			_ = gr.Close()
+			if err != nil {
+				t.Fatalf("gunzip(%s): %v", alias, err)
+			}
+			if !bytes.Equal(unzipped, sp.raw) {
+				t.Fatalf("gunzip(GZ(%s)) mismatch: got %d bytes, want %d bytes", alias, len(unzipped), len(sp.raw))
+			}
+			seenGz[alias] = true
+		case "NOGZ":
+			if sp.expectGz {
+				t.Fatalf("expected compressed asset for %s, got NOGZ", alias)
+			}
+			seenGz[alias] = true
+		default:
+			t.Fatalf("unknown output tag %q in line %q", kind, line)
+		}
+	}
+
+	if !sawSentinel {
+		t.Fatalf("missing completion sentinel in output:\n%s", gotOut)
+	}
+	if len(seenPlain) != len(byAlias) {
+		t.Fatalf("verified %d plain aliases, want %d", len(seenPlain), len(byAlias))
+	}
+	if len(seenGz) != len(byAlias) {
+		t.Fatalf("verified %d gz/nogz aliases, want %d", len(seenGz), len(byAlias))
+	}
+
+	t.Run("HttpPassthrough", func(t *testing.T) {
+		httpSource := `public func main(): int {
+    string $r1 = HttpServer::handle("GET /index.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br, gzip;q=0.8\r\n\r\n")
+    string $r2 = HttpServer::handle("GET /index.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: deflate, gzip;q=0\r\n\r\n")
+    string $r3 = HttpServer::handle("GET /index.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip; q=0.000\r\n\r\n")
+    string $r4 = HttpServer::handle("GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    string $r5 = HttpServer::handle("GET /robots.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n")
+    string $r6 = HttpServer::handle("GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n")
+    echo "R1|" . base64_encode($r1)
+    echo "R2|" . base64_encode($r2)
+    echo "R3|" . base64_encode($r3)
+    echo "R4|" . base64_encode($r4)
+    echo "R5|" . base64_encode($r5)
+    echo "R6|" . base64_encode($r6)
+    return 0
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, "main.joss"), []byte(httpSource), 0600); err != nil {
+			t.Fatal(err)
+		}
+		httpOut, httpErr := jitAndAOTStreams(t, wbBuildJossCLI(t), dir)
+		if httpErr != "" {
+			t.Fatalf("unexpected stderr: %q", httpErr)
+		}
+		responses := make(map[string]string, 6)
+		for _, line := range strings.Split(strings.TrimSpace(httpOut), "\n") {
+			line = strings.TrimRight(line, "\r")
+			parts := strings.SplitN(line, "|", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			rawResp, err := base64.StdEncoding.DecodeString(parts[1])
+			if err != nil {
+				t.Fatalf("decode %s: %v", parts[0], err)
+			}
+			responses[parts[0]] = string(rawResp)
+		}
+		splitResp := func(tag string) (string, []byte) {
+			resp, ok := responses[tag]
+			if !ok {
+				t.Fatalf("missing response %s in:\n%s", tag, httpOut)
+			}
+			idx := strings.Index(resp, "\r\n\r\n")
+			if idx < 0 {
+				t.Fatalf("missing header/body separator in %s: %q", tag, resp)
+			}
+			return resp[:idx], []byte(resp[idx+4:])
+		}
+
+		h1, b1 := splitResp("R1")
+		if !strings.Contains(h1, "Content-Encoding: gzip\r\nVary: Accept-Encoding") {
+			t.Fatalf("R1 missing gzip/vary headers:\n%s", h1)
+		}
+		gr, err := gzip.NewReader(bytes.NewReader(b1))
+		if err != nil {
+			t.Fatalf("R1 gzip.NewReader: %v", err)
+		}
+		un1, err := io.ReadAll(gr)
+		_ = gr.Close()
+		if err != nil {
+			t.Fatalf("R1 gunzip: %v", err)
+		}
+		if !bytes.Equal(un1, specs[0].raw) {
+			t.Fatalf("R1 gunzipped body mismatch: got %d bytes, want %d", len(un1), len(specs[0].raw))
+		}
+
+		for _, tag := range []string{"R2", "R3", "R4"} {
+			h, b := splitResp(tag)
+			if strings.Contains(h, "Content-Encoding: gzip") {
+				t.Fatalf("%s unexpectedly sent Content-Encoding: gzip:\n%s", tag, h)
+			}
+			if !bytes.Equal(b, specs[0].raw) {
+				t.Fatalf("%s plain body mismatch: got %d bytes, want %d", tag, len(b), len(specs[0].raw))
+			}
+		}
+
+		h5, b5 := splitResp("R5")
+		if strings.Contains(h5, "Content-Encoding: gzip") || !bytes.Equal(b5, specs[10].raw) {
+			t.Fatalf("R5 small asset mismatch: headers=%q bodyLen=%d", h5, len(b5))
+		}
+		h6, b6 := splitResp("R6")
+		if strings.Contains(h6, "Content-Encoding: gzip") || !bytes.Equal(b6, specs[12].raw) {
+			t.Fatalf("R6 incompressible binary mismatch: headers=%q bodyLen=%d", h6, len(b6))
+		}
+	})
 }

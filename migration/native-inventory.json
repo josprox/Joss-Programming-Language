@@ -8318,22 +8318,17 @@
     "ir:Lowerer.synthesizeEmbeddedAssetsFunction": {
       "family": "ir",
       "status": "pending",
-      "callers": [
-        "std/http/server.joss:HttpServer_prepareResponse",
-        "std/http/server.joss:HttpServer_renderCustomErrorOr",
-        "std/markdown/markdown.joss:Markdown_readFile",
-        "symbol:__joss_get_embedded_asset"
-      ],
       "variants": [
         {
           "source": "pkg/ir/lower_views.go:Lowerer.synthesizeEmbeddedAssetsFunction",
           "platform": "any/any",
           "mode": "JIT+AOT",
-          "labels": [
-            "__joss_get_embedded_asset"
-          ],
           "references": [
+            "__joss_gzip_decompress",
             "joss_bytes_new"
+          ],
+          "dynamic": [
+            "NewFunction(fnName)"
           ]
         }
       ]
@@ -13969,28 +13964,6 @@
         }
       ]
     },
-    "symbol:__joss_get_embedded_asset": {
-      "family": "system",
-      "status": "pending",
-      "callers": [
-        "std/http/server.joss:HttpServer_prepareResponse",
-        "std/http/server.joss:HttpServer_renderCustomErrorOr",
-        "std/markdown/markdown.joss:Markdown_readFile"
-      ],
-      "variants": [
-        {
-          "source": "pkg/ir/lower_views.go:Lowerer.synthesizeEmbeddedAssetsFunction",
-          "platform": "any/any",
-          "mode": "JIT+AOT",
-          "calls": [
-            "ir:Lowerer.synthesizeEmbeddedAssetsFunction"
-          ],
-          "labels": [
-            "__joss_get_embedded_asset"
-          ]
-        }
-      ]
-    },
     "symbol:__joss_grandb_ensure_store": {
       "family": "database",
       "status": "partial",
@@ -14091,6 +14064,26 @@
           ],
           "references": [
             "__joss_grandb_ensure_store"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_gzip_decompress": {
+      "family": "system",
+      "status": "partial",
+      "callers": [
+        "ir:Lowerer.synthesizeEmbeddedAssetsFunction"
+      ],
+      "joss_owners": [
+        "std/strings/gzip.joss:__joss_gzip_decompress"
+      ],
+      "variants": [
+        {
+          "source": "std/strings/gzip.joss:__joss_gzip_decompress",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_gzip_decompress"
           ]
         }
       ]
@@ -19797,6 +19790,7 @@
         "std/http/runtime_helpers.joss:__joss_http_read_request",
         "std/http/runtime_helpers.joss:__joss_http_serve_concurrent",
         "std/http/runtime_helpers.joss:__joss_jwt_parse_verified",
+        "std/http/server.joss:HttpServer_acceptsGzip",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_prepareResponse",
         "std/http/server.joss:HttpServer_readHttpRequest",
@@ -21998,6 +21992,7 @@
         "std/http/seo_host.joss:__joss_host_SEO_og",
         "std/http/seo_host.joss:__joss_host_SEO_render",
         "std/http/seo_host.joss:__joss_host_SEO_title",
+        "std/http/server.joss:HttpServer_acceptsGzip",
         "std/http/server.joss:HttpServer_delegate",
         "std/http/server.joss:HttpServer_expectedRequestBytes",
         "std/http/server.joss:HttpServer_isJsonRequest",
