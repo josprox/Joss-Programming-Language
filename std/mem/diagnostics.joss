@@ -489,11 +489,10 @@ public func __joss_memory_watchdog_tick() : void {
         int $releasedAfter = joss_memory_gc_stat_raw(9)
         int $pauseAfter = joss_memory_gc_stat_raw(14)
         int $maxPauseUs = intval(joss_memory_gc_stat_raw(15) / 1000)
-        int $allocsAfter = joss_memory_gc_stat_raw(2)
         int $cpuAfter = __joss_cpu_micros()
         int $activeAfter = joss_memory_gc_stat_raw(19)
         int $parkedAfter = joss_memory_gc_stat_raw(11)
-        bool $busy = $activeBefore != $parkedBefore || $activeAfter != $parkedAfter || $allocsBefore != $allocsAfter
+        bool $busy = $activeBefore != $parkedBefore || $activeAfter != $parkedAfter
         string $summary = "[MEM-PROFILE] RSS: " . strval($rss >> 20) . " MiB | live: " . strval($afterLive >> 10) . " KiB | reserved: " . strval($afterReserved >> 20) . " MiB"
         string $details = " | reusable: " . strval($afterReusable >> 10) . " KiB | objs: " . strval($afterObjects) . " | GC runs: " . strval($collections) . " | maxPause: " . strval($maxPauseUs) . " us | arena: " . strval($afterArena >> 10) . " KiB"
         string $action = " | tick=" . strval(JossMemDiagnostics::$watchdogTicks) . " due=" . strval($dueCollected) . " requested=" . strval($requested) . " busy=" . strval($busy)
