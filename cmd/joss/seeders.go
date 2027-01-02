@@ -4,11 +4,56 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jossecurity/joss/pkg/core"
 	"github.com/jossecurity/joss/pkg/i18n"
 	"github.com/jossecurity/joss/pkg/parser"
 )
+
+func resolveNativeDatabaseEnv() (map[string]string, error) {
+	detected := core.DetectAndLoadEnv(nil)
+	if detected.Err != nil {
+		return nil, detected.Err
+	}
+	env := make(map[string]string, len(detected.EnvMap)+2)
+	for k, v := range detected.EnvMap {
+		if os.Getenv(k) == "" {
+			env[k] = v
+		}
+	}
+	driver := strings.ToLower(strings.TrimSpace(env["DB"]))
+	if systemDriver := strings.ToLower(strings.TrimSpace(os.Getenv("DB"))); systemDriver != "" {
+		driver = systemDriver
+	}
+	if driver == "" && (strings.TrimSpace(env["DB_PATH"]) != "" || strings.TrimSpace(os.Getenv("DB_PATH")) != "") {
+		driver = "sqlite"
+	}
+	if driver == "" && strings.TrimSpace(env["DB_HOST"]) == "" && strings.TrimSpace(os.Getenv("DB_HOST")) == "" {
+		driver = "sqlite"
+	}
+	if driver == "sqlite" || driver == "sqlite3" {
+		if strings.TrimSpace(os.Getenv("DB")) == "" {
+			env["DB"] = "sqlite"
+		}
+		if strings.TrimSpace(env["DB_PATH"]) == "" && strings.TrimSpace(os.Getenv("DB_PATH")) == "" {
+			env["DB_PATH"] = "database.sqlite"
+		}
+	}
+	return env, nil
+}
+
+func ensureNativeDatabaseConnected(env map[string]string) error {
+	const source = `guard (__joss_db_is_connected()) : { throw "database connection failed" }`
+	_, stderr, exitCode, err := executeInlineSourceNativeWithEnv("<db-check>", source, true, env)
+	if err != nil {
+		return err
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("exit=%d: %s", exitCode, strings.TrimSpace(stderr))
+	}
+	return nil
+}
 
 func runSeeders() {
 	fmt.Println(i18n.Tr("seedersRunning"))
@@ -21,12 +66,13 @@ func runSeeders() {
 		}
 	}()
 
-	rt := core.NewRuntime()
-	if err := rt.LoadEnv(nil); err != nil {
-		panic(err)
+	env, err := resolveNativeDatabaseEnv()
+	if err != nil {
+		fmt.Println(i18n.Tr("seedersExecError", i18n.M{"error": err}))
+		os.Exit(1)
 	}
 
-	if rt.GetDB() == nil {
+	if err := ensureNativeDatabaseConnected(env); err != nil {
 		fmt.Println(i18n.Tr("dbConnError"))
 		return
 	}
@@ -70,7 +116,7 @@ func runSeeders() {
 		}
 
 		if seederClass == nil {
-			if _, _, exitCode, execErr := executeInlineSourceNative(file, string(data), false); execErr != nil || exitCode != 0 {
+			if _, _, exitCode, execErr := executeInlineSourceNativeWithEnv(file, string(data), false, env); execErr != nil || exitCode != 0 {
 				fmt.Printf("Error ejecutando seeder nativo %s: %v\n", file, execErr)
 				continue
 			}
@@ -79,10 +125,12 @@ func runSeeders() {
 		}
 
 		var runMethod *parser.MethodStatement
-		for _, stmt := range seederClass.Body.Statements {
-			if method, ok := stmt.(*parser.MethodStatement); ok && method.Name.Value == "run" {
-				runMethod = method
-				break
+		if seederClass.Body != nil {
+			for _, stmt := range seederClass.Body.Statements {
+				if method, ok := stmt.(*parser.MethodStatement); ok && method.Name.Value == "run" {
+					runMethod = method
+					break
+				}
 			}
 		}
 		if runMethod == nil {
@@ -91,7 +139,7 @@ func runSeeders() {
 		}
 
 		wrapped := string(data) + fmt.Sprintf("\nvar $__joss_seeder = new %s();\n$__joss_seeder->run();\n", seederClass.Name.Value)
-		if _, _, exitCode, execErr := executeInlineSourceNative(file, wrapped, false); execErr != nil || exitCode != 0 {
+		if _, _, exitCode, execErr := executeInlineSourceNativeWithEnv(file, wrapped, false, env); execErr != nil || exitCode != 0 {
 			fmt.Printf("Error ejecutando seeder nativo %s: %v\n", file, execErr)
 			continue
 		}

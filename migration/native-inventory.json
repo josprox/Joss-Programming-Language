@@ -4399,7 +4399,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/auth/crypto_hw.joss:JossCryptoHardware_ctr",
+        "std/auth/crypto_hw.joss:JossCryptoHardware_ctrInto",
         "std/auth/crypto_hw.joss:JossCryptoHardware_encrypt"
       ],
       "variants": [
@@ -4418,7 +4418,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
-        "std/auth/crypto_hw.joss:JossCryptoHardware_ctr",
+        "std/auth/crypto_hw.joss:JossCryptoHardware_ctrInto",
         "std/auth/crypto_hw.joss:JossCryptoHardware_encrypt"
       ],
       "variants": [
@@ -19559,6 +19559,7 @@
         "std/database/copy_source.joss:JossDatabaseCopySource_readPage",
         "std/database/copy_target.joss:JossDatabaseCopyTarget_synchronizePostgresIdentity",
         "std/database/copy_target.joss:JossDatabaseCopyTarget_writePage",
+        "std/database/framework_schema.joss:FrameworkSchema_dropAllTables",
         "std/database/grandb.joss:GranDB_addWhereGroup",
         "std/database/grandb.joss:GranDB_aggregate",
         "std/database/grandb.joss:GranDB_assertSelectList",
@@ -21745,6 +21746,7 @@
         "std/database/copy_source.joss:JossDatabaseCopySource_readPage",
         "std/database/copy_target.joss:JossDatabaseCopyTarget_binding",
         "std/database/copy_target.joss:JossDatabaseCopyTarget_synchronizePostgresIdentity",
+        "std/database/framework_schema.joss:FrameworkSchema_dropAllTables",
         "std/database/framework_schema.joss:FrameworkSchema_migrationLedger",
         "std/database/grandb.joss:GranDB_addWherePredicate",
         "std/database/grandb.joss:GranDB_assertSelectList",

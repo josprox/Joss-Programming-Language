@@ -42,7 +42,93 @@ guard ($inserted == 1) : {
 }
 }
 
-private static func ready(): bool {
+private static func quoteDropIdentifier(string $name, string $dialect): string {
+    ($dialect == "mysql") ? {
+        return "`" . str_replace("`", "``", $name) . "`"
+    }
+    ($dialect == "sqlsrv") ? {
+        return "[" . str_replace("]", "]]", $name) . "]"
+    }
+    return "\"" . str_replace("\"", "\"\"", $name) . "\""
+}
+
+public static func dropAllTables() : void {
+    guard (__joss_db_is_connected()) : {
+        throw "framework schema requires an active database connection"
+    }
+    string $dialect = __joss_schema_dialect()
+    ($dialect == "pgsql") ? {
+        $dialect = "postgres"
+    }
+    ($dialect == "sqlite") ? {
+        array $rows = __joss_db_query("SELECT name AS table_name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name")
+        array $fkRows = __joss_db_query("PRAGMA foreign_keys")
+        bool $restoreForeignKeys = count($fkRows) > 0 && intval($fkRows[0]["foreign_keys"] ?? 0) != 0
+        __joss_db_execute("PRAGMA foreign_keys = OFF", [])
+        try {
+            foreach ($rows as $row) {
+                string $table = strval($row["table_name"] ?? "")
+                ($table != "") ? {
+                    __joss_db_execute("DROP TABLE IF EXISTS " . self::quoteDropIdentifier($table, "sqlite"), [])
+                }
+            }
+            __joss_db_execute($restoreForeignKeys ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF", [])
+        }  catch ($failure) {
+            __joss_db_execute($restoreForeignKeys ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF", [])
+            throw $failure
+        }
+        return
+    }
+    ($dialect == "mysql") ? {
+        array $rows = __joss_db_query("SELECT TABLE_NAME AS table_name FROM information_schema.tables WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME")
+        __joss_db_execute("SET FOREIGN_KEY_CHECKS = 0", [])
+        try {
+            foreach ($rows as $row) {
+                string $table = strval($row["table_name"] ?? "")
+                ($table != "") ? {
+                    __joss_db_execute("DROP TABLE IF EXISTS " . self::quoteDropIdentifier($table, "mysql"), [])
+                }
+            }
+            __joss_db_execute("SET FOREIGN_KEY_CHECKS = 1", [])
+        }  catch ($failure) {
+            __joss_db_execute("SET FOREIGN_KEY_CHECKS = 1", [])
+            throw $failure
+        }
+        return
+    }
+    ($dialect == "postgres") ? {
+        array $rows = __joss_db_query("SELECT table_name AS table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name")
+        foreach ($rows as $row) {
+            string $table = strval($row["table_name"] ?? "")
+            ($table != "") ? {
+                __joss_db_execute("DROP TABLE IF EXISTS " . self::quoteDropIdentifier($table, "postgres") . " CASCADE", [])
+            }
+        }
+        return
+    }
+    ($dialect == "sqlsrv") ? {
+        array $foreignKeys = __joss_db_query("SELECT t.name AS table_name, fk.name AS fk_name FROM sys.foreign_keys fk JOIN sys.tables t ON t.object_id = fk.parent_object_id WHERE t.schema_id = SCHEMA_ID()")
+        foreach ($foreignKeys as $fk) {
+            string $table = strval($fk["table_name"] ?? "")
+            string $constraint = strval($fk["fk_name"] ?? "")
+            ($table != "" && $constraint != "") ? {
+                __joss_db_execute("ALTER TABLE " . self::quoteDropIdentifier($table, "sqlsrv") . " DROP CONSTRAINT " . self::quoteDropIdentifier($constraint, "sqlsrv"), [])
+            }
+        }
+        array $rows = __joss_db_query("SELECT TABLE_NAME AS table_name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = SCHEMA_NAME() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME")
+        foreach ($rows as $row) {
+            string $table = strval($row["table_name"] ?? "")
+            ($table != "") ? {
+                string $escaped = str_replace("'", "''", $table)
+                __joss_db_execute("IF OBJECT_ID(N'" . $escaped . "', N'U') IS NOT NULL DROP TABLE " . self::quoteDropIdentifier($table, "sqlsrv"), [])
+            }
+        }
+        return
+    }
+    throw "unsupported database dialect for dropAllTables: " . $dialect
+}
+
+private static func ready() : bool {
     array<string> $tables = ["migration", "roles", "users", "password_resets", "user_social_accounts", "cron", "user_mfa_methods", "user_recovery_codes", "security_logs", "user_mfa_challenges"]
     foreach ($tables as $table) {
         (!Schema::hasTable($table)) ? {
@@ -57,7 +143,7 @@ private static func seedRole(int $id, string $name) : void {
     (__joss_schema_dialect() == "sqlsrv") ? {
         $inserted = __joss_sqlserver_seed_role(__joss_schema_prefixed_table("roles"), $id, $name)
     } : {
-        $inserted = GranDB::table("roles")->insert( {"id": $id, "name": $name
+        $inserted = GranDB::table("roles")->insert( {"id" : $id, "name" : $name
     })
 }
 guard ($inserted == 1) : {
@@ -65,7 +151,7 @@ guard ($inserted == 1) : {
 }
 }
 
-public static func ensure(): void {
+public static func ensure() : void {
     guard (__joss_db_is_connected()) : {
         throw "framework schema requires an active database connection"
     }
@@ -82,7 +168,7 @@ public static func ensure(): void {
     }
 }
 
-public static func bootstrap(): bool {
+public static func bootstrap() : bool {
     Schema::create("migration", func(mixed $table) {
         $table->increments("id")
         $table->string("migration", 255)

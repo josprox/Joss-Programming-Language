@@ -9,6 +9,11 @@ private func joss_crypto_clmul64(int $left, int $right, array<int> $product): vo
 
 public class JossCryptoHardware {
     private int $features = 0
+    private bool $reuseArena = false
+    private int $minCtrCap = 0
+    private JossRawArena|null $ctrArena = null
+    private int $ctrCap = 0
+    private array<int> $ctrBlock = [0, 0]
 
     public func Init(bool $forcePortable = false): void {
         $this->features = 0
@@ -38,7 +43,23 @@ public class JossCryptoHardware {
         return __joss_bit_and($this->features, 2) != 0
     }
 
-    public func encrypt(array<int> $keys, array<int> $block): void {
+    public func enableReuse(int $minCapacity = 16400): void {
+        $this->reuseArena = true
+        $this->minCtrCap = ($minCapacity > 0) ? $minCapacity : 0
+    }
+
+    public func free(): void {
+        JossRawArena|null $arena = $this->ctrArena
+        ($arena !== null) ? {
+            $arena->free()
+        }
+        $this->ctrArena = null
+        $this->ctrCap = 0
+        $this->ctrBlock[0] = 0
+        $this->ctrBlock[1] = 0
+    }
+
+    public func encrypt(array<int> $keys, array<int> $block) : void {
         guard (__joss_bit_and($this->features, 1) != 0 && count($block) == 2) : {
             throw "Hardware AES unavailable or invalid block size"
         }
@@ -135,11 +156,53 @@ public class JossCryptoHardware {
             throw "Invalid hardware AES counter request"
         }
         int $capacity = __joss_bit_and($length + 15, - 16)
-        JossRawArena $arena = new JossRawArena($capacity)
+        (!$this->reuseArena) ? {
+            JossRawArena $arena = new JossRawArena($capacity)
+            int $base = $arena->alloc($capacity)
+            defer {
+                ($base != 0) ? {
+                    JossOS::zeroRaw($base, $capacity)
+                }
+                $arena->free()
+            }
+            return $this->ctrInto($keys, $width, $prefix, $suffix, $source, $start, $length, $base, $capacity, [0, 0])
+        }
+        JossRawArena|null $existing = $this->ctrArena
+        bool $needAlloc = true
+        ($existing !== null) ? {
+            ($this->ctrCap >= $capacity) ? {
+                $existing->reset()
+                $needAlloc = false
+            } : {
+                $existing->free()
+                $this->ctrArena = null
+                $this->ctrCap = 0
+            }
+        }
+        ($needAlloc) ? {
+            int $targetCap = ($capacity < $this->minCtrCap) ? $this->minCtrCap : $capacity
+            JossRawArena $created = new JossRawArena($targetCap)
+            $this->ctrArena = $created
+            $this->ctrCap = $targetCap
+            $existing = $created
+        }
+        guard ($existing !== null) : {
+            throw "Invalid AES counter arena"
+        }
+        JossRawArena $arena = $existing
         int $base = $arena->alloc($capacity)
         defer {
-            $arena->free()
+            ($base != 0) ? {
+                JossOS::zeroRaw($base, $capacity)
+            }
+            $this->ctrBlock[0] = 0
+            $this->ctrBlock[1] = 0
+            $arena->reset()
         }
+        return $this->ctrInto($keys, $width, $prefix, $suffix, $source, $start, $length, $base, $capacity, $this->ctrBlock)
+    }
+
+    private func ctrInto(array<int> $keys, int $width, int $prefix, int $suffix, string $source, int $start, int $length, int $base, int $capacity, array<int> $block) : string {
         guard ($base != 0 && __joss_bit_and($base, 7) == 0) : {
             throw "Invalid AES counter buffer"
         }
@@ -147,7 +210,6 @@ public class JossCryptoHardware {
         ($length < $capacity) ? {
             JossOS::zeroRaw($base + $length, $capacity - $length)
         }
-        array<int> $block = [0, 0]
         int $tail = __joss_bit_and($suffix, 4294967295)
         int $counter = 2
         int $at = $base
@@ -176,7 +238,6 @@ public class JossCryptoHardware {
             }
         }
         string $result = __joss_view_snapshot($base, $length)
-        JossOS::zeroRaw($base, $capacity)
         return $result
     }
 }

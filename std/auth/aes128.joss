@@ -67,8 +67,11 @@ public class JossAESBlock {
         return $result
     }
 
-    public func Init(array<int> $key, bool $forcePortable = false): void {
+    public func Init(array<int> $key, bool $forcePortable = false, bool $reuseBuffers = false): void {
         $this->hardware = new JossCryptoHardware($forcePortable)
+        ($reuseBuffers && $this->hardware->hasAES()) ? {
+            $this->hardware->enableReuse(16400)
+        }
         int $width = count($key)
         guard ($width == 16 || $width == 32) : {
             throw "AES requires a 16-byte or 32-byte key"
@@ -147,13 +150,17 @@ public class JossAESBlock {
         return $this->hardware->hasAES()
     }
 
+    public func close() : void {
+        $this->hardware->free()
+    }
+
     public static func pack(array<int> $bytes, int $i) : int {
         int $lo = $bytes[$i] + ($bytes[$i + 1] << 8) + ($bytes[$i + 2] << 16) + ($bytes[$i + 3] << 24)
         int $hi = $bytes[$i + 4] + ($bytes[$i + 5] << 8) + ($bytes[$i + 6] << 16) + ($bytes[$i + 7] << 24)
         return __joss_bit_or($lo, $hi << 32)
     }
 
-    public func cryptCounters(array<int> $counter, string $source, int $start, int $length) : string {
+    public func cryptCounters(array<int> $counter, string $source, int $start, int $length): string {
         return $this->hardware->ctr($this->keys, self::pack($counter, 0), self::pack($counter, 8), $source, $start, $length)
     }
 

@@ -28,9 +28,9 @@ public class JossAESGCM {
     private array<int> $ghashLow
     private array<int> $ghashR
 
-    public func Init(array<int> $key, bool $forcePortable = false): void {
+    public func Init(array<int> $key, bool $forcePortable = false, bool $reuseBuffers = false): void {
         $this->hardware = new JossCryptoHardware($forcePortable)
-        $this->aes = new JossAESBlock($key, $forcePortable)
+        $this->aes = new JossAESBlock($key, $forcePortable, $reuseBuffers)
         $this->hashKey = $this->aes->encrypt(self::zeroBlock())
         ($this->hardware->hasCLMUL()) ? {
             $this->hLow = JossCryptoHardware::reflectBytes(JossAESBlock::pack($this->hashKey, 0))
@@ -46,6 +46,10 @@ public class JossAESGCM {
 
     public func acceleratedGHASH(): bool {
         return $this->hardware->hasCLMUL()
+    }
+
+    public func close(): void {
+        $this->aes->close()
     }
 
     private func buildGhashTables(): void {
@@ -227,10 +231,13 @@ public class JossAESGCM {
     }
 
     private func cryptBytes(array<int> $nonce, string $buffer, int $start, int $length): string {
+        return $this->cryptWithCounter(self::counter($nonce), $buffer, $start, $length)
+    }
+
+    private func cryptWithCounter(array<int> $counter, string $buffer, int $start, int $length): string {
         guard ($length <= 68719476704) : {
             throw "AES-GCM block counter exhausted"
         }
-        array<int> $counter = self::counter($nonce)
         ($this->aes->accelerated() && $length > 0) ? {
             return $this->aes->cryptCounters($counter, $buffer, $start, $length)
         }
@@ -271,6 +278,10 @@ public class JossAESGCM {
     }
 
     private func finishTag(array<int> $nonce, array<int> $state, int $aadLen, int $cipherLen): array<int> {
+        return $this->finishTagWithCounter(self::counter($nonce), $state, $aadLen, $cipherLen)
+    }
+
+    private func finishTagWithCounter(array<int> $counter, array<int> $state, int $aadLen, int $cipherLen): array<int> {
         int $aadBits = $aadLen * 8
         int $cipherBits = $cipherLen * 8
         int $i = 0
@@ -281,7 +292,7 @@ public class JossAESGCM {
             $i++
         }
         $state = $this->multiply($state, [0, 0])
-        array<int> $mask = $this->aes->encrypt(self::counter($nonce))
+        array<int> $mask = $this->aes->encrypt($counter)
         $i = 0
         while ($i < 16) {
             $state[$i] = __joss_bit_xor($state[$i], $mask[$i])
@@ -319,6 +330,7 @@ public class JossAESGCM {
                 throw "Invalid AES-GCM associated data byte"
             }
         }
+        array<int> $counter = self::counter($nonce)
         slice<u8> $view = new JossByteView($sealed, 0, $size)
         int $end = $size - 16
         array<int> $state = $this->hash(self::zeroBlock(), $aad)
@@ -338,7 +350,7 @@ public class JossAESGCM {
             $state = $this->multiply($state, $scratch)
             $offset += $take
         }
-        array<int> $tag = $this->finishTag($nonce, $state, count($aad), $end - $start)
+        array<int> $tag = $this->finishTagWithCounter($counter, $state, count($aad), $end - $start)
         $view->xorBlock($tag, $end, 16)
         int $difference = 0
         foreach ($tag as $byte) {
@@ -347,6 +359,6 @@ public class JossAESGCM {
         guard ($difference == 0) : {
             throw "AES-GCM authentication failed"
         }
-        return $this->cryptBytes($nonce, $sealed, $start, $end - $start)
+        return $this->cryptWithCounter($counter, $sealed, $start, $end - $start)
     }
 }

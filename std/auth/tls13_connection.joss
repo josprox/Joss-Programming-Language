@@ -2,8 +2,8 @@
 public class JossTLS13Connection {
     private mixed $socket
     private JossTLS13Socket $io
-    private JossTLS13RecordCipher $rx
-    private JossTLS13RecordCipher $tx
+    private JossTLS13RecordCipher|null $rx = null
+    private JossTLS13RecordCipher|null $tx = null
     private array<int> $readSecret
     private array<int> $writeSecret
     private string $pending
@@ -246,8 +246,8 @@ public class JossTLS13Connection {
 
         $this->readSecret = $application->server
         $this->writeSecret = $application->client
-        $this->rx = new JossTLS13RecordCipher($this->readSecret, $this->cipher)
-        $this->tx = new JossTLS13RecordCipher($this->writeSecret, $this->cipher)
+        $this->rx = new JossTLS13RecordCipher($this->readSecret, $this->cipher, true)
+        $this->tx = new JossTLS13RecordCipher($this->writeSecret, $this->cipher, true)
         $this->ready = true
     }
 
@@ -280,18 +280,31 @@ public class JossTLS13Connection {
                 throw "Unsupported TLS post-handshake message"
             }
             $this->readSecret = self::nextSecret($this->readSecret)
-            $this->rx = new JossTLS13RecordCipher($this->readSecret, $this->cipher)
+            JossTLS13RecordCipher|null $oldRx = $this->rx
+            $this->rx = new JossTLS13RecordCipher($this->readSecret, $this->cipher, true)
+            ($oldRx !== null) ? {
+                $oldRx->close()
+            }
             ($request == 1) ? {
-                $this->io->writeEncrypted($this->tx, 22, [24, 0, 0, 1, 0])
+                JossTLS13RecordCipher|null $tx = $this->tx
+                guard ($tx !== null) : {
+                    throw "TLS connection write cipher is unavailable"
+                }
+                $this->io->writeEncrypted($tx, 22, [24, 0, 0, 1, 0])
                 $this->writeSecret = self::nextSecret($this->writeSecret)
-                $this->tx = new JossTLS13RecordCipher($this->writeSecret, $this->cipher)
+                $this->tx = new JossTLS13RecordCipher($this->writeSecret, $this->cipher, true)
+                $tx->close()
             }
         }
     }
 
     private func readApplication() : string {
         while (!$this->closed) {
-            JossTLSPayload $record = $this->rx->openPayload(JossTLSWire::read($this->socket, 16640))
+            JossTLS13RecordCipher|null $rx = $this->rx
+            guard ($rx !== null) : {
+                throw "TLS connection read cipher is unavailable"
+            }
+            JossTLSPayload $record = $rx->openPayload(JossTLSWire::read($this->socket, 16640))
             ($record->type == 22) ? {
                 $this->handlePostHandshake(__joss_view_bytes($record->content))
                 continue
@@ -365,9 +378,13 @@ public class JossTLS13Connection {
         return __joss_view_bytes($this->readStringAtMost($maxBytes))
     }
 
-    public func write(array<int> $data) : void {
+    public func write(array<int> $data): void {
         guard (!$this->closed) : {
             throw "TLS connection is closed"
+        }
+        JossTLS13RecordCipher|null $tx = $this->tx
+        guard ($tx !== null) : {
+            throw "TLS connection write cipher is unavailable"
         }
         int $offset = 0
         while ($offset < count($data)) {
@@ -376,22 +393,34 @@ public class JossTLS13Connection {
                 $fragment[] = $data[$offset]
                 $offset++
             }
-            $this->io->writeEncrypted($this->tx, 23, $fragment)
+            $this->io->writeEncrypted($tx, 23, $fragment)
         }
     }
 
     public func close(bool $expired = false): void {
         (!$this->closed) ? {
+            JossTLS13RecordCipher|null $tx = $this->tx
             ($this->ready) ? {
-                try {
-                    ($expired) ? {
-                        __joss_tcp_final_notice($this->socket, $this->tx->seal(21, [1, 0]))
-                    } : {
-                        $this->io->writeEncrypted($this->tx, 21, [1, 0])
+                ($tx !== null) ? {
+                    try {
+                        ($expired) ? {
+                            __joss_tcp_final_notice($this->socket, $tx->seal(21, [1, 0]))
+                        } : {
+                            $this->io->writeEncrypted($tx, 21, [1, 0])
+                        }
+                    }  catch ($e) {
                     }
-                }  catch ($e) {
                 }
             }
+            JossTLS13RecordCipher|null $rx = $this->rx
+            ($rx !== null) ? {
+                $rx->close()
+            }
+            ($tx !== null) ? {
+                $tx->close()
+            }
+            $this->rx = null
+            $this->tx = null
             $this->ready = false
             $this->closed = true
             __joss_tcp_close_plain($this->socket)

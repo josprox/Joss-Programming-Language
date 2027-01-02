@@ -10,7 +10,7 @@ public class JossTLS13RecordCipher {
     private bool $exhausted
     private bool $failed
 
-    public func Init(array<int> $secret, int $suite = 4867): void {
+    public func Init(array<int> $secret, int $suite = 4867, bool $reuseBuffers = false): void {
         int $width = JossTLS13KeySchedule::hashLength($suite)
         guard (count($secret) == $width) : {
             throw "TLS 1.3 traffic secret length mismatch"
@@ -21,11 +21,18 @@ public class JossTLS13RecordCipher {
         $this->iv = JossHKDF::expandTLS13Label($secret, "iv", $empty, 12, $width)
         $this->gcm = null
         ($suite == 4865 || $suite == 4866) ? {
-            $this->gcm = new JossAESGCM($this->key)
+            $this->gcm = new JossAESGCM($this->key, false, $reuseBuffers)
         }
         $this->sequence = [0, 0, 0, 0, 0, 0, 0, 0]
         $this->exhausted = false
         $this->failed = false
+    }
+
+    public func close() : void {
+        JossAESGCM|null $gcm = $this->gcm
+        ($gcm !== null) ? {
+            $gcm->close()
+        }
     }
 
     private func nonce() : array<int> {

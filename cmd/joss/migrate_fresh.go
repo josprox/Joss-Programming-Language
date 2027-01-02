@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
-	"github.com/jossecurity/joss/pkg/core"
 	"github.com/jossecurity/joss/pkg/i18n"
 )
 
@@ -19,13 +19,14 @@ func runMigrateFresh() {
 		}
 	}()
 
-	// 1. Initialize Runtime
-	rt := core.NewRuntime()
-	if err := rt.LoadEnv(nil); err != nil {
-		panic(err)
+	env, err := resolveNativeDatabaseEnv()
+	if err != nil {
+		fmt.Println(i18n.Tr("migrateExecError", i18n.M{"error": err}))
+		os.Exit(1)
 	}
 
-	if rt.GetDB() == nil {
+	// 1. Verify database connection
+	if err := ensureNativeDatabaseConnected(env); err != nil {
 		fmt.Println(i18n.Tr("dbConnError"))
 		return
 	}
@@ -33,17 +34,18 @@ func runMigrateFresh() {
 
 	// 2. Drop all tables
 	fmt.Println(i18n.Tr("migrateFreshDroppingTables"))
-	rt.DropAllTables()
-
-	// 3. Recreate migration table
-	if err := rt.EnsureMigrationTable(); err != nil {
-		fmt.Println(i18n.Tr("migrateTableCreateError", i18n.M{"error": err}))
+	if _, stderr, exitCode, err := executeInlineSourceNativeWithEnv("<framework-schema-drop-all>", "FrameworkSchema::dropAllTables();", true, env); err != nil || exitCode != 0 {
+		if err == nil {
+			err = fmt.Errorf("exit=%d: %s", exitCode, strings.TrimSpace(stderr))
+		} else if strings.TrimSpace(stderr) != "" {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
+		}
+		fmt.Println(i18n.Tr("migrateExecError", i18n.M{"error": err}))
 		os.Exit(1)
 	}
-	rt.EnsureAuthTables()
 
-	// 4. Run migrations
-	if err := performMigrations(rt); err != nil {
+	// 3. Recreate framework schema and run all migrations
+	if err := prepareServerDatabase(); err != nil {
 		fmt.Println(i18n.Tr("migrateRunError", i18n.M{"error": err}))
 		os.Exit(1)
 	}

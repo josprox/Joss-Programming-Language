@@ -162,3 +162,98 @@ func TestMigrationBatchStopsAndResumes(t *testing.T) {
 	}
 	check("FirstStep.joss:1,MiddleStep.joss:2,ThirdStep.joss:2")
 }
+
+func TestMigrateFreshAndSeedersWithoutRuntime(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("DB", "sqlite")
+	t.Setenv("DB_PATH", "fresh.sqlite")
+	t.Setenv("PREFIX", "")
+	env := `APP_ENV="testing"
+DB="sqlite"
+DB_PATH="fresh.sqlite"
+JWT_SECRET="01234567890123456789012345678901"
+APP_KEY="01234567890123456789012345678901"
+`
+	if err := os.WriteFile("env.joss", []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", "fresh.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE legacy_parent (id INTEGER PRIMARY KEY);
+		CREATE TABLE legacy_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES legacy_parent(id));
+		INSERT INTO legacy_parent (id) VALUES (1);
+		INSERT INTO legacy_child (id, parent_id) VALUES (1, 1);
+	`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	migrations := filepath.Join("app", "database", "migrations")
+	if err := os.MkdirAll(migrations, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const migrationSource = `
+public class CreatePosts extends Migration {
+    public func up(): void {
+        Schema::create("posts", func(Blueprint $table): void {
+            $table->id()
+            $table->string("title", 100)
+        })
+    }
+}
+`
+	if err := os.WriteFile(filepath.Join(migrations, "20261210190000_create_posts.joss"), []byte(migrationSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	seeders := filepath.Join("app", "database", "seeders")
+	if err := os.MkdirAll(seeders, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const seederSource = `
+public class PostSeeder {
+    public func run(): void {
+        GranDB::table("posts")->insert({"title": "seeded"})
+    }
+}
+`
+	if err := os.WriteFile(filepath.Join(seeders, "PostSeeder.joss"), []byte(seederSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runMigrateFresh()
+
+	db, err = sql.Open("sqlite", "fresh.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	for _, dropped := range []string{"legacy_parent", "legacy_child"} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", dropped).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("expected stale table %s to be dropped", dropped)
+		}
+	}
+	var batch int
+	if err := db.QueryRow("SELECT batch FROM migration WHERE migration = '20261210190000_create_posts.joss'").Scan(&batch); err != nil || batch != 1 {
+		t.Fatalf("expected migration ledger row at batch 1, got batch=%d err=%v", batch, err)
+	}
+
+	runSeeders()
+
+	var title string
+	if err := db.QueryRow("SELECT title FROM posts LIMIT 1").Scan(&title); err != nil || title != "seeded" {
+		t.Fatalf("expected seeded post row, got %q (%v)", title, err)
+	}
+}
