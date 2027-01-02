@@ -5114,6 +5114,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/mem/diagnostics.joss:__joss_managed_heap_top_sites",
         "std/mem/future_control.joss:__joss_future_detach",
         "std/mem/future_wait.joss:__joss_channel_event_register",
         "std/mem/future_wait.joss:__joss_future_checked",
@@ -5140,6 +5141,7 @@
       "family": "extern",
       "status": "pending",
       "callers": [
+        "std/mem/diagnostics.joss:__joss_managed_heap_top_sites",
         "std/mem/future_control.joss:__joss_future_detach",
         "std/mem/future_wait.joss:__joss_channel_event_register",
         "std/mem/future_wait.joss:__joss_future_checked",
@@ -8514,6 +8516,21 @@
             "CallInst.Callee(i.Callee)",
             "CallRuntimeInst.Func(i.Func)",
             "ExternCallInst.Symbol(i.Symbol)"
+          ]
+        }
+      ]
+    },
+    "ir:compressViewStaticChunks": {
+      "family": "ir",
+      "status": "pending",
+      "variants": [
+        {
+          "source": "pkg/ir/lower_views.go:compressViewStaticChunks",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "__joss_gzip_decompress",
+            "joss_bytes_new"
           ]
         }
       ]
@@ -14072,7 +14089,8 @@
       "family": "system",
       "status": "partial",
       "callers": [
-        "ir:Lowerer.synthesizeEmbeddedAssetsFunction"
+        "ir:Lowerer.synthesizeEmbeddedAssetsFunction",
+        "ir:compressViewStaticChunks"
       ],
       "joss_owners": [
         "std/strings/gzip.joss:__joss_gzip_decompress"
@@ -19814,6 +19832,7 @@
         "std/mem/array.joss:__joss_array_pushed",
         "std/mem/buffer.joss:JossBuffer_appendBlock",
         "std/mem/buffer.joss:JossBuffer_appendBytes",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_formatTopSites",
         "std/mem/diagnostics.joss:__joss_host_Memory_sizeOf",
         "std/mem/gc.joss:JossGC_Init",
         "std/mem/gc.joss:JossGC_alloc",
@@ -20447,6 +20466,7 @@
       "status": "partial",
       "callers": [
         "ir:Lowerer.synthesizeEmbeddedAssetsFunction",
+        "ir:compressViewStaticChunks",
         "std/sys/file_reader.joss:__joss_read_open_file"
       ],
       "joss_owners": [
@@ -22027,6 +22047,7 @@
         "std/math/float_format.joss:__joss_format_wide_f64",
         "std/math/integer_value.joss:__joss_mixed_order",
         "std/mem/buffer.joss:JossBuffer_appendInt",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_formatTopSites",
         "std/mem/diagnostics.joss:__joss_host_Memory_checkGrowth",
         "std/mem/diagnostics.joss:__joss_host_Memory_report",
         "std/mem/diagnostics.joss:__joss_host_Memory_sizeOf",

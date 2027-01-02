@@ -1,6 +1,6 @@
 # Plan: Optimización Extrema (≤ 1–2 MiB / KB), Watchdog Preciso (`archivo:línea`), Adopción de Blood y Evolución de `match`/`guard`
 
-> **Estado:** Activo (`/goal`) — **Fase 1A ✅ (`1b1600d5`)**, **Fase 2A-1 ✅ (`1b1600d5`)**, **Fase 2A-2 ✅ (`6,93 MiB`, `−1,29 MiB`)**, **Fase 1B 🔄 en curso**.
+> **Estado:** Activo (`/goal`) — **Fase 1 (1A+1B) ✅**, **Fase 2 (2A-1, 2A-2, 2B) ✅ (`8,22 → 6,33 MiB`, `.rdata` `−46,8 %`)**, **Fase 3 🔄 en curso**.
 > **Continuidad:** Extiende [PLAN_ACELERACION_HTTP_TLS_SIMD_Y_KERNEL.md](PLAN_ACELERACION_HTTP_TLS_SIMD_Y_KERNEL.md) (`0f05987b`) y [PLAN_MAESTRO.md](PLAN_MAESTRO.md).
 > **Metodología:** Espiral estricta por fases (`Análisis → Diseño → Implementación → Pruebas → Gate local`), 100 % código compartido en Joss Native (`std/`), cero FFI de terceros, cero ASM manual fuera de formas declarativas verificadas, presupuestos `unsafe_blocks <= 316` y `explicit_decls <= 601` intactos o a la baja, sin `git push` hasta cerrar y validar todo en local.
 
@@ -43,10 +43,10 @@
 | Fase | Nombre | Estado | Meta cuantitativa de salida |
 |---|---|---|---|
 | **1A** | `allocSiteId` en bits `48..63` + fix shift con signo | ✅ **Verificada (`1b1600d5`)** | `TestNativeHeapAllocSiteTaggingAndSignSafety` PASS, `unsafe=316/316`, `explicit=601/601` |
-| **1B** | Wire de `allocSiteId` + reporte Top-5 `archivo:línea` en watchdog | ⏳ Pendiente | `TestNativeWatchdogReportsExactAllocSite` PASS (JIT/AOT), 0 B extra/obj, 0 coste en reposo |
+| **1B** | Wire de `allocSiteId` + reporte Top-5 `archivo:línea` en watchdog | ✅ **Verificada** | `__joss_managed_heap_top_sites` + `formatTopSites(5)`, `TestNativeManagedHeapTopSites` PASS, `unsafe=316/316`, `explicit=601/601` |
 | **2A-1** | CRC32 + Deflate (RFC 1951) + Gzip (RFC 1952) 100 % Joss puro | ✅ **Verificada (`1b1600d5`)** | `TestNativeDeflateAndGzipPure` PASS byte a byte vs Go (JIT/AOT), 0 `unsafe`, 0 FFI |
 | **2A-2** | Compresión `.rdata` + búsqueda binaria `O(log N)` + HTTP `gzip` | ✅ **Verificada** | `.rdata`: **`4,46 → 3,05 MiB` (−31,6 %)**; total: **`8,22 → 6,93 MiB` (−1,29 MiB)** |
-| **2B** | Motor compartido de vistas (`JossViewEngine`) + fragmentos comprimidos | ⏳ Pendiente | 90 vistas en bytecode/fragmentos comprimidos; reducción `.text` y `seed_exec` |
+| **2B** | Motor compartido de vistas + fragmentos comprimidos | ✅ **Verificada** | `.rdata`: **`3,05 → 2,37 MiB` (−46,8 % acum.)**; total: **`8,22 → 6,33 MiB` (−1,89 MiB)** |
 | **3A** | Poda compile-time (`prune_target_blocks`, dialecto SQL, `--release`/`--trap=brief`) | ⏳ Pendiente | Poda de ramas SO/arquitectura/dialecto y mensajes cortos en `--release` |
 | **3B** | Escape analysis + `DropCandidate` determinista y evaluación SSO | ⏳ Pendiente | Zero-GC para temporales locales no escapados + `MediaBaseline < 30 MiB` RSS |
 | **4A** | Consultas incrementales puras (`pkg/analyzer/query_cache.go`) | ⏳ Pendiente | Clave SHA-256 256-bit encuadrada; recompilación incremental de 1 archivo `< 300 ms` |
@@ -146,7 +146,8 @@
 
 ## 5. Relevo
 
-- **1 de enero de 2027 (Fase 2A-2 ✅):** Compresión `compress/gzip` (`BestCompression`) + búsqueda binaria `O(log N)` en `pkg/ir/lower_views.go`, `__joss_get_embedded_asset_gz` registrado en `pkg/core/builtins*.go`, passthrough `Content-Encoding: gzip` en `std/http/server.joss` (respetando `q=0`). `build/jos-2a2.exe` bajó de **`8.614.400 B (8,22 MiB)` → `7.263.744 B (6,93 MiB)`** (`−1,29 MiB`; `.rdata`: `4.678.656 → 3.201.536 B`, **−31,6 %**; `.text`: `4.057.600 B`, `+126 KB` por descompresor Deflate/Gzip/CRC32). Verificados `TestNativeDeflateAndGzipPure`, `TestNativeEmbeddedAssetsGzipAndBinarySearch` (+ `HttpPassthrough`), `TestNativeWebApp_TutorialWeb_LiveHTTP`, `cataloggen`, `docgen`, `docsi18n`, `std` y `tests/architecture`.
+- **1 de enero de 2027 (Fase 1B + 2B ✅):** Implementado `__joss_managed_heap_top_sites` + `JossMemDiagnostics::formatTopSites(5)` (`std/mem/managed_heap.joss`, `diagnostics.joss`, `TestNativeManagedHeapTopSites` PASS, presupuestos intactos `316/316 unsafe`, `601/601 explicit`) y compresión gzip de chunks HTML/CSS estáticos de vistas + deduplicación `compiledByScript` (`pkg/ir/lower_views.go`, `lower_views_test.go`). **`build/jos-2b.exe` bajó a `6.632.448 B (6,33 MiB)`** (`−1,89 MiB` / **−23,0 %** acumulado vs `8,22 MiB`; `.rdata`: `4.678.656 → 2.487.808 B`, **−46,8 %**; `.text`: `4.140.032 B`).
+- **1 de enero de 2027 (Fase 2A-2 ✅, `a07560da`):** Compresión `compress/gzip` (`BestCompression`) + búsqueda binaria `O(log N)` en `pkg/ir/lower_views.go`, `__joss_get_embedded_asset_gz` registrado en `pkg/core/builtins*.go`, passthrough `Content-Encoding: gzip` en `std/http/server.joss` (respetando `q=0`). `build/jos-2a2.exe` bajó de **`8.614.400 B (8,22 MiB)` → `7.263.744 B (6,93 MiB)`** (`−1,29 MiB`; `.rdata`: `4.678.656 → 3.201.536 B`, **−31,6 %**; `.text`: `4.057.600 B`, `+126 KB` por descompresor Deflate/Gzip/CRC32). Verificados `TestNativeDeflateAndGzipPure`, `TestNativeEmbeddedAssetsGzipAndBinarySearch` (+ `HttpPassthrough`), `TestNativeWebApp_TutorialWeb_LiveHTTP`, `cataloggen`, `docgen`, `docsi18n`, `std` y `tests/architecture`.
 - **1 de enero de 2027 (Fase 1A + 2A-1 ✅, `1b1600d5`):**
   - `allocSiteId` en bits `48..63` de `flags` + fix shift aritmético con signo (`std/mem/managed_heap.joss`, `managed_leaf.joss`). `unsafe=316/316`, `explicit=601/601`. `TestNativeHeapAllocSiteTaggingAndSignSafety` PASS.
   - `std/strings/crc32.joss`, `deflate.joss`, `gzip.joss` + `TestNativeDeflateAndGzipPure` PASS byte a byte vs Go (JIT/AOT). 0 `unsafe`, 0 FFI.

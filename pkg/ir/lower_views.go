@@ -281,6 +281,139 @@ func compactStaticViewHTML(htmlStr string) string {
 	return out.String()
 }
 
+// compressStaticGzip compresses content at gzip.BestCompression when len(content) >= 128
+// and returns (string(gz), true) iff the compressed payload saves at least 15% (len(gz)*100 <= len(content)*85).
+func compressStaticGzip(content []byte) (string, bool) {
+	if len(content) < 128 {
+		return "", false
+	}
+	var gzBuf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	if err != nil {
+		return "", false
+	}
+	if _, err := gw.Write(content); err != nil {
+		return "", false
+	}
+	if err := gw.Close(); err != nil {
+		return "", false
+	}
+	gz := gzBuf.Bytes()
+	if len(gz)*100 <= len(content)*85 {
+		return string(gz), true
+	}
+	return "", false
+}
+
+// compressViewStaticChunks walks fn.Blocks (and nested TryCatchInst blocks) and replaces
+// compressible *ConstString operands in view string construction instructions and return
+// terminators with runtime gzip decompression via joss_bytes_new + __joss_gzip_decompress.
+// Deduplication is scoped per BasicBlock so SSA dominance is preserved without hoisting
+// decompression into hotter blocks across branches.
+func compressViewStaticChunks(fn *Function) {
+	if fn == nil {
+		return
+	}
+	var rewriteBlocks func(blocks []*BasicBlock)
+	rewriteBlocks = func(blocks []*BasicBlock) {
+		for _, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			blockCache := make(map[string]*TempValue)
+			newInsts := make([]Instruction, 0, len(blk.Instructions))
+
+			decompressConst := func(cs *ConstString, originInst Instruction) (Value, bool) {
+				if cs == nil {
+					return nil, false
+				}
+				gz, ok := compressStaticGzip([]byte(cs.Val))
+				if !ok {
+					return cs, false
+				}
+				if cached, exists := blockCache[gz]; exists {
+					return cached, true
+				}
+				gzTmp := fn.NewTemp(TypeString, "view_gz")
+				gzInst := &CallRuntimeInst{
+					Func: "joss_bytes_new",
+					Args: []Value{
+						NewConstString(gz),
+						NewConstInt(int64(len(gz)), TypeI64),
+					},
+					Dest: gzTmp,
+				}
+				decTmp := fn.NewTemp(TypeString, "view_dec")
+				decInst := &CallInst{
+					Dest:   decTmp,
+					Callee: "__joss_gzip_decompress",
+					Args:   []Value{gzTmp},
+				}
+				if originInst != nil {
+					blk.CopyOrigin(originInst, gzInst)
+					blk.CopyOrigin(originInst, decInst)
+				}
+				newInsts = append(newInsts, gzInst, decInst)
+				blockCache[gz] = decTmp
+				return decTmp, true
+			}
+
+			for _, inst := range blk.Instructions {
+				switch i := inst.(type) {
+				case *CallRuntimeInst:
+					if i.Func == "str_concat" {
+						for idx, arg := range i.Args {
+							if cs, ok := arg.(*ConstString); ok {
+								if rep, changed := decompressConst(cs, inst); changed {
+									i.Args[idx] = rep
+								}
+							}
+						}
+					}
+				case *StoreInst:
+					if cs, ok := i.Val.(*ConstString); ok {
+						if rep, changed := decompressConst(cs, inst); changed {
+							i.Val = rep
+						}
+					}
+				case *MoveInst:
+					if cs, ok := i.Src.(*ConstString); ok {
+						if rep, changed := decompressConst(cs, inst); changed {
+							i.Src = rep
+						}
+					}
+				case *CallBuiltinInst:
+					if i.BuiltinID == "html_escape" {
+						for idx, arg := range i.Args {
+							if cs, ok := arg.(*ConstString); ok {
+								if rep, changed := decompressConst(cs, inst); changed {
+									i.Args[idx] = rep
+								}
+							}
+						}
+					}
+				case *TryCatchInst:
+					rewriteBlocks(i.TryBlocks)
+					rewriteBlocks(i.CatchBlocks)
+				}
+				newInsts = append(newInsts, inst)
+			}
+
+			if ret, ok := blk.Terminator.(*ReturnTerminator); ok && ret.Val != nil {
+				if cs, ok := ret.Val.(*ConstString); ok {
+					if rep, changed := decompressConst(cs, nil); changed {
+						ret.Val = rep
+					}
+				}
+			}
+
+			blk.Instructions = newInsts
+		}
+	}
+
+	rewriteBlocks(fn.Blocks)
+}
+
 // compileProjectViewsToIR walks app/views, filters to reachable views, preprocesses @extends/@section/@yield/@include/@json,
 // translates each template to Joss source code via compileViewHTMLToJossScript, parses it into
 // a *parser.Program AST, and lowers it into a native IR function receiving $__data.
@@ -348,6 +481,11 @@ func (l *Lowerer) compileProjectViewsToIR(viewsRoot string) ([]compiledViewEntry
 	isHotReloadDev := strings.TrimSpace(os.Getenv("JOSS_HOT_RELOAD_URL")) != ""
 	devChunksDir := filepath.Join("assets", ".joss_cache", "views")
 
+	var compiledByScript map[string]string
+	if !isHotReloadDev {
+		compiledByScript = make(map[string]string)
+	}
+
 	var entries []compiledViewEntry
 	for idx, rel := range relPaths {
 		dotName := strings.ReplaceAll(rel, "/", ".")
@@ -370,10 +508,28 @@ func (l *Lowerer) compileProjectViewsToIR(viewsRoot string) ([]compiledViewEntry
 		lex := parser.NewLexer(jossScript)
 		p := parser.NewParser(lex)
 		program := p.ParseProgram()
+		parsedOK := len(p.Errors()) == 0
 
-		fnName := fmt.Sprintf("__joss_view_%d", idx)
-		if err := l.lowerSingleViewAST(fnName, program, len(p.Errors()) == 0, finalHTML); err != nil {
-			return nil, err
+		cacheKey := "ok:" + jossScript
+		if !parsedOK {
+			cacheKey = "fallback:" + jossScript + "\x00" + finalHTML
+		}
+
+		var fnName string
+		if !isHotReloadDev {
+			fnName = compiledByScript[cacheKey]
+		}
+		if fnName == "" {
+			fnName = fmt.Sprintf("__joss_view_%d", idx)
+			if err := l.lowerSingleViewAST(fnName, program, parsedOK, finalHTML); err != nil {
+				return nil, err
+			}
+			if fn := l.prog.Functions[fnName]; fn != nil {
+				compressViewStaticChunks(fn)
+			}
+			if !isHotReloadDev {
+				compiledByScript[cacheKey] = fnName
+			}
 		}
 
 		entries = append(entries, compiledViewEntry{
@@ -1882,21 +2038,11 @@ func (l *Lowerer) synthesizeEmbeddedAssetsFunction() error {
 	}
 
 	makeAssetEntry := func(aliases []string, contentBytes []byte) assetEntry {
-		if len(contentBytes) >= 128 {
-			var gzBuf bytes.Buffer
-			if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); err == nil {
-				if _, werr := gw.Write(contentBytes); werr == nil {
-					if cerr := gw.Close(); cerr == nil {
-						gz := gzBuf.Bytes()
-						if len(gz)*100 <= len(contentBytes)*85 {
-							return assetEntry{
-								aliases:    aliases,
-								gz:         string(gz),
-								compressed: true,
-							}
-						}
-					}
-				}
+		if gz, ok := compressStaticGzip(contentBytes); ok {
+			return assetEntry{
+				aliases:    aliases,
+				gz:         gz,
+				compressed: true,
 			}
 		}
 		return assetEntry{

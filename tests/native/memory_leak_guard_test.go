@@ -1585,3 +1585,133 @@ verifyAllocSiteTagging()
 		t.Fatalf("alloc site tagging probe failed: stdout=%q stderr=%q", stdout, stderr)
 	}
 }
+
+func TestNativeManagedHeapTopSites(t *testing.T) {
+	const source = `
+public func clobberTopSitesStack(): int {
+	int $acc = 0
+	int $i = 0
+	while ($i < 2048) {
+		$acc = $acc + $i
+		$i = $i + 1
+	}
+	return $acc
+}
+
+public func dropGarbageSiteNine(): void {
+	int $i = 0
+	while ($i < 32) {
+		int $dead = __joss_gc_alloc(64)
+		__joss_mem_tag_site($dead, 9)
+		$i = $i + 1
+	}
+}
+
+public func countDistinctSlabsInChain(int $head): int {
+	array<int> $seen = []
+	int $cur = $head
+	while ($cur != 0) {
+		int $flags = __joss_mem_read_word($cur - 8)
+		int $dist = __joss_bit_and($flags >> 8, 1048575)
+		int $slab = ($cur - 24) + $dist
+		bool $found = false
+		int $j = 0
+		int $n = count($seen)
+		while ($j < $n) {
+			(intval($seen[$j]) == $slab) ? {
+				$found = true
+				break
+			}
+			$j = $j + 1
+		}
+		(!$found) ? {
+			$seen[] = $slab
+		}
+		$cur = __joss_mem_read_word($cur)
+	}
+	return count($seen)
+}
+
+public func verifyTopSites(): void {
+	// Invalid arguments must safely return empty.
+	guard (count(__joss_managed_heap_top_sites(0, 5)) == 0) : { throw "maxSiteId 0 should return empty" }
+	guard (count(__joss_managed_heap_top_sites(64, 0)) == 0) : { throw "limit 0 should return empty" }
+
+	// Tagged garbage must disappear once swept.
+	dropGarbageSiteNine()
+	clobberTopSitesStack()
+	Memory::gcCollect()
+	array<int> $empty = __joss_managed_heap_top_sites(64, 5)
+	guard (count($empty) == 0) : { throw "swept garbage site still reported" }
+
+	// Keep live GC chains for site 1 (3 x 64 B), site 7 (1 x 64 B), and site 42 (70 x 4096 B across >= 2 slabs).
+	int $head1 = 0
+	int $i1 = 0
+	while ($i1 < 3) {
+		int $p1 = __joss_gc_alloc(64)
+		guard ($p1 != 0) : { throw "alloc site 1 failed" }
+		__joss_mem_write_word($p1, $head1)
+		__joss_mem_tag_site($p1, 1)
+		$head1 = $p1
+		$i1 = $i1 + 1
+	}
+
+	int $head7 = __joss_gc_alloc(64)
+	guard ($head7 != 0) : { throw "alloc site 7 failed" }
+	__joss_mem_write_word($head7, 0)
+	__joss_mem_tag_site($head7, 7)
+
+	int $head42 = 0
+	int $i42 = 0
+	while ($i42 < 70) {
+		int $p42 = __joss_gc_alloc(4096)
+		guard ($p42 != 0) : { throw "alloc site 42 failed" }
+		__joss_mem_write_word($p42, $head42)
+		__joss_mem_tag_site($p42, 42)
+		$head42 = $p42
+		$i42 = $i42 + 1
+	}
+
+	// Verify survival across GC as well.
+	Memory::gcCollect()
+
+	int $expectedSlabs1 = countDistinctSlabsInChain($head1)
+	int $expectedSlabs42 = countDistinctSlabsInChain($head42)
+	guard ($expectedSlabs1 >= 1 && $expectedSlabs42 >= 2) : { throw "expected site 42 to pin at least 2 slabs" }
+
+	// Limit=1 returns only the heaviest site (42).
+	array<int> $top1 = __joss_managed_heap_top_sites(64, 1)
+	guard (count($top1) == 4) : { throw "top1 length mismatch" }
+	guard (intval($top1[0]) == 42 && intval($top1[1]) == 70 && intval($top1[2]) == 286720 && intval($top1[3]) == $expectedSlabs42) : {
+		throw "top1 site 42 metrics mismatch"
+	}
+
+	// Limit=5 returns 42, 1, 7 in descending liveBytes order.
+	array<int> $top5 = __joss_managed_heap_top_sites(64, 5)
+	guard (count($top5) == 12) : { throw "top5 expected 3 sites (12 ints)" }
+	guard (intval($top5[0]) == 42 && intval($top5[1]) == 70 && intval($top5[2]) == 286720 && intval($top5[3]) == $expectedSlabs42) : {
+		throw "top5[0] site 42 mismatch"
+	}
+	guard (intval($top5[4]) == 1 && intval($top5[5]) == 3 && intval($top5[6]) == 192 && intval($top5[7]) == $expectedSlabs1) : {
+		throw "top5[1] site 1 mismatch"
+	}
+	guard (intval($top5[8]) == 7 && intval($top5[9]) == 1 && intval($top5[10]) == 64 && intval($top5[11]) == 1) : {
+		throw "top5[2] site 7 mismatch"
+	}
+
+	string $formatted = JossMemDiagnostics::formatTopSites(5)
+	guard (strpos($formatted, "site#42 (70 objs, 280 KiB,") !== false && strpos($formatted, "site#1 (3 objs, 0 KiB,") !== false) : {
+		throw "formatted top sites mismatch: " . $formatted
+	}
+
+	// Keep chains live until after assertions.
+	guard ($head1 != 0 && $head7 != 0 && $head42 != 0) : { throw "chains cleared" }
+	print("TOP_SITES_OK")
+}
+verifyTopSites()
+`
+	stdout, stderr := compileAndRunNativeMemoryProbe(t, "<std/mem/top_sites_probe.joss>", source)
+	if strings.TrimSpace(stdout) != "TOP_SITES_OK" || stderr != "" {
+		t.Fatalf("top sites probe failed: stdout=%q stderr=%q", stdout, stderr)
+	}
+}

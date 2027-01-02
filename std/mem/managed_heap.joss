@@ -643,3 +643,123 @@ public func __joss_mem_tag_site(int $ptr, int $siteId) : int {
 public func __joss_mem_tag_gc_site(int $ptr, int $siteId) : int {
     return __joss_mem_tag_site_write($ptr, $siteId)
 }
+
+private func __joss_managed_heap_mark_site_slab(int $seenBuf, int $seenCap, int $slab, int $siteId, int $seenCountPtr) : int {
+    int $mask = $seenCap - 1
+    int $hash = __joss_bit_xor(__joss_bit_and($slab >> 12, 1073741823) * 2654435761, $siteId * 2246822519)
+    int $idx = __joss_bit_and($hash, $mask)
+    int $probes = 0
+    int $maxLoad = ($seenCap >> 1) + ($seenCap >> 2)
+    while ($probes < $seenCap) {
+        int $slot = $seenBuf + ($idx * 16)
+        int $curSlab = __joss_mem_read_word($slot)
+        ($curSlab == 0) ? {
+            int $seenCount = __joss_mem_read_word($seenCountPtr)
+            ($seenCount < $maxLoad) ? {
+                __joss_mem_write_word($slot, $slab)
+                __joss_mem_write_word($slot + 8, $siteId)
+                __joss_mem_write_word($seenCountPtr, $seenCount + 1)
+                return 1
+            }
+            return 0
+        }
+        ($curSlab == $slab && __joss_mem_read_word($slot + 8) == $siteId) ? {
+            return 0
+        }
+        $idx = __joss_bit_and($idx + 1, $mask)
+        $probes++
+    }
+    return 0
+}
+
+// Walks the GC block list under the caller-held heap lock with zero GC allocations.
+// siteTable holds (maxSiteId + 1) * 3 words: [objects, liveBytes, slabsPinned];
+// slot 0 stores the distinct (slab, siteId) pair counter.
+public func __joss_managed_heap_scan_sites_raw(int $head, int $siteTable, int $maxSiteId, int $seenBuf, int $seenCap) : int {
+    guard ($siteTable != 0 && $seenBuf != 0 && $maxSiteId >= 1 && $maxSiteId <= 65535 && $seenCap >= 16 && __joss_bit_and($seenCap, $seenCap - 1) == 0) : {
+        return 0
+    }
+    int $block = $head
+    int $steps = 0
+    int $maxSteps = 524288
+    while ($block != 0 && $steps < $maxSteps) {
+        ($block < 65536 || $block >= 281474976710656 || __joss_bit_and($block, 7) != 0) ? {
+            break
+        }
+        int $next = __joss_mem_read_word($block)
+        int $bytes = __joss_mem_read_word($block + 8)
+        int $flags = __joss_mem_read_word($block + 16)
+        int $siteId = __joss_bit_and($flags >> 48, 65535)
+        ($siteId >= 1 && $siteId <= $maxSiteId) ? {
+            int $entry = $siteTable + ($siteId * 24)
+            __joss_mem_write_word($entry, __joss_mem_read_word($entry) + 1)
+            ($bytes > 0 && $bytes <= 281474976710656) ? {
+                __joss_mem_write_word($entry + 8, __joss_mem_read_word($entry + 8) + $bytes)
+            }
+            (__joss_bit_and($flags, 2) == 0) ? {
+                int $distance = __joss_bit_and($flags >> 8, 1048575)
+                ($distance > 0 && $distance < 262144) ? {
+                    int $slab = $block + $distance
+                    ($slab >= 65536 && $slab < 281474976710656 && __joss_bit_and($slab, 7) == 0) ? {
+                        int $added = __joss_managed_heap_mark_site_slab($seenBuf, $seenCap, $slab, $siteId, $siteTable)
+                        ($added != 0) ? {
+                            __joss_mem_write_word($entry + 16, __joss_mem_read_word($entry + 16) + 1)
+                        }
+                    }
+                }
+            }
+        }
+        $block = $next
+        $steps++
+    }
+    return $steps
+}
+
+// Packs up to limit entries of 4 words [siteId, objects, liveBytes, slabsPinned] into outBuf,
+// ordered descending by liveBytes (then objects). Runs outside the heap lock.
+public func __joss_managed_heap_select_top_sites_raw(int $siteTable, int $maxSiteId, int $outBuf, int $limit) : int {
+    guard ($siteTable != 0 && $outBuf != 0 && $maxSiteId >= 1 && $maxSiteId <= 65535 && $limit >= 1) : {
+        return 0
+    }
+    int $cap = ($limit > 64) ? 64 : $limit
+    int $count = 0
+    int $site = 1
+    while ($site <= $maxSiteId) {
+        int $entry = $siteTable + ($site * 24)
+        int $objs = __joss_mem_read_word($entry)
+        ($objs > 0) ? {
+            int $live = __joss_mem_read_word($entry + 8)
+            int $slabs = __joss_mem_read_word($entry + 16)
+            int $pos = $count
+            while ($pos > 0) {
+                int $prev = $outBuf + (($pos - 1) * 32)
+                int $prevObjs = __joss_mem_read_word($prev + 8)
+                int $prevLive = __joss_mem_read_word($prev + 16)
+                bool $better = ($live > $prevLive) || ($live == $prevLive && $objs > $prevObjs)
+                (!$better) ? {
+                    break
+                }
+                ($pos < $cap) ? {
+                    int $dst = $outBuf + ($pos * 32)
+                    __joss_mem_write_word($dst, __joss_mem_read_word($prev))
+                    __joss_mem_write_word($dst + 8, $prevObjs)
+                    __joss_mem_write_word($dst + 16, $prevLive)
+                    __joss_mem_write_word($dst + 24, __joss_mem_read_word($prev + 24))
+                }
+                $pos--
+            }
+            ($pos < $cap) ? {
+                int $slot = $outBuf + ($pos * 32)
+                __joss_mem_write_word($slot, $site)
+                __joss_mem_write_word($slot + 8, $objs)
+                __joss_mem_write_word($slot + 16, $live)
+                __joss_mem_write_word($slot + 24, $slabs)
+                ($count < $cap) ? {
+                    $count++
+                }
+            }
+        }
+        $site++
+    }
+    return $count
+}

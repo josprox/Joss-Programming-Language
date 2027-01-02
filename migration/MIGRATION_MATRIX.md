@@ -5,11 +5,11 @@
 
 | Metric | Value |
 |---|---:|
-| Total tracked operations | 918 |
+| Total tracked operations | 919 |
 | Migrated operations | 2 |
 | Retired operations | 15 |
 | Partial operations | 375 |
-| Pending operations | 526 |
+| Pending operations | 527 |
 | Verified completion (migrated + retired) | 1.85% |
 | Go selection call sites (`go_selection`) | 0 |
 | Raw manual emission call sites (`manual_emission`) | 0 |
@@ -25,7 +25,7 @@
 | `extern` | ABI | `5.2` | `std/compiler/native/abi` | 319 | 0 | 0 | 18 | 301 | 0 | 0 | 319 | 0 | 0 | Respect the declared external signature and target calling convention |
 | `image` | format | `5.2` | `std/compiler/native/formats` | 10 | 0 | 0 | 0 | 10 | 0 | 0 | 10 | 0 | 0 | Preserve the target image format, relocations, imports and entry point |
 | `instructions` | ISA | `5.1` | `std/compiler/native/isa` | 42 | 0 | 1 | 0 | 41 | 0 | 0 | 42 | 0 | 0 | Select valid encodings and resolve registers, branch ranges and stack offsets |
-| `ir` | semantics | `5.1` | `std/compiler/lower.joss` | 41 | 0 | 0 | 0 | 41 | 0 | 0 | 41 | 0 | 0 | Lower resolved calls and synthetic symbols using the shared verified program |
+| `ir` | semantics | `5.1` | `std/compiler/lower.joss` | 42 | 0 | 0 | 0 | 42 | 0 | 0 | 42 | 0 | 0 | Lower resolved calls and synthetic symbols using the shared verified program |
 | `jit` | ABI | `5.2` | `std/compiler/native/image` | 45 | 0 | 0 | 0 | 45 | 1 | 1 | 44 | 0 | 0 | Publish executable text separately from writable data and release it once |
 | `memory` | primitive | `3.2` | `std/mem` | 23 | 0 | 0 | 20 | 3 | 0 | 0 | 23 | 0 | 0 | Preserve ownership, bounds and live roots across allocation and collection |
 | `server` | service | `3.5` | `std/http` | 17 | 1 | 0 | 7 | 9 | 0 | 0 | 17 | 0 | 0 | Server::start dispatches to HttpServer::start with isolated request state |

@@ -133,6 +133,81 @@ public class JossMemDiagnostics {
         }
         return "[ORIGEN: ESTABLE] Sin crecimiento anómalo en " . $route
     }
+
+    public static func formatTopSites(int $limit) : string {
+        array<int> $top = __joss_managed_heap_top_sites(65535, $limit)
+        int $n = count($top)
+        ($n < 4) ? {
+            return ""
+        }
+        string $report = ""
+        int $i = 0
+        while ($i + 3 < $n) {
+            int $siteId = intval($top[$i])
+            int $objs = intval($top[$i + 1])
+            int $liveBytes = intval($top[$i + 2])
+            int $slabs = intval($top[$i + 3])
+            ($i > 0) ? {
+                $report = $report . " | "
+            }
+            $report = $report . "site#" . strval($siteId) . " (" . strval($objs) . " objs, " . strval($liveBytes >> 10) . " KiB, " . strval($slabs) . " slabs)"
+            $i = $i + 4
+        }
+        return $report
+    }
+}
+
+public func __joss_managed_heap_top_sites(int $maxSiteId, int $limit) : array<int> {
+    array<int> $result = []
+    guard ($maxSiteId >= 1 && $limit >= 1) : {
+        return $result
+    }
+    int $clampedMax = ($maxSiteId > 65535) ? 65535 : $maxSiteId
+    int $clampedLimit = ($limit > 64) ? 64 : $limit
+    int $siteTableBytes = ($clampedMax + 1) * 24
+    int $seenCap = 16384
+    int $seenBytes = $seenCap * 16
+    int $outBytes = $clampedLimit * 32
+
+    int $siteTable = JossOS::allocRaw($siteTableBytes)
+    ($siteTable == 0) ? {
+        return $result
+    }
+    int $seenBuf = JossOS::allocRaw($seenBytes)
+    ($seenBuf == 0) ? {
+        JossOS::freeRaw($siteTable)
+        return $result
+    }
+    int $outBuf = JossOS::allocRaw($outBytes)
+    ($outBuf == 0) ? {
+        JossOS::freeRaw($seenBuf)
+        JossOS::freeRaw($siteTable)
+        return $result
+    }
+
+    JossOS::zeroRaw($siteTable, $siteTableBytes)
+    JossOS::zeroRaw($seenBuf, $seenBytes)
+    JossOS::zeroRaw($outBuf, $outBytes)
+
+    int $head = joss_future_wait_lock()
+    __joss_managed_heap_scan_sites_raw($head, $siteTable, $clampedMax, $seenBuf, $seenCap)
+    joss_future_wait_unlock()
+
+    int $found = __joss_managed_heap_select_top_sites_raw($siteTable, $clampedMax, $outBuf, $clampedLimit)
+    int $i = 0
+    while ($i < $found) {
+        int $slot = $outBuf + ($i * 32)
+        $result[] = __joss_mem_read_word($slot)
+        $result[] = __joss_mem_read_word($slot + 8)
+        $result[] = __joss_mem_read_word($slot + 16)
+        $result[] = __joss_mem_read_word($slot + 24)
+        $i++
+    }
+
+    JossOS::freeRaw($outBuf)
+    JossOS::freeRaw($seenBuf)
+    JossOS::freeRaw($siteTable)
+    return $result
 }
 
 public func __joss_host_Memory_rss() : int {
@@ -183,8 +258,8 @@ public func __joss_host_Memory_gcStats() : map<string, int> {
     "total_allocs" : $allocations,
     "total_freed" : $bytesReclaimed,
     "collections" : $collections,
-    "threshold_bytes": $threshold,
-    "bytes_allocated": $bytesAllocated,
+    "threshold_bytes" : $threshold,
+    "bytes_allocated" : $bytesAllocated,
     "bytes_reclaimed": $bytesReclaimed,
     "bytes_reserved": $bytesReserved,
     "bytes_reusable": $bytesReusable,
@@ -434,6 +509,12 @@ public func __joss_memory_watchdog_tick() : void {
     ($fragmented) ? {
         string $status = ($collections > $gcRunsNow || $dueCollected) ? "GC completado" : ($requested ? "GC pospuesto" : "reserva reutilizable")
         cerr("Advertencia watchdog: alta fragmentacion de heap detectada [live: " . strval($liveBytes >> 20) . " MiB | reserved: " . strval($reservedBytes >> 20) . " MiB]. " . $hint . ". " . $status . ".")
+    }
+    ($trendTrim || $fragmented) ? {
+        string $topSites = JossMemDiagnostics::formatTopSites(5)
+        (strlen($topSites) > 0) ? {
+            cerr("Watchdog Top-5 sitios: " . $topSites)
+        }
     }
     ($collections > $gcRunsNow && $rssBeforeTrim > $rss && $rss > 0) ? {
         cerr("Watchdog trim: descenso de RSS de " . strval(($rssBeforeTrim - $rss) >> 10) . " KiB (RSS: " . strval($rss >> 20) . " MiB).")
