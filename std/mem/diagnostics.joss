@@ -436,12 +436,12 @@ public func __joss_memory_watchdog_tick() : void {
     bool $postSpikeDrop = JossMemDiagnostics::droppedAfterPeak($rss, JossMemDiagnostics::$peakRss)
     bool $explicitTrim = JossMemDiagnostics::watchTrimLimit($rss, $trimMb)
     bool $profile = JossMemDiagnostics::$cachedProfileEnabled
+    int $cpuBefore = $profile ? __joss_cpu_micros() : 0
     int $allocsBefore = $profile ? joss_memory_gc_stat_raw(2) : 0
     int $activeBefore = $profile ? joss_memory_gc_stat_raw(19) : 0
     int $parkedBefore = $profile ? joss_memory_gc_stat_raw(11) : 0
     int $pauseBefore = $profile ? joss_memory_gc_stat_raw(14) : 0
     int $releasedBefore = $profile ? joss_memory_gc_stat_raw(9) : 0
-    int $cpuBefore = $profile ? __joss_cpu_micros() : 0
     int $liveObjects = joss_memory_gc_stat_raw(0)
     int $liveBytes = joss_memory_gc_stat_raw(1)
     int $reservedBytes = joss_memory_gc_stat_raw(7)
@@ -489,10 +489,11 @@ public func __joss_memory_watchdog_tick() : void {
         int $releasedAfter = joss_memory_gc_stat_raw(9)
         int $pauseAfter = joss_memory_gc_stat_raw(14)
         int $maxPauseUs = intval(joss_memory_gc_stat_raw(15) / 1000)
+        int $allocsAfter = joss_memory_gc_stat_raw(2)
         int $cpuAfter = __joss_cpu_micros()
         int $activeAfter = joss_memory_gc_stat_raw(19)
         int $parkedAfter = joss_memory_gc_stat_raw(11)
-        bool $busy = $activeBefore != $parkedBefore || $activeAfter != $parkedAfter || $allocsBefore != joss_memory_gc_stat_raw(2)
+        bool $busy = $activeBefore != $parkedBefore || $activeAfter != $parkedAfter || $allocsBefore != $allocsAfter
         string $summary = "[MEM-PROFILE] RSS: " . strval($rss >> 20) . " MiB | live: " . strval($afterLive >> 10) . " KiB | reserved: " . strval($afterReserved >> 20) . " MiB"
         string $details = " | reusable: " . strval($afterReusable >> 10) . " KiB | objs: " . strval($afterObjects) . " | GC runs: " . strval($collections) . " | maxPause: " . strval($maxPauseUs) . " us | arena: " . strval($afterArena >> 10) . " KiB"
         string $action = " | tick=" . strval(JossMemDiagnostics::$watchdogTicks) . " due=" . strval($dueCollected) . " requested=" . strval($requested) . " busy=" . strval($busy)

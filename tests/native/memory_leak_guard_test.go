@@ -465,7 +465,19 @@ public func seedSurvivors(): array<string> {
     }
     return $keep
 }
+public func clobberWatchdogStack(): int {
+    int $a0 = 0
+    int $a1 = 0
+    int $a2 = 0
+    int $a3 = 0
+    int $a4 = 0
+    int $a5 = 0
+    int $a6 = 0
+    int $a7 = 0
+    return $a0 + $a1 + $a2 + $a3 + $a4 + $a5 + $a6 + $a7
+}
 array<string> $kept = seedSurvivors()
+clobberWatchdogStack()
 Memory::gcCollect()
 int $i = 0
 while ($i < 4) {
