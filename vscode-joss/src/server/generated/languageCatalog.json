@@ -74,6 +74,7 @@
   ],
   "builtins": [
     "__",
+    "__joss_alloc_site_label",
     "__joss_arena_is_active",
     "__joss_binary_length",
     "__joss_bit_and",

@@ -908,6 +908,7 @@ Contratos: [funciones globales](FUNCIONES_GLOBALES.md). Variantes que comparten 
 se explican juntas allí; esta lista conserva todas las grafías registradas.
 
 - `__`
+- `__joss_alloc_site_label`
 - `__joss_arena_is_active`
 - `__joss_binary_length`
 - `__joss_bit_and`
@@ -1092,4 +1093,4 @@ se explican juntas allí; esta lista conserva todas las grafías registradas.
 - `values`
 - `view`
 
-Total: 55 clases, 559 métodos y 184 built-ins.
+Total: 55 clases, 559 métodos y 185 built-ins.

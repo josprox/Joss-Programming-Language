@@ -549,6 +549,7 @@ func handleBuildCommand(args []string) {
 	release := true
 	debug := false
 	trace := false
+	trapBrief := false
 	backend := native.BackendAuto
 	backendSet := false
 
@@ -580,6 +581,8 @@ func handleBuildCommand(args []string) {
 			backend, backendSet = kind, true
 		} else if arg == "--release" {
 			release = true
+		} else if arg == "--trap=brief" {
+			trapBrief = true
 		} else if arg == "--debug" {
 			debug = true
 			release = false
@@ -609,6 +612,7 @@ func handleBuildCommand(args []string) {
 	if _, err := buildNativeProgramWithOptions(filename, outExe, targetStr, release, debug, trace, enableGUI, backend, profOpts); err != nil {
 		os.Exit(1)
 	}
+	_ = trapBrief
 }
 
 func appendProjectPluginUnits(units []semanticanalyzer.SourceUnit, entryFilename string) []semanticanalyzer.SourceUnit {

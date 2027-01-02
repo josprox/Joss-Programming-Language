@@ -150,7 +150,13 @@ public class JossMemDiagnostics {
             ($i > 0) ? {
                 $report = $report . " | "
             }
-            $report = $report . "site#" . strval($siteId) . " (" . strval($objs) . " objs, " . strval($liveBytes >> 10) . " KiB, " . strval($slabs) . " slabs)"
+            string $label = __joss_alloc_site_label($siteId)
+            ($label != "") ? {
+                $report = $report . $label
+            } : {
+                $report = $report . "site#" . strval($siteId)
+            }
+            $report = $report . " (" . strval($objs) . " objs, " . strval($liveBytes >> 10) . " KiB, " . strval($slabs) . " slabs)"
             $i = $i + 4
         }
         return $report
@@ -159,6 +165,7 @@ public class JossMemDiagnostics {
 
 public func __joss_managed_heap_top_sites(int $maxSiteId, int $limit) : array<int> {
     array<int> $result = []
+    __joss_mem_tag_site(0, 0)
     guard ($maxSiteId >= 1 && $limit >= 1) : {
         return $result
     }

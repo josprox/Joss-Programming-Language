@@ -1734,3 +1734,36 @@ verifyTopSites()
 		t.Fatalf("top sites probe failed: stdout=%q stderr=%q", stdout, stderr)
 	}
 }
+
+func TestNativeWatchdogReportsExactAllocSite(t *testing.T) {
+	source := `
+public func allocateLeakingBoxes(): array<array<int>> {
+	array<array<int>> $items = []
+	int $i = 0
+	while ($i < 16) {
+		$items[] = [$i, $i + 1, $i + 2]
+		$i = $i + 1
+	}
+	return $items
+}
+
+public func verifyExactAllocSite(): void {
+	array<array<int>> $retained = allocateLeakingBoxes()
+	guard (count($retained) == 16) : { throw "unexpected retained count" }
+	Memory::gcCollect()
+	string $report = JossMemDiagnostics::formatTopSites(5)
+	guard (strpos($report, "exact_alloc_site_probe.joss:") !== false) : {
+		throw "missing file:line in report: " . $report
+	}
+	guard (strpos($report, "allocateLeakingBoxes") !== false) : {
+		throw "missing function name in report: " . $report
+	}
+	print("EXACT_SITE_OK")
+}
+verifyExactAllocSite()
+`
+	stdout, stderr := compileAndRunNativeMemoryProbe(t, "<std/mem/exact_alloc_site_probe.joss>", source)
+	if strings.TrimSpace(stdout) != "EXACT_SITE_OK" || stderr != "" {
+		t.Fatalf("exact alloc site probe failed: stdout=%q stderr=%q", stdout, stderr)
+	}
+}

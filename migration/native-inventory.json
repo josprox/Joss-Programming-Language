@@ -9945,6 +9945,20 @@
         }
       ]
     },
+    "native:allocSiteDestValue": {
+      "family": "values",
+      "status": "pending",
+      "callers": [
+        "native:wireAllocSites"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:allocSiteDestValue",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
     "native:appendWireOperand": {
       "family": "instructions",
       "status": "pending",
@@ -10059,6 +10073,48 @@
           "mode": "JIT+AOT",
           "calls": [
             "native:fieldEncoding"
+          ]
+        }
+      ]
+    },
+    "native:buildAllocSiteLabelFn": {
+      "family": "image",
+      "status": "pending",
+      "callers": [
+        "native:wireAllocSites",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_formatTopSites",
+        "symbol:__joss_alloc_site_label"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:buildAllocSiteLabelFn",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:buildEmptyAllocSiteLabelFn"
+          ],
+          "labels": [
+            "__joss_alloc_site_label"
+          ]
+        }
+      ]
+    },
+    "native:buildEmptyAllocSiteLabelFn": {
+      "family": "image",
+      "status": "pending",
+      "callers": [
+        "native:buildAllocSiteLabelFn",
+        "native:wireAllocSites",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_formatTopSites",
+        "symbol:__joss_alloc_site_label"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:buildEmptyAllocSiteLabelFn",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "labels": [
+            "__joss_alloc_site_label"
           ]
         }
       ]
@@ -10228,6 +10284,7 @@
             "native:computeMayThrowFuncs",
             "native:flattenBlocksForWireWithMode",
             "native:programUsesAny",
+            "native:wireAllocSites",
             "native:wireInstNeedsCheckExc"
           ]
         }
@@ -10264,6 +10321,20 @@
             "native:flattenBlocksForWireWithMode",
             "native:lowerOneWireInstWithMode"
           ]
+        }
+      ]
+    },
+    "native:formatAllocSiteLabel": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:wireAllocSites"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:formatAllocSiteLabel",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
         }
       ]
     },
@@ -10367,6 +10438,20 @@
       "variants": [
         {
           "source": "pkg/backend/native/joss_backend.go:initialSeedOutBufCap",
+          "platform": "any/any",
+          "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:isAllocSiteExcludedFunc": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:wireAllocSites"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:isAllocSiteExcludedFunc",
           "platform": "any/any",
           "mode": "JIT+AOT"
         }
@@ -10772,7 +10857,8 @@
       "family": "driver",
       "status": "pending",
       "callers": [
-        "native:encodeJossBackendRequest"
+        "native:encodeJossBackendRequest",
+        "native:wireAllocSites"
       ],
       "variants": [
         {
@@ -10818,6 +10904,23 @@
           "source": "pkg/backend/native/link_libraries.go:recordCall",
           "platform": "any/any",
           "mode": "JIT+AOT"
+        }
+      ]
+    },
+    "native:rewriteAllocSiteLabelCalls": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:wireAllocSites"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:rewriteAllocSiteLabelCalls",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "references": [
+            "__joss_alloc_site_label"
+          ]
         }
       ]
     },
@@ -11261,6 +11364,35 @@
           "mode": "JIT+AOT",
           "calls": [
             "native:visitFunctionCalls"
+          ]
+        }
+      ]
+    },
+    "native:wireAllocSites": {
+      "family": "instructions",
+      "status": "pending",
+      "callers": [
+        "native:encodeJossBackendRequest"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:wireAllocSites",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:allocSiteDestValue",
+            "native:buildAllocSiteLabelFn",
+            "native:buildEmptyAllocSiteLabelFn",
+            "native:formatAllocSiteLabel",
+            "native:isAllocSiteExcludedFunc",
+            "native:programUsesAny",
+            "native:rewriteAllocSiteLabelCalls"
+          ],
+          "references": [
+            "__joss_alloc_site_label"
+          ],
+          "dynamic": [
+            "CallInst.Callee(tagCallee)"
           ]
         }
       ]
@@ -12712,6 +12844,39 @@
             "__joss_active_arena",
             "__joss_gc_alloc",
             "__joss_managed_alloc"
+          ]
+        }
+      ]
+    },
+    "symbol:__joss_alloc_site_label": {
+      "family": "system",
+      "status": "pending",
+      "callers": [
+        "native:rewriteAllocSiteLabelCalls",
+        "native:wireAllocSites",
+        "std/mem/diagnostics.joss:JossMemDiagnostics_formatTopSites"
+      ],
+      "variants": [
+        {
+          "source": "pkg/backend/native/joss_wire.go:buildAllocSiteLabelFn",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:buildAllocSiteLabelFn"
+          ],
+          "labels": [
+            "__joss_alloc_site_label"
+          ]
+        },
+        {
+          "source": "pkg/backend/native/joss_wire.go:buildEmptyAllocSiteLabelFn",
+          "platform": "any/any",
+          "mode": "JIT+AOT",
+          "calls": [
+            "native:buildEmptyAllocSiteLabelFn"
+          ],
+          "labels": [
+            "__joss_alloc_site_label"
           ]
         }
       ]

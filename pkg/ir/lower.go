@@ -2602,9 +2602,15 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 		}
 		objType := PtrType(StructType(className, nil))
 		objTemp := l.currentFn.NewTemp(objType, "obj")
-		l.currBlock.AddInstruction(&NewObjectInst{
+		newObjInst := &NewObjectInst{
 			Dest:      objTemp,
 			ClassName: className,
+		}
+		l.currBlock.AddInstruction(newObjInst)
+		l.currBlock.SetOrigin(newObjInst, SourceOrigin{
+			FuncName: l.currentFn.Name,
+			File:     l.currentUnitPath,
+			Line:     e.Token.Line,
 		})
 
 		if className == "Process" {
@@ -2867,10 +2873,16 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 			}
 		}
 		arrTemp := l.currentFn.NewTemp(ArrayType(elemType), "arr")
-		l.currBlock.AddInstruction(&NewArrayInst{
+		newArrInst := &NewArrayInst{
 			Dest:     arrTemp,
 			ElemType: elemType,
 			Elements: elements,
+		}
+		l.currBlock.AddInstruction(newArrInst)
+		l.currBlock.SetOrigin(newArrInst, SourceOrigin{
+			FuncName: l.currentFn.Name,
+			File:     l.currentUnitPath,
+			Line:     e.Token.Line,
 		})
 		return arrTemp, nil
 
@@ -2908,9 +2920,15 @@ func (l *Lowerer) lowerExpression(expr parser.Expression) (Value, error) {
 			}
 		}
 		mapTemp := l.currentFn.NewTemp(PtrType(StructType("map", []Type{valType})), "map")
-		l.currBlock.AddInstruction(&NewMapInst{
+		newMapInst := &NewMapInst{
 			Dest:  mapTemp,
 			Pairs: pairs,
+		}
+		l.currBlock.AddInstruction(newMapInst)
+		l.currBlock.SetOrigin(newMapInst, SourceOrigin{
+			FuncName: l.currentFn.Name,
+			File:     l.currentUnitPath,
+			Line:     e.Token.Line,
 		})
 		return mapTemp, nil
 

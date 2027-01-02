@@ -30,6 +30,7 @@ type BuildOptions struct {
 	Debug            bool
 	FastJIT          bool
 	Release          bool
+	TrapBrief        bool
 	GUI              bool
 	SeedTables       map[string][]map[string]string
 	StaticLibs       []string

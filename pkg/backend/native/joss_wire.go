@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -187,6 +188,7 @@ func encodeJossBackendRequest(prog *ir.Program, target Target, sinkMode string, 
 			allFuncs[mf.Name] = mf
 		}
 	}
+	wireAllocSites(prog, allFuncs)
 
 	var types wireTypeCache
 	allGlobals := make(map[string]*ir.GlobalVar, len(prog.Globals))
@@ -1550,4 +1552,284 @@ func (r *wireByteReader) endResponse() error {
 		return fmt.Errorf("JOSS-WIRE-008: %d bytes sobrantes en respuesta JBC1 en offset %d", remaining, r.pos)
 	}
 	return nil
+}
+
+const (
+	// IDs 1..64 are reserved for manual/diagnostic tagging probes.
+	minAutoAllocSiteID = 65
+	maxAllocSiteID     = 65534
+	overflowSiteID     = 65535
+)
+
+type allocSiteEntry struct {
+	id    int64
+	label string
+}
+
+// wireAllocSites attaches __joss_mem_tag_site / __joss_mem_tag_gc_site calls
+// after tagged heap allocations when the watchdog or top-sites API is reachable,
+// and synthesizes __joss_alloc_site_label(int): string using O(log N) binary search.
+func wireAllocSites(prog *ir.Program, allFuncs map[string]*ir.Function) {
+	if prog == nil || allFuncs == nil {
+		return
+	}
+	reachable := programUsesAny(prog, "__joss_memory_watchdog_tick", "fn___joss_memory_watchdog_tick", "__joss_managed_heap_top_sites", "fn___joss_managed_heap_top_sites")
+	if !reachable {
+		rewriteAllocSiteLabelCalls(allFuncs)
+		if _, ok := allFuncs["__joss_alloc_site_label"]; !ok {
+			if fn := buildEmptyAllocSiteLabelFn(); fn != nil {
+				allFuncs[fn.Name] = fn
+			}
+		}
+		return
+	}
+
+	siteByLabel := make(map[string]int64)
+	sites := make([]allocSiteEntry, 0, 64)
+	nextID := int64(minAutoAllocSiteID)
+	tagSite := func(orig *ir.SourceOrigin, fnName string) int64 {
+		label := formatAllocSiteLabel(orig, fnName)
+		if label == "" {
+			return 0
+		}
+		if id, ok := siteByLabel[label]; ok {
+			return id
+		}
+		if nextID > maxAllocSiteID {
+			return overflowSiteID
+		}
+		id := nextID
+		nextID++
+		siteByLabel[label] = id
+		sites = append(sites, allocSiteEntry{id: id, label: label})
+		return id
+	}
+
+	tagCallee := ""
+	for _, cand := range []string{"__joss_mem_tag_site", "fn___joss_mem_tag_site", "__joss_mem_tag_gc_site", "fn___joss_mem_tag_gc_site"} {
+		if allFuncs[cand] != nil {
+			tagCallee = cand
+			break
+		}
+	}
+
+	fNames := make([]string, 0, len(allFuncs))
+	for name := range allFuncs {
+		fNames = append(fNames, name)
+	}
+	sort.Strings(fNames)
+
+	var walkBlocks func(fn *ir.Function, blocks []*ir.BasicBlock, excluded bool)
+	walkBlocks = func(fn *ir.Function, blocks []*ir.BasicBlock, excluded bool) {
+		for _, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			var updated []ir.Instruction
+			for i, inst := range blk.Instructions {
+				if tc, ok := inst.(*ir.TryCatchInst); ok {
+					walkBlocks(fn, tc.TryBlocks, excluded)
+					walkBlocks(fn, tc.CatchBlocks, excluded)
+				}
+				if bi, ok := inst.(*ir.CallBuiltinInst); ok && bi.BuiltinID == "__joss_alloc_site_label" {
+					if updated == nil {
+						updated = make([]ir.Instruction, 0, len(blk.Instructions)+4)
+						updated = append(updated, blk.Instructions[:i]...)
+					}
+					updated = append(updated, &ir.CallInst{
+						Dest:   bi.Dest,
+						Callee: "__joss_alloc_site_label",
+						Args:   bi.Args,
+					})
+					continue
+				}
+				if !excluded && tagCallee != "" {
+					orig := blk.OriginOf(inst)
+					dest := allocSiteDestValue(inst)
+					if dest != nil && (orig != nil && orig.Line > 0 || fn.SourceLine > 0) {
+						effOrig := orig
+						if effOrig == nil || effOrig.Line <= 0 {
+							effOrig = &ir.SourceOrigin{
+								FuncName: fn.Name,
+								File:     fn.SourceFile,
+								Line:     fn.SourceLine,
+							}
+						}
+						if id := tagSite(effOrig, fn.Name); id > 0 {
+							if updated == nil {
+								updated = make([]ir.Instruction, 0, len(blk.Instructions)+4)
+								updated = append(updated, blk.Instructions[:i]...)
+							}
+							updated = append(updated, inst)
+							tmp := fn.NewTemp(ir.TypeI64, "site_tag")
+							updated = append(updated, &ir.CallInst{
+								Dest:   tmp,
+								Callee: tagCallee,
+								Args:   []ir.Value{dest, &ir.ConstInt{Val: id}},
+							})
+							continue
+						}
+					}
+				}
+				if updated != nil {
+					updated = append(updated, inst)
+				}
+			}
+			if updated != nil {
+				blk.Instructions = updated
+			}
+		}
+	}
+
+	for _, name := range fNames {
+		fn := allFuncs[name]
+		if fn == nil {
+			continue
+		}
+		walkBlocks(fn, fn.Blocks, isAllocSiteExcludedFunc(fn.Name))
+	}
+
+	allFuncs["__joss_alloc_site_label"] = buildAllocSiteLabelFn(sites)
+}
+
+func rewriteAllocSiteLabelCalls(allFuncs map[string]*ir.Function) {
+	var walk func(blocks []*ir.BasicBlock)
+	walk = func(blocks []*ir.BasicBlock) {
+		for _, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			for i, inst := range blk.Instructions {
+				if tc, ok := inst.(*ir.TryCatchInst); ok {
+					walk(tc.TryBlocks)
+					walk(tc.CatchBlocks)
+					continue
+				}
+				if bi, ok := inst.(*ir.CallBuiltinInst); ok && bi.BuiltinID == "__joss_alloc_site_label" {
+					blk.Instructions[i] = &ir.CallInst{
+						Dest:   bi.Dest,
+						Callee: "__joss_alloc_site_label",
+						Args:   bi.Args,
+					}
+				}
+			}
+		}
+	}
+	for _, fn := range allFuncs {
+		if fn == nil {
+			continue
+		}
+		walk(fn.Blocks)
+	}
+}
+
+func isAllocSiteExcludedFunc(name string) bool {
+	return strings.HasPrefix(name, "__joss_mem_") ||
+		strings.HasPrefix(name, "__joss_managed_heap_") ||
+		strings.HasPrefix(name, "JossMemDiagnostics_") ||
+		strings.HasPrefix(name, "__joss_memory_watchdog_") ||
+		name == "__joss_alloc_site_label"
+}
+
+func allocSiteDestValue(inst ir.Instruction) ir.Value {
+	switch i := inst.(type) {
+	case *ir.NewObjectInst:
+		return i.Dest
+	case *ir.NewArrayInst:
+		return i.Dest
+	case *ir.NewMapInst:
+		return i.Dest
+	default:
+		return nil
+	}
+}
+
+func formatAllocSiteLabel(orig *ir.SourceOrigin, fnName string) string {
+	if orig == nil || orig.Line <= 0 {
+		return ""
+	}
+	file := orig.File
+	if file != "" {
+		file = strings.Trim(file, "<>")
+		file = filepath.Base(file)
+	} else {
+		file = "unknown"
+	}
+	fn := orig.FuncName
+	if fn == "" {
+		fn = fnName
+	}
+	if fn != "" {
+		return fmt.Sprintf("%s:%d (%s)", file, orig.Line, fn)
+	}
+	return fmt.Sprintf("%s:%d", file, orig.Line)
+}
+
+func buildEmptyAllocSiteLabelFn() *ir.Function {
+	fn := ir.NewFunction("__joss_alloc_site_label", ir.TypeString)
+	fn.AddParam("id", ir.TypeI64)
+	fn.EntryBlock.SetTerminator(&ir.ReturnTerminator{Val: &ir.ConstString{Val: ""}})
+	return fn
+}
+
+func buildAllocSiteLabelFn(sites []allocSiteEntry) *ir.Function {
+	if len(sites) == 0 {
+		return buildEmptyAllocSiteLabelFn()
+	}
+	fn := ir.NewFunction("__joss_alloc_site_label", ir.TypeString)
+	idParam := fn.AddParam("id", ir.TypeI64)
+	notFound := fn.NewBlock("site_nf")
+	notFound.SetTerminator(&ir.ReturnTerminator{Val: &ir.ConstString{Val: ""}})
+
+	var emitRange func(lo, hi int, cur *ir.BasicBlock)
+	emitRange = func(lo, hi int, cur *ir.BasicBlock) {
+		if lo > hi {
+			cur.SetTerminator(&ir.JumpTerminator{Target: notFound})
+			return
+		}
+		mid := (lo + hi) / 2
+		entry := sites[mid]
+		cmpEq := fn.NewTemp(ir.TypeBool, "site_eq")
+		cur.AddInstruction(&ir.CompareInst{
+			Dest:  cmpEq,
+			Op:    ir.OpCmpEq,
+			Left:  idParam,
+			Right: &ir.ConstInt{Val: entry.id},
+		})
+		hitBlk := fn.NewBlock("site_hit")
+		hitBlk.SetTerminator(&ir.ReturnTerminator{Val: &ir.ConstString{Val: entry.label}})
+		if lo == hi {
+			cur.SetTerminator(&ir.BranchTerminator{
+				Cond:       cmpEq,
+				TrueBlock:  hitBlk,
+				FalseBlock: notFound,
+			})
+			return
+		}
+		missBlk := fn.NewBlock("site_miss")
+		cur.SetTerminator(&ir.BranchTerminator{
+			Cond:       cmpEq,
+			TrueBlock:  hitBlk,
+			FalseBlock: missBlk,
+		})
+		cmpLt := fn.NewTemp(ir.TypeBool, "site_lt")
+		missBlk.AddInstruction(&ir.CompareInst{
+			Dest:  cmpLt,
+			Op:    ir.OpCmpLt,
+			Left:  idParam,
+			Right: &ir.ConstInt{Val: entry.id},
+		})
+		leftBlk := fn.NewBlock("site_lo")
+		rightBlk := fn.NewBlock("site_hi")
+		missBlk.SetTerminator(&ir.BranchTerminator{
+			Cond:       cmpLt,
+			TrueBlock:  leftBlk,
+			FalseBlock: rightBlk,
+		})
+		emitRange(lo, mid-1, leftBlk)
+		emitRange(mid+1, hi, rightBlk)
+	}
+
+	emitRange(0, len(sites)-1, fn.EntryBlock)
+	return fn
 }
