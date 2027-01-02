@@ -190,6 +190,8 @@ guard ($store->addPEMBundle(file_get_contents("ca.pem")) == 1) : { throw "missin
 JossBytes $cert = JossOS::readFileBytes("tls13.bin", 65536)
 
 array<JossX509Peer> $retained = []
+Memory::gcCollect()
+int $beforeReserved = Memory::gcStats()["bytes_reserved"]
 int $i = 0
 while ($i < 12) {
     // Cache-miss verification across distinct ports + long-lived peer retention.
@@ -208,9 +210,12 @@ while ($i < 12) {
 Memory::gcCollect()
 map<string, int> $stats = Memory::gcStats()
 int $reserved = $stats["bytes_reserved"]
+int $delta = $reserved - $beforeReserved
+print("before_reserved=" . strval($beforeReserved))
 print("reserved_bytes=" . strval($reserved))
+print("delta_reserved=" . strval($delta))
 print("retained=" . strval(count($retained)))
-guard ($reserved < 8388608) : { throw "slab fragmentation exceeded 8 MiB: " . strval($reserved) }
+guard ($delta < 2097152) : { throw "slab fragmentation delta exceeded 2 MiB: " . strval($delta) }
 print("X509_NO_FRAGMENTATION_OK")
 `
 	for file, data := range map[string][]byte{"main.joss": []byte(src), "ca.pem": rootPEM, "tls13.bin": wire} {
